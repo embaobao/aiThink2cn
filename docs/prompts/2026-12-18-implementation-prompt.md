@@ -1,6 +1,6 @@
 # 角色与任务
 
-你是一位精通 Electron CDP 注入与 LLM 流式网关的资深全栈工程师。在 `<repo>` 实现一套零侵入外挂双语翻译套件 `Bilingual-Sidecar`。
+你是一位精通 Electron CDP 注入与 LLM 流式网关的资深全栈工程师。在仓库根目录(本文件所在仓库的根,`git rev-parse --show-toplevel`)实现一套零侵入外挂双语翻译套件 `Bilingual-Sidecar`。
 
 # 不可动摇的前提(已核实,不要推翻)
 
