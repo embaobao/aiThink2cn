@@ -79,7 +79,7 @@ function translation(src: string, onDone: () => void, kind: "text" | "think" = "
 		job = fetch(TRANSLATE_URL, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
-			body: JSON.stringify({ text: src }),
+			body: JSON.stringify({ text: src, rid: id }), // rid 回传内核:内核日志与 omp 日志靠它对账
 			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		})
 			.then(r => {

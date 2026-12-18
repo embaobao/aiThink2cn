@@ -356,31 +356,38 @@ def run_inject_checks(port: int) -> None:
 
 def run_bypass_checks(port: int, log: Path) -> None:
     c = f"http://127.0.0.1:{port}"
+    # 旁路模式的译文是独立的产物文件(logs/translations.log,纯文本),不混进日志流;log 是代理日志
+    quotes = SCRATCH / "logs" / "translations.log"
     direct = httpx.post(f"http://127.0.0.1:{MOCK_PORT}/v1/chat/completions", json={"stream": True, "messages": []}, timeout=30).content
     via = openai_request(port).content
     check("bypass stream byte-identical", via == direct, f"{len(via)} vs {len(direct)} bytes")
     check("bypass no quote in stream", b"[\xe8\xaf\x91]" not in via)
-    # 尾段翻译慢(0.25s)时流已结束:译文仍要落到 stdout(曾在 run() 收尾时被取消而丢失)
+    # 尾段翻译慢(0.25s)时流已结束:译文仍要落盘(曾在 run() 收尾时被取消而丢失)
     deltas = [dict(d) for d in mocks.OPENAI_DELTAS]
     deltas[-1] = {"content": "\n\nSlow tail SLOW paragraph here"}
     mocks.OPENAI_DELTAS = deltas
     openai_request(port)
     slow_seen = False
     for _ in range(40):
-        slow_seen = "译:Slow tail" in log.read_text(encoding="utf-8")  # guard() 会 strip 译文,mock 的 src[:10] 尾随空格不留
+        slow_seen = quotes.exists() and "译:Slow tail" in quotes.read_text(encoding="utf-8")  # guard() 会 strip 译文,mock 的 src[:10] 尾随空格不留
         if slow_seen:
             break
         time.sleep(0.1)
-    check("bypass slow trailing quote printed after stream end", slow_seen)
+    check("bypass slow trailing quote written after stream end", slow_seen)
     proxied = [q for q in record()["requests"] if q["headers"].get("X-Test-Header") == "fwd-me"]
     check("bypass upstream_api_key override", proxied and proxied[-1]["headers"].get("Authorization") == "Bearer sk-upstream-test", str(proxied[-1]["headers"].get("Authorization")) if proxied else "no proxied request")
-    for _ in range(50):  # 旁路模式译文异步打到 stdout,等它落盘
-        if log.read_text(encoding="utf-8").count("[译]") >= len(mocks.OPENAI_PARAS) + len(mocks.OPENAI_REASONING_PARAS):
+    for _ in range(50):  # 旁路模式译文异步写文件,等它落盘
+        if quotes.exists() and quotes.read_text(encoding="utf-8").count("[译]") >= len(mocks.OPENAI_PARAS) + len(mocks.OPENAI_REASONING_PARAS):
             break
         time.sleep(0.1)
-    stdout = log.read_text(encoding="utf-8")
-    check("bypass stdout carries quotes", stdout.count("[译]") >= len(mocks.OPENAI_PARAS) + len(mocks.OPENAI_REASONING_PARAS), f"{stdout.count('[译]')} quotes in stdout")
-    check("bypass stdout quote format", "\n> **[译]** 译:Para one a" in stdout)
+    text = quotes.read_text(encoding="utf-8") if quotes.exists() else ""
+    check("bypass translations file carries quotes", text.count("[译]") >= len(mocks.OPENAI_PARAS) + len(mocks.OPENAI_REASONING_PARAS), f"{text.count('[译]')} quotes in translations.log")
+    check("bypass translations file quote format", "\n> **[译]** 译:Para one a" in text)
+    check("bypass translations are not in the log stream", "[译]" not in log.read_text(encoding="utf-8"))
+    bsc_log = (SCRATCH / "logs" / "bsc.log").read_text(encoding="utf-8").splitlines()
+    parsed = [json.loads(line) for line in bsc_log]  # 每行都必须是合法 JSON
+    rids = [r["rid"] for r in parsed if r.get("msg") == "translate.ok"]
+    check("log stream is JSON lines with rid on translate events", bool(rids) and all(r.startswith("proxy-") for r in rids), f"{len(rids)} translate.ok rows")
 
 
 if __name__ == "__main__":

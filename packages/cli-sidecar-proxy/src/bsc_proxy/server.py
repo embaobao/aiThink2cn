@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 import uvicorn
+from bsc_translator import logging_jsonl
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from starlette.background import BackgroundTask
@@ -16,6 +17,15 @@ from starlette.datastructures import MutableHeaders
 from bsc_translator import HTTP, Translator, load_config, quote
 
 log = logging.getLogger("bsc.proxy")
+_RID_SEQ = 0
+_SINK: logging.Handler | None = None  # 旁路模式的译文落到 logs/translations.log(纯文本),与日志分开
+
+
+def _next_rid() -> str:
+    """宿主没带请求 ID 时(CLI 代理 / Orca 页面)由代理生成:proxy-<序号>。"""
+    global _RID_SEQ
+    _RID_SEQ += 1
+    return f"proxy-{_RID_SEQ}"
 
 HOP_BY_HOP = frozenset(
     ("host", "content-length", "transfer-encoding", "connection", "keep-alive",
@@ -178,7 +188,7 @@ class _Stream:
     async def _translate(self, channel: _Channel, prev: asyncio.Event, gate: asyncio.Event, text: str) -> None:
         zh = None
         try:
-            zh, _ = await self.translator.translate(text)
+            zh, _ = await self.translator.translate_rid(text, _next_rid())
             await prev.wait()  # 有序注入:等上一段落定(译出或放弃)
             if zh is not None:
                 self.emit(channel, zh)
@@ -189,7 +199,13 @@ class _Stream:
     def emit(self, channel: _Channel, zh: str) -> None:
         text = quote(zh)
         if not self.inject:
-            print(text, end="", flush=True)
+            if _SINK is not None:  # 旁路:译文是人要读的产物,单独落文件,不混进日志流
+                _SINK.acquire()
+                try:
+                    _SINK.stream.write(text)
+                    _SINK.stream.flush()
+                finally:
+                    _SINK.release()
         elif channel.in_fence:
             channel.held.append(channel.render(text))  # 围栏没关:译文不能落进代码块
         else:
@@ -291,14 +307,21 @@ class AnthropicStream(_Stream):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cfg = load_config()
+    log_dir = logging_jsonl.setup(cfg, cfg["log"].get("_config_path"))
     app.state.cfg = cfg
     app.state.translator = Translator(cfg)
     await app.state.translator.cache.open()
+    global _SINK
+    if not cfg["proxy"]["inject_quotes"]:
+        _SINK = logging_jsonl.open_sink(log_dir, "translations")
+    log.info("proxy.start", extra={"rid": "init", "host": cfg["proxy"]["host"], "port": cfg["proxy"]["port"], "mode": "inject" if cfg["proxy"]["inject_quotes"] else "bypass", "log_dir": str(log_dir), "translations": str(log_dir / "translations.log") if _SINK else None})
     try:
         yield
     finally:
         await app.state.translator.cache.close()
         await HTTP.aclose()
+        if _SINK is not None:
+            _SINK.close()
 
 
 app = FastAPI(lifespan=lifespan)
@@ -345,12 +368,15 @@ async def translate_preflight() -> Response:
 
 @app.post("/translate")
 async def translate(request: Request) -> Response:
+    rid = ""
     try:
-        text = str((await request.json()).get("text", ""))
+        body = await request.json()
+        text = str(body.get("text", ""))
+        rid = str(body.get("rid") or "")[:64] or _next_rid()  # 宿主的请求 ID:与宿主日志对账;不带就由代理生成
     except (ValueError, AttributeError):  # 非 JSON,或合法 JSON 但不是对象(null / [] / "x")
         return JSONResponse({"error": "invalid JSON body"}, status_code=400, headers=CORS)
-    zh, cached = await request.app.state.translator.translate(text)
-    return JSONResponse({"zh": zh, "cached": cached}, headers=CORS)
+    zh, cached = await request.app.state.translator.translate_rid(text, rid)
+    return JSONResponse({"zh": zh, "cached": cached, "rid": rid}, headers=CORS)
 
 
 @app.get("/healthz")
@@ -360,7 +386,8 @@ async def healthz() -> dict:
 
 def main() -> None:
     cfg = load_config()
-    uvicorn.run(app, host=cfg["proxy"]["host"], port=int(cfg["proxy"]["port"]), log_level=str(cfg["server"]["log_level"]))
+    # uvicorn 的日志已收编到 bsc 根 logger(lifespan 里 setup);这里只管监听地址
+    uvicorn.run(app, host=cfg["proxy"]["host"], port=int(cfg["proxy"]["port"]), log_config=None)
 
 
 if __name__ == "__main__":

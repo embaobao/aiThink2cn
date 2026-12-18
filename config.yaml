@@ -34,5 +34,9 @@ translator:
   free: true                           # 免登录公共翻译(不需要任何配置);false = 关闭
   free_timeout_s: 8                    # 免登录通道单独计时(实测单通道 2-3s,换通道重试要留余量)
 
-server:
-  log_level: info
+log:
+  dir: logs                             # 相对本文件所在目录;所有组件(Python 内核 / 代理 / Node daemon)写同一目录
+  level: info                           # debug / info / warning / error;某段没出译文时先用 debug 看每一档的结果
+  max_bytes: 2000000                    # 单个日志文件上限,超过就轮转
+  backup_count: 5                       # 保留几个旧文件
+  console: true                         # 前台运行时同时往 stderr 打简短格式

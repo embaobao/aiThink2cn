@@ -66,15 +66,31 @@
   const cards = new WeakMap(); // 原文元素 -> 译文卡片
   let rescanTimer = null;
   let destroyed = false;
+  let ridSeq = 0; // 请求 ID:orca-<序号>,回传内核,内核日志与 daemon 日志靠它对账
+  // 页面没有文件系统:事件推进这个队列,daemon 在心跳时取走并落盘(inject.js 的日志通道)
+  if (!Array.isArray(window.__BSC_LOG__)) window.__BSC_LOG__ = [];
+  const pageLog = (level, msg, fields) => {
+    if (window.__BSC_LOG__.length < 200) window.__BSC_LOG__.push({ level, msg, fields }); // daemon 不在时也不能无限涨
+  };
+  pageLog("info", "page.injected", { url: location.href.slice(0, 120) });
 
   async function translate(text) {
-    const res = await fetch(fg.translateUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-    });
-    if (!res.ok) throw new Error(`translate HTTP ${res.status}`);
-    return res.json();
+    const rid = `orca-${++ridSeq}`;
+    const started = Date.now();
+    try {
+      const res = await fetch(fg.translateUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, rid }),
+      });
+      if (!res.ok) throw new Error(`translate HTTP ${res.status}`);
+      const body = await res.json();
+      pageLog(body.zh ? "info" : "warning", body.zh ? "page.translate.ok" : "page.translate.empty", { rid, chars: text.length, ms: Date.now() - started, cached: body.cached === true });
+      return body;
+    } catch (err) {
+      pageLog("error", "page.translate.failed", { rid, chars: text.length, ms: Date.now() - started, error: String(err.message || err) });
+      throw err;
+    }
   }
 
   // 不可翻译返回 null

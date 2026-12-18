@@ -61,7 +61,7 @@ omp 原生路线(可行性验证通过,见 `packages/omp-bilingual`):omp 扩展�
 ├── checks/                # 可重复运行的自检(自带 mock 上游/CDP,无需真实模型)
 ├── docs/reviews/          # 架构核实报告
 ├── docs/proposals/        # 优化提案与实施记录
-├── logs/                  # 运行日志(gitignore)
+├── logs/                  # 运行日志(gitignore);./logs.sh 统一查看
 └── data/                  # SQLite 缓存库(gitignore)
 ```
 
@@ -91,7 +91,7 @@ node packages/orca-injector/daemon.js
 | `proxy.port` | `18080` | CLI 代理监听端口 |
 | `proxy.upstream_url` | `http://127.0.0.1:18000` | 真实上游网关;请求 path/query/headers/body 原样转发 |
 | `proxy.upstream_api_key` | `""` | 非空时替换客户端的 `Authorization` 为 `Bearer <key>`;为空则原样转发客户端自己的 |
-| `proxy.inject_quotes` | `false` | `false`(默认) = 流原样透传、译文打印到代理 stdout(经 `start.sh` 启动即 `logs/proxy.log`;零污染,CLI 历史不含译文);`true` = 实验开关,`[译]` 引用块注入响应流(行内阅读,但译文会进入客户端对话历史) |
+| `proxy.inject_quotes` | `false` | `false`(默认) = 流原样透传、译文写到 `logs/translations.log`(零污染,CLI 历史不含译文);`true` = 实验开关,`[译]` 引用块注入响应流(行内阅读,但译文会进入客户端对话历史) |
 | `orca.cdp_url` | `http://127.0.0.1:9222` | Orca `--remote-debugging-port` |
 | `orca.poll_interval_s` | `2` | CDP 轮询间隔 |
 | `translator.base_url` / `model` | 空 | OpenAI 兼容翻译后端(本地 oMLX / Index-Translate / Qwen 等);空 = 不用模型,直接走下面的免登录翻译 |
@@ -101,13 +101,16 @@ node packages/orca-injector/daemon.js
 | `translator.fallback.*` | 空 | 可选回退后端(OpenAI 兼容);`base_url` 空 = 禁用;主后端连接异常 / 超时 / 非 200 / 校验拒绝时启用 |
 | `translator.free` | `true` | 免登录公共翻译(微软 Edge / Google,不需要任何配置),作为最后一档;`false` = 关闭 |
 | `translator.free_timeout_s` | `8` | 免登录通道单独计时 |
-| `server.log_level` | `info` | uvicorn 日志级别 |
+| `log.dir` | `logs` | 日志目录(相对本文件);内核、代理、daemon 写同一目录 |
+| `log.level` | `info` | `debug` / `info` / `warning` / `error`;某段没出译文时先用 `debug` 看每一档的结果 |
+| `log.max_bytes` / `log.backup_count` | `2000000` / `5` | 按大小轮转:单个文件上限、保留几个旧文件 |
+| `log.console` | `true` | 前台运行时同时往 stderr 打简短格式 |
 
-环境变量 `BSC_CONFIG` 指向替代配置文件;相对 `cache_path` 相对该文件目录解析。
+环境变量 `BSC_CONFIG` 指向替代配置文件;相对 `cache_path`、`log.dir` 都相对该文件目录解析。
 
 ## 使用工作流(3 步)
 
-1. **起套件**:`./start.sh`(:18080 代理 + 9222 守护;日志 `logs/proxy.log`、`logs/daemon.log`)。
+1. **起套件**:`./start.sh`(:18080 代理 + 9222 守护;日志在 `logs/`,用 `./logs.sh tail` 看)。
 2. **Orca 桌面端**:`open -a "Orca" --args --remote-debugging-port=9222`。
    页面右下角浮现三态控制条;点开折叠的 Thinking 面板会 300ms 内补译。
    > 实测依据:Orca 为 Electron 系(`/Applications/Orca.app` v1.4.312,含 `Electron Framework.framework`),
@@ -119,17 +122,49 @@ node packages/orca-injector/daemon.js
    ```
    代码块与工具调用原速无损;英文思考与说明段落后跟出 `[译]` 中文行。
 
-omp 另有不改 base_url 的原生路线:
+omp 推荐用原生插件路线(不改 base_url,译文直接画在正文 / 思考块下方):
 
 ```bash
-.venv/bin/bsc-proxy                                      # 或 ./start.sh:翻译内核要在跑
-omp -e packages/omp-bilingual/index.ts                   # 或 omp plugin link packages/omp-bilingual
+./start.sh                                               # 翻译内核要在跑
+omp install packages/omp-bilingual                       # 标准 omp 插件:登记一次,之后直接 omp
 ```
 
-内核地址可用 `BSC_TRANSLATE_URL` 改(默认 `http://127.0.0.1:18080/translate`)。效果(零成本演示:
-假上游 + 字典翻译后端,tmux 抓屏原样上色):
+临时试用不带 `-e`:`omp -e packages/omp-bilingual/index.ts`。详见 [packages/omp-bilingual/README.md](packages/omp-bilingual/README.md)。
+内核地址可用 `BSC_TRANSLATE_URL` 改(默认 `http://127.0.0.1:18080/translate`)。效果(真实 omp 界面,
+tmux 抓屏后按颜色码重新渲染):
 
 ![omp 扩展:正文段落与思考块下方的译文](assets/omp-bilingual/omp-tui-demo.png)
+
+## 日志
+
+所有组件写同构的 JSON 行(`ts` / `level` / `component` / `rid` / `msg` + 事件字段),按大小轮转:
+
+| 文件 | 内容 |
+| --- | --- |
+| `logs/bsc.log` | Python 内核 + 代理:`translate.*`、`proxy.*` |
+| `logs/daemon.log` | Orca CDP 守护进程;页面脚本的事件经心跳回传,也在这里(`page.*`) |
+| `logs/translations.log` | 旁路模式下 CLI 代理的译文(纯文本,是产物不是日志) |
+| `~/.omp/logs/omp.<日期>.<pid>.log` | omp 自己的日志;插件的 `bsc.*` 行在这里(走 omp 官方日志通道) |
+
+统一入口 `./logs.sh`:
+
+```bash
+./logs.sh tail [N] [-f]   # 全部组件最近 N 行;-f 实时跟随
+./logs.sh errors [N]      # 只看 warning / error
+./logs.sh omp [N]         # 只看 omp 插件的 bsc.* 行
+./logs.sh rid <请求ID>    # 一条翻译请求的全链路:宿主 → 内核每一档 → 结果
+./logs.sh files           # 日志文件与大小
+```
+
+每条翻译请求有一个请求 ID:omp 插件的是 `omp-text-3` / `omp-think-1`,Orca 页面的是 `orca-7`,CLI 代理的是 `proxy-12`。
+某段没出译文时,用它的 ID 查全链路:
+
+```
+20:31:46 INFO    [omp-text-3] omp        bsc.translate.request  kind=text chars=63
+20:31:46 INFO    [omp-text-3] translator translate.start        chars=63
+20:31:46 WARNING [omp-text-3] translator translate.miss         ms=8001 reason=TimeoutError
+20:31:46 WARNING [omp-text-3] omp        bsc.translate.failed   ms=8012 error=Request timed out
+```
 
 ## 翻译显示行为
 
@@ -151,13 +186,17 @@ omp -e packages/omp-bilingual/index.ts                   # 或 omp plugin link p
 ## 排障
 
 - `curl -s http://127.0.0.1:18080/healthz` → `{"ok": true}` 即代理活。
+- 某段没出译文:先 `./logs.sh errors` 看告警;再拿它的请求 ID `./logs.sh rid omp-text-3` 看全链路,
+  内核那一行会写明原因(免登录通道连不上 / 模型没起 / 超时 / 输出被校验拒掉 / 通道原样返回了原文)。
+  默认 `info` 级只记结果;要看每一档的尝试过程把 `log.level` 改成 `debug`。
 - 译文全空:免登录通道连不上(需要能访问 `edge.microsoft.com` / `translate.googleapis.com`)、配了模型但没起
-  (看 `translator.base_url`)、超时(模型档 4s 熔断,免登录档 `free_timeout_s`)、或输出被校验拒掉(看 `logs/proxy.log`)。
-- Orca 无控制条:9222 没监听(`logs/daemon.log` 轮询无 target);或 Orca 不支持该启动参数。
+  (看 `translator.base_url`)、超时(模型档 4s 熔断,免登录档 `free_timeout_s`)。
+- Orca 无控制条:9222 没监听(`./logs.sh tail` 里 daemon 一直 `poll failed`);或 Orca 不支持该启动参数。
 - 缓存库:`data/translate-cache.db`(30 天 TTL,读时校验,打开与每第 100 次写时清理过期行)。
 - 想让 `[译]` 不进入 CLI 对话历史:`proxy.inject_quotes: false`。
 - daemon 日志出现 `Runtime.evaluate timed out`:Orca 页面卡死或停在 DevTools 断点,恢复后自动续上。
-- omp 里看不到译文:扩展没加载(`omp -e packages/omp-bilingual/index.ts`),或翻译内核没起(`:18080/translate`)。
+- omp 里看不到译文:`omp plugin list` 里没有 `bsc-omp-bilingual`(装:`omp install packages/omp-bilingual`),
+  或翻译内核没起(`:18080/translate`);`./logs.sh omp` 看插件自己记的每条请求。
 
 ## 测试与验证
 

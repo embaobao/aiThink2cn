@@ -29,8 +29,9 @@ DEFAULTS: dict[str, Any] = {
     "proxy": {"host": "127.0.0.1", "port": 18080, "upstream_url": "http://127.0.0.1:18000", "upstream_api_key": "", "inject_quotes": False},
     "orca": {"cdp_url": "http://127.0.0.1:9222", "poll_interval_s": 2},
     "translator": {
-        "base_url": "http://127.0.0.1:8000/v1",
-        "model": "qwen3-8b",
+        # 与 config.yaml 的默认一致:不配模型,直接走免登录翻译(代码默认值与仓库配置不能各说各话)
+        "base_url": "",
+        "model": "",
         "api_key": "",
         "timeout_s": 4,
         "cache_ttl_days": 30,
@@ -40,7 +41,9 @@ DEFAULTS: dict[str, Any] = {
         "free": True,  # 最后一档:免登录公共翻译(不需要任何配置);false = 关闭
         "free_timeout_s": 8,  # 免登录通道单独计时(实测单通道 2-3s,换通道重试要留余量)
     },
-    "server": {"log_level": "info"},
+    # 日志统一在 log 段(格式 / 轮转见 logging_jsonl.py);server.log_level 是旧键,只为兼容保留
+    "log": {"dir": "logs", "level": "info"},
+    "server": {},
 }
 
 # 模块级复用:代理转发与翻译请求共用一个连接池
@@ -78,6 +81,10 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     if not cache.is_absolute():
         cache = cfg_path.parent / cache
     cfg["translator"]["cache_path"] = str(cache)
+    # server.log_level 是旧键:没写 log.level 时沿用它
+    if "log_level" in cfg.get("server", {}) and "level" not in cfg["log"]:
+        cfg["log"]["level"] = cfg["server"]["log_level"]
+    cfg["log"]["_config_path"] = str(cfg_path)  # 相对 log.dir 的解析基准,setup() 用
     return cfg
 
 
@@ -87,6 +94,11 @@ def wrap_source(text: str) -> str:
 
 def cache_key(model: str, text: str) -> str:
     return hashlib.sha256((model + "\x00" + text.strip()).encode("utf-8")).hexdigest()
+
+
+def _ms(started: float) -> int:
+    """自 started 起经过的毫秒数(日志字段)。"""
+    return round((time.monotonic() - started) * 1000)
 
 
 def guard(raw: str) -> str | None:
@@ -162,16 +174,29 @@ class Translator:
 
     async def translate(self, text: str) -> tuple[str | None, bool]:
         """返回 (译文, 是否命中缓存)。"""
+        return await self.translate_rid(text, rid="")
+
+    async def translate_rid(self, text: str, rid: str = "") -> tuple[str | None, bool]:
+        """同 translate(),并按请求 ID rid 记日志:translate.start → 每档结果 → translate.ok / translate.miss。"""
+        x = {"rid": rid}
         if not text.strip():
+            log.info("translate.start", extra={**x, "chars": 0, "skip": "empty"})
             return None, False
+        started = time.monotonic()
+        log.info("translate.start", extra={**x, "chars": len(text)})
         budget = self.timeout + (float(self.cfg["free_timeout_s"]) if self.cfg.get("free", True) else 0)
         try:
-            return await asyncio.wait_for(self._translate(text), budget)
+            zh, cached = await asyncio.wait_for(self._translate(text, x), budget)
         except Exception as e:  # 熔断 / 网络 / 解析失败都只是"这一段没译出来"
-            log.debug("translate failed (%s): %r", type(e).__name__, e)
+            log.warning("translate.miss", extra={**x, "ms": _ms(started), "reason": type(e).__name__, "detail": str(e)[:200]})
             return None, False
+        if zh is None:
+            log.warning("translate.miss", extra={**x, "ms": _ms(started), "reason": "no_backend_succeeded"})
+        else:
+            log.info("translate.ok", extra={**x, "ms": _ms(started), "cached": cached})
+        return zh, cached
 
-    async def _translate(self, text: str) -> tuple[str | None, bool]:
+    async def _translate(self, text: str, x: dict[str, Any]) -> tuple[str | None, bool]:
         fb = self.cfg["fallback"]
         backends = [(self.cfg, self.cfg["model"])] if self.cfg["base_url"] else []  # base_url 为空 = 不配模型,直接走后面几档
         if fb["base_url"]:
@@ -182,27 +207,37 @@ class Translator:
             key = cache_key(model, text)
             hit = await self.cache.get(key)
             if hit is not None:
+                log.debug("translate.tier", extra={**x, "tier": model, "result": "cache_hit"})
                 return hit, True
             if backend is None:  # 免登录档:不需要 base_url / model,也不走模型输出的守卫
                 zh = await free.translate_free(text, self.client, timeout_s=float(self.cfg["free_timeout_s"]))
                 # translate_free 在「已是目标语言」「占位符被吃掉」时会原样返回原文:那不是译文,
                 # 不能当译文缓存和展示;只接受确实变了且含汉字的结果
-                zh = zh if zh and zh.strip() != text.strip() and _HAN.search(zh) else None
+                if zh and zh.strip() == text.strip():
+                    log.info("translate.tier", extra={**x, "tier": "free", "result": "returned_source"})  # 已是目标语言,或占位符被通道吃掉
+                    zh = None
+                elif zh and not _HAN.search(zh):
+                    log.info("translate.tier", extra={**x, "tier": "free", "result": "no_han"})
+                    zh = None
                 if zh:
                     await self.cache.put(key, model, zh)
+                else:
+                    log.info("translate.tier", extra={**x, "tier": "free", "result": "empty"})
                 return (zh, False) if zh else (None, False)
             try:
                 zh = await self._request(backend, model, text)
             except httpx.HTTPError as e:  # 连接被拒 / 握手失败 / 读超时:这一档失败就试下一档
-                log.debug("translator %s failed: %r", backend["base_url"], e)
+                log.warning("translate.tier", extra={**x, "tier": model, "result": "http_error", "detail": f"{type(e).__name__}: {e}"[:200]})
                 zh = None
             if zh is None:
                 continue  # 主后端失败(连接异常 / 超时 / 非 200 / 守卫拒绝)→ 试回退
+            log.info("translate.tier", extra={**x, "tier": model, "result": "ok"})
             await self.cache.put(key, model, zh)
             return zh, False
         return None, False
 
-    async def _request(self, backend: dict[str, Any], model: str, text: str) -> str | None:
+    async def _request(self, backend: dict[str, Any], model: str, text: str, x: dict[str, Any] | None = None) -> str | None:
+        x = x or {}
         url = backend["base_url"].rstrip("/")
         if not url.endswith("/chat/completions"):
             url += "/chat/completions"
@@ -219,10 +254,14 @@ class Translator:
         async with self.sem:  # 并发上限只约束网络请求,缓存读写不占名额
             resp = await self.client.post(url, json=body, headers=headers)
         if resp.status_code != 200:
-            log.debug("translator %s -> HTTP %s", url, resp.status_code)
+            log.warning("translate.tier", extra={**x, "tier": model, "result": "http_status", "status": resp.status_code})
             return None
         try:
             content = resp.json()["choices"][0]["message"]["content"]
         except (ValueError, KeyError, IndexError, TypeError):
+            log.warning("translate.tier", extra={**x, "tier": model, "result": "bad_response"})
             return None
-        return guard(content) if isinstance(content, str) else None
+        zh = guard(content) if isinstance(content, str) else None
+        if zh is None:
+            log.info("translate.tier", extra={**x, "tier": model, "result": "guard_rejected"})
+        return zh

@@ -21,9 +21,11 @@ fi
 
 PORT="$("$ROOT/.venv/bin/python" -c 'import os,yaml;from pathlib import Path;print(yaml.safe_load(Path(os.environ["BSC_CONFIG"]).read_text())["proxy"]["port"])')"
 
-"$ROOT/.venv/bin/bsc-proxy" >>logs/proxy.log 2>&1 &
+# 日志由各组件自己写(统一 JSON 行 + 轮转,见 config.yaml 的 log 段):代理 → logs/bsc.log,daemon → logs/daemon.log。
+# 这里不再重定向文件;stderr 是各自的简短格式,想前台看就去掉 2>/dev/null。
+"$ROOT/.venv/bin/bsc-proxy" >/dev/null 2>&1 &
 PROXY_PID=$!
-node packages/orca-injector/daemon.js >>logs/daemon.log 2>&1 &
+node packages/orca-injector/daemon.js >/dev/null 2>&1 &
 DAEMON_PID=$!
 
 cleanup() {
@@ -41,8 +43,8 @@ for _ in $(seq 1 50); do
   sleep 0.2
 done
 if ! curl -sf "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1; then
-  echo "[start] proxy 未就绪;logs/proxy.log 末尾:" >&2
-  tail -20 logs/proxy.log >&2
+  echo "[start] proxy 未就绪;logs/bsc.log 末尾:" >&2
+  tail -20 logs/bsc.log >&2
   exit 1
 fi
 
@@ -61,6 +63,7 @@ if [[ -z "$CDP_OK" ]]; then
 fi
 
 echo "[start] proxy :$PORT 就绪;daemon 轮询 Orca CDP。"
+echo "[start] logs  : ./logs.sh tail(全部)/ ./logs.sh errors(只看警告以上)/ ./logs.sh omp"
 echo "[start]   orca   : open -a \"Orca\" --args --remote-debugging-port=9222"
 echo "[start]   omp    : OPENAI_BASE_URL=http://127.0.0.1:$PORT omp"
 echo "[start]   hermes : ANTHROPIC_BASE_URL=http://127.0.0.1:$PORT hermes"

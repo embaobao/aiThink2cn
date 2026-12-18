@@ -13,18 +13,61 @@ const yaml = require("js-yaml");
 const CONFIG_PATH = process.env.BSC_CONFIG || path.resolve(__dirname, "..", "..", "config.yaml");
 const INJECT_PATH = path.resolve(__dirname, "inject.js");
 const HEARTBEAT_MS = 5000;
-const HEARTBEAT_EXPR = "window.__BSC__ && window.__BSC__.v";
+// 心跳顺带取走页面的日志队列(inject.js 没有文件系统,它的事件经这里回到 daemon 落盘)
+const HEARTBEAT_EXPR = "(() => { const q = (window.__BSC_LOG__ || []).splice(0); return { alive: !!(window.__BSC__ && window.__BSC__.v), log: q }; })()";
 const POLL_TIMEOUT_MS = 3000;
 const RELOAD_DEBOUNCE_MS = 300;
 
-// 与根 config.yaml 的缺省值一致;只取本模块用到的两个 section,按 section 浅合并
+// 与根 config.yaml 的缺省值一致;只取本模块用到的 section,按 section 浅合并
 const DEFAULTS = {
   orca: { cdp_url: "http://127.0.0.1:9222", poll_interval_s: 2 },
   proxy: { host: "0.0.0.0", port: 18080 },
+  log: { dir: "logs", level: "info", max_bytes: 2000000, backup_count: 5 },
 };
 
+// ---- 统一日志:与 Python 侧同构的 JSON 行(ts / level / component / rid / msg + 事件字段)----
+// 文件 <log.dir>/daemon.log 按大小轮转;stderr 打简短格式(前台运行时看)。
+const LEVELS = ["debug", "info", "warning", "error"];
+let LOG = { dir: null, level: "info", maxBytes: DEFAULTS.log.max_bytes, backupCount: DEFAULTS.log.backup_count };
+
+function logAt(level, msg, fields) {
+  if (LEVELS.indexOf(level) < LEVELS.indexOf(LOG.level)) return;
+  const now = new Date();
+  const ts = `${now.toISOString().slice(0, 19)}.${String(now.getMilliseconds()).padStart(3, "0")}`;
+  const rid = fields && fields.rid ? ` [${fields.rid}]` : "";
+  const extra = Object.entries(fields || {})
+    .filter(([k]) => k !== "rid")
+    .map(([k, v]) => ` ${k}=${typeof v === "object" ? JSON.stringify(v) : v}`)
+    .join("");
+  process.stderr.write(`${ts.slice(11, 19)} ${level.toUpperCase().padEnd(7)}${rid} daemon: ${msg}${extra}\n`);
+  if (!LOG.dir) return;
+  try {
+    rotateIfNeeded(path.join(LOG.dir, "daemon.log"));
+    fs.appendFileSync(path.join(LOG.dir, "daemon.log"), JSON.stringify({ ts, level, component: "daemon", pid: process.pid, msg, ...(fields || {}) }) + "\n");
+  } catch (err) {
+    LOG.dir = null; // 写不了就只留 stderr,并且只报一次
+    process.stderr.write(`daemon: cannot write log file, file logging disabled: ${err.message}\n`);
+  }
+}
+
+function rotateIfNeeded(file) {
+  let size;
+  try {
+    size = fs.statSync(file).size;
+  } catch {
+    return; // 文件还不存在
+  }
+  if (size < LOG.maxBytes) return;
+  for (let i = LOG.backupCount - 1; i >= 1; i--) {
+    if (fs.existsSync(`${file}.${i}`)) fs.renameSync(`${file}.${i}`, `${file}.${i + 1}`);
+  }
+  fs.renameSync(file, `${file}.1`);
+  const oldest = `${file}.${LOG.backupCount + 1}`; // 超出保留数的删掉(与 Python RotatingFileHandler 的 backupCount 语义一致)
+  if (LOG.backupCount > 0 && fs.existsSync(oldest)) fs.unlinkSync(oldest);
+}
+
 function log(msg) {
-  console.log(`[bsc-daemon] ${new Date().toISOString()} ${msg}`);
+  logAt("info", msg);
 }
 
 function loadConfig() {
@@ -34,9 +77,22 @@ function loadConfig() {
   } catch (err) {
     log(`config unreadable (${err.message}), using defaults`);
   }
+  const lc = { ...DEFAULTS.log, ...(file.log || {}) };
+  LOG.level = LEVELS.includes(String(lc.level).toLowerCase()) ? String(lc.level).toLowerCase() : "info";
+  LOG.maxBytes = Number(lc.max_bytes) || DEFAULTS.log.max_bytes;
+  LOG.backupCount = Number(lc.backup_count) || 0;
+  // 相对路径相对 config.yaml 所在目录(与 Python 侧一致)
+  LOG.dir = path.isAbsolute(String(lc.dir)) ? String(lc.dir) : path.resolve(path.dirname(path.resolve(CONFIG_PATH)), String(lc.dir));
+  try {
+    fs.mkdirSync(LOG.dir, { recursive: true });
+  } catch (err) {
+    process.stderr.write(`daemon: cannot create log dir ${LOG.dir}: ${err.message}\n`);
+    LOG.dir = null;
+  }
   return {
     orca: { ...DEFAULTS.orca, ...file.orca },
     proxy: { ...DEFAULTS.proxy, ...file.proxy },
+    log: lc,
   };
 }
 
@@ -179,12 +235,16 @@ async function heartbeat() {
     if (t.ws?.readyState !== WebSocket.OPEN) continue;
     try {
       const res = await send(t, "Runtime.evaluate", { expression: HEARTBEAT_EXPR, returnByValue: true });
-      if (res.result?.value) continue;
+      const beat = res.result?.value || {};
+      for (const ev of beat.log || []) {
+        logAt(ev.level || "info", ev.msg || "page", { target: t.id, ...(ev.fields || {}) });
+      }
+      if (beat.alive) continue;
       log(`heartbeat lost on ${t.id}`);
       await inject(t, true);
     } catch (err) {
       // 导航中会报 context destroyed:不动,下一次心跳再补
-      log(`heartbeat failed ${t.id}: ${err.message}`);
+      logAt("warning", `heartbeat failed ${t.id}`, { error: err.message });
     }
   }
 }

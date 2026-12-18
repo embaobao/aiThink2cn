@@ -24,6 +24,8 @@ flowchart LR
   X[omp-bilingual 扩展] -->|POST /translate| P
 ```
 
+- 四端各自的形态(摸底结论,依据各家官方文档与源码):**omp** 用原生插件——它有官方的消息渲染接口(`registerAssistantTextRenderer` / `registerAssistantThinkingRenderer`),译文能内联在正文 / 思考下方;**Orca** 的插件系统没有消息级 UI 落点(贡献点只有面板 / 编辑器 / 状态栏 / 命令 / 动作前后钩子,宿主 API 不暴露助手消息),所以 Orca 端保留 CDP 注入,这是唯一能把译文画在消息旁的途径;**Hermes** 插件能用 `post_card` 把译文显示成回答后的一行(不能内联);**Codex** 的 `Stop` 钩子 `systemMessage` 显示成 `↳ Hook · 译文`(仅整回合结束时)。后两者是否做待定。
+- 日志:所有组件写同构 JSON 行(`ts` / `level` / `component` / `rid` / `msg` + 事件字段),每条翻译请求一个请求 ID 贯穿宿主与内核(`omp-text-3` / `orca-7` / `proxy-12`),`./logs.sh rid <id>` 查全链路。
 - CLI 流:`_Stream` 基类切段(围栏状态机 + tool_calls/tool_use 免疫)→ `Semaphore(4)` 并发翻译 → `asyncio.Event` 链保证每个通道内按段落顺序发射(通道间不保证);Anthropic 在 `content_block_stop`/`message_delta`/`message_stop` 前 hold 待译段落,保证 `message_stop` 最后,thinking 块的 `signature_delta` 也先等译文(它必须是该块最后一个 delta)。非流式响应纯透传。
 - Orca 流:daemon 心跳(~5s `Runtime.evaluate` 读 `window.__BSC__.v`)检测页面重载重注;`fs.watchFile` 热重载 inject.js/config.yaml;inject.js 内 MutationObserver + click/toggle 300ms 补扫、1000ms 流式防抖、模式存 `localStorage["bsc-mode"]`。
 - omp 扩展流:`registerAssistantTextRenderer`(返回要画的 markdown;受 `extensionRenderers.assistantText` 控制,扩展在用户未显式配置时用 `lookup(...).override` 在内存打开)与 `registerAssistantThinkingRenderer`(返回 rows 对象);译文缓存 `done` / 在途 `jobs` 两个 Map,译出后 `ctx.ui.rerenderMessage` / `requestRender()` 重画。
@@ -32,9 +34,11 @@ flowchart LR
 
 - `packages/cli-sidecar-proxy/src/bsc_proxy/server.py` — FastAPI 双协议透传 + `/translate` + `/healthz`;`main()` 为 console script `bsc-proxy` 入口。
 - `packages/translator-core/src/bsc_translator/translator.py` — 内核:`load_config` / `wrap_source` / `guard` / `cache_key` / `Cache` / `Translator`;`__init__.py` 再导出。
+- `packages/translator-core/src/bsc_translator/logging_jsonl.py` — 统一日志:`setup(cfg, config_path)` 装配根 logger `bsc`(JSON 行文件 + stderr 简短格式 + 轮转),`get_logger(component)`、`open_sink(dir, name)`。
 - `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本(CommonJS / 浏览器 IIFE)。
-- `packages/omp-bilingual/index.ts` — omp 扩展(单文件 TS,零 npm 依赖;`package.json` 的 `omp.extensions` 供 `omp plugin link`)。
+- `packages/omp-bilingual/` — omp 插件(`index.ts` 单文件 TS,零 npm 依赖;`package.json` 的 `pi.extensions` 是 omp 认的入口字段,`omp install packages/omp-bilingual` 以 link 形态登记);`README.md` 是它自己的安装 / 配置 / 日志说明。
 - `checks/` — 可重复自检,自带 mock(无需真实模型或 Orca)。
+- `logs.sh` + `scripts/logs.py` — 日志统一入口(`tail` / `errors` / `omp` / `rid` / `files`);shell 里不内嵌 Python(引号规则易错),`logs.sh` 只做分发。
 - `docs/proposals/`、`docs/reviews/` — 提案与核实报告;`config.yaml` 根级统一配置;`logs/`、`data/` 运行产物(gitignore)。
 
 ## Development Commands
@@ -48,10 +52,12 @@ node packages/orca-injector/daemon.js
 node checks/orca-mockcdp.js      # mock CDP 自检
 node checks/orca-browser.js      # headless Chrome 真页面自检(需本机 Chrome)
 .venv/bin/python checks/proxy-selfcheck.py   # mock 双协议上游集成自检
-omp -e packages/omp-bilingual/index.ts       # 本机加载 omp 扩展(需翻译内核在 :18080)
+checks/omp-demo.sh                           # 真实 omp TUI + 真实翻译的端到端检查(联网,不花模型额度)
+./logs.sh tail | errors | omp | rid <id>     # 日志统一入口
+omp install packages/omp-bilingual           # 标准安装 omp 插件(写 ~/.omp/plugins/,用户级变更,需用户同意或由用户执行)
 ```
 
-配置:`config.yaml`(根);`BSC_CONFIG` 环境变量覆盖路径;相对 `cache_path` 相对该配置文件目录解析。
+配置:`config.yaml`(根);`BSC_CONFIG` 环境变量覆盖路径;相对 `cache_path`、`log.dir` 相对该配置文件目录解析。
 
 ## Code Conventions & Common Patterns
 
@@ -62,7 +68,10 @@ omp -e packages/omp-bilingual/index.ts       # 本机加载 omp 扩展(需翻译
 - 免登录翻译(`free.py`):遮罩(围栏代码、行内代码、URL、路径、文件名、参数、标识符 → `{{n}}`)→ 通道轮询(微软 Edge、Google GTX,都不要密钥;上次成功的 10 分钟内优先)→ 占位符审计 → 还原。只收免密钥通道;上游的 Google HTML 通道内嵌了作者的第三方 API 密钥,不移植。改遮罩正则要对照上游 `lib/translator.mjs`,上游 `tests/ai-assist.test.mjs:1289-1424` 是验收基准。
 - 请求/响应头都走 raw 逐条转发(同名重复头如 `anthropic-beta` / `Set-Cookie` 不折叠);响应头只做剔除(`_DROP_RESP_HEADERS`:hop-by-hop + `content-encoding` + `date`/`server`,键统一小写),不自造 `Connection`;请求头仅在配了 `upstream_api_key` 时替换 `authorization`。
 - 切段状态机在 `_Channel.feed`:≥3 个反引号开围栏并记下长度,≥ 该长度的串才关围栏(4 反引号围栏里的 3 反引号只是内容),开围栏前的文字先成段、关围栏丢弃代码;`flush()` 在围栏内不提交并复位状态。
-- 流收尾(`_Stream.run`):注入模式由 `seal(hold=True)` 等完在途译文再放行结束事件;旁路模式不取消在途任务——尾段译文在流结束后才到,要让它跑完打到 stdout。
+- 流收尾(`_Stream.run`):注入模式由 `seal(hold=True)` 等完在途译文再放行结束事件;旁路模式不取消在途任务——尾段译文在流结束后才到,要让它跑完写进 `logs/translations.log`。
+- 日志:一律 `log.info("事件名", extra={"rid": rid, ...})`,消息是稳定的事件名(`translate.start` / `translate.ok` / `translate.miss` / `translate.tier` / `proxy.start` / `page.translate.ok`),细节放结构化字段,不拼进消息字符串。`rid` 由宿主生成并随 `/translate` 的 `rid` 字段传入内核;宿主没带时代理生成 `proxy-<n>`。内核默认 `info` 级只记 `start` / `ok` / `miss`,每一档的尝试细节是 `debug`。译文是产物不是日志:旁路译文走 `open_sink`,绝不进日志流。
+- omp 插件的日志走 omp 官方通道 `pi.logger`(不自己写文件):消息带 `bsc.` 前缀,落在 `~/.omp/logs/omp.<日期>.<pid>.log`,omp 自动补 `sessionId`。页面脚本(`inject.js`)没有文件系统:事件推进 `window.__BSC_LOG__` 队列,daemon 在心跳的 `Runtime.evaluate` 里取走落盘。
+- `omp install` 的登记位置固定在 `~/.omp/plugins/`(锁文件 `omp-plugins.lock.json` + `node_modules/` 下的符号链接),**`PI_CODING_AGENT_DIR` 隔离不了它**——那只影响会话与配置目录。所以任何"安装后生效"的验证都要么由用户执行,要么先 dry-run。
 - 缓存键:`sha256(model + "\x00" + text.strip())`;TTL 读时校验,开库与每第 100 次写时 prune。
 - JS:daemon CommonJS(`ws` + `js-yaml`,无其他依赖);inject.js 浏览器 IIFE、`window.__BSC__` 幂等守卫;常量(防抖 1000ms、补扫 300ms、汉字阈值 4、最短长度 24)集中在文件头。
 - daemon 的单次 CDP 调用有 5s 超时(`SEND_TIMEOUT_MS`),失败/超时都清 `pending`;热重载去抖累积窗口内所有变更原因,`inject.js` 与 `config.yaml` 同时改也会重注入。
@@ -71,8 +80,8 @@ omp -e packages/omp-bilingual/index.ts       # 本机加载 omp 扩展(需翻译
 
 ## Important Files
 
-- `config.yaml` — 双模块共享契约:`proxy.*`(port/upstream_url/inject_quotes)、`orca.*`(cdp_url/poll_interval_s)、`translator.*`(base_url/model/timeout_s/cache_ttl_days/cache_path/max_concurrency/fallback/free/free_timeout_s;默认零配置:`base_url` 空、`free: true`)、`server.log_level`。
-- `start.sh` — 首跑自举 + `/healthz` 就绪等待 + 9222 端口探测(提案 #7)+ trap 优雅退出。
+- `config.yaml` — 各组件共享契约:`proxy.*`(port/upstream_url/inject_quotes)、`orca.*`(cdp_url/poll_interval_s)、`translator.*`(base_url/model/timeout_s/cache_ttl_days/cache_path/max_concurrency/fallback/free/free_timeout_s;默认零配置:`base_url` 空、`free: true`)、`log.*`(dir/level/max_bytes/backup_count/console)。代码里的 `DEFAULTS` 必须与它一致。
+- `start.sh` — 首跑自举 + `/healthz` 就绪等待 + 9222 端口探测(提案 #7)+ trap 优雅退出;不重定向日志文件(各组件自己写),只吞 stderr。
 - `pyproject.toml`(uv workspace 根,虚拟)、`package.json`(npm workspaces 根)。
 - `checks/config.yaml`、`checks/config-browser.yaml` — 自检用替代配置(mock 上游端口等)。
 
