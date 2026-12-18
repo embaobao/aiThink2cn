@@ -456,15 +456,16 @@ def run_bypass_checks(port: int, log: Path) -> None:
     mocks.OPENAI_DELTAS = deltas
     openai_request(port)
     slow_seen = False
-    for _ in range(40):
+    for _ in range(150):
         slow_seen = quotes.exists() and "译:Slow tail" in quotes.read_text(encoding="utf-8")  # guard() 会 strip 译文,mock 的 src[:10] 尾随空格不留
         if slow_seen:
             break
         time.sleep(0.1)
+    # 等待窗口 15s:CI runner 调度抖动远大于本机(4s 的窗口在 3.11 作业上偶发超时);判据不变
     check("bypass slow trailing quote written after stream end", slow_seen)
     proxied = [q for q in record()["requests"] if q["headers"].get("x-test-header") == "fwd-me"]
     check("bypass upstream_api_key override", proxied and proxied[-1]["headers"].get("authorization") == "Bearer sk-upstream-test", str(proxied[-1]["headers"].get("authorization")) if proxied else "no proxied request")
-    for _ in range(50):  # 旁路模式译文异步写文件,等它落盘
+    for _ in range(150):  # 旁路模式译文异步写文件,等它落盘(15s:同上,CI 抖动)
         if quotes.exists() and quotes.read_text(encoding="utf-8").count("[译]") >= len(mocks.OPENAI_PARAS) + len(mocks.OPENAI_REASONING_PARAS):
             break
         time.sleep(0.1)
