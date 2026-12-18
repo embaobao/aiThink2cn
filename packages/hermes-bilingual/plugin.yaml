@@ -1,0 +1,11 @@
+name: hermes-bilingual
+version: 0.1.0
+description: "Shows a Chinese translation of each assistant answer as a card after it (display only; the model never sees the translation)."
+author: Bilingual-Sidecar
+kind: standalone
+provides_hooks:
+  - on_stream_start
+  - on_stream_end
+# 声明用到的能力:只是元数据,真正生效要用户授予(hermes plugins enable 时的授权步骤)
+capabilities:
+  - conversation.cards
