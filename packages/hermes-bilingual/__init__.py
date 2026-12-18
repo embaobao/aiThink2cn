@@ -1,38 +1,33 @@
-"""Bilingual-Sidecar · Hermes 插件:每条回答结束后,在它后面显示一张中文译文卡片。
+"""Bilingual-Sidecar · Hermes 插件:回答结束后,把整条回答译成中文,作为一张卡片显示在回答之后。
 
-纯显示:译文经 ctx.post_card 落在会话里,模型只看到一行不透明引用,译文本身不进模型上下文。
-译文来自本地翻译内核(Bilingual-Sidecar 的 bsc-proxy):POST {translateUrl} {text, rid} → {zh, cached}。
+只进 UI:卡片是一条持久系统行,模型侧只看到一行不透明的引用,译文本身不进模型上下文。
+译文来自翻译网关(Bilingual-Sidecar 的 bsc-gateway):POST {gateway}/translate/batch,一趟并发译完整篇。
 
-契约(依据 Hermes 安装目录源码与 docs/user-guide/features/hooks.md):
-- 回调收关键字参数,必须带 **kwargs;
-- on_stream_end(final_text, finished, error, **kwargs) 是 observer 钩子,返回值被忽略,经后台线程派发;
-- 卡片 text 上限 2000 字符;post_card 不能在 gateway 事件循环线程上同步调用。
-- post_card 的目标:不传 session_key 时它读「当前上下文绑定的会话键」(contextvar)。on_stream_end 回调是在
-  Hermes 捕获的上下文里派发的(agent/plugin_stream_hooks.py:队列项带 contextvars.Context),键有值;
-  但我们自己起的翻译线程不继承它,所以必须在回调里先把键读出来,再显式传给 post_card(session_key=…)。
+钩子契约(https://hermes-agent.com/docs/developer-guide/plugins):
+- register(ctx) 在加载时调用一次;ctx.register_hook("on_stream_end", cb) 订阅「流结束」;
+- 回调一律收关键字参数(**kwargs):on_stream_end(final_text, finished, error, **kwargs);
+- observer 钩子里不能做耗时的事:翻译放后台线程,译完再 ctx.post_card(可从任意线程调用)。
+
+配置:只认网关 —— 环境变量 BSC_GATEWAY_URL(默认 http://127.0.0.1:18080);策略与显示配置在 register() 时向网关 /config 取,
+取不到用默认值。能实现的显示项是 mode / translate_code / max_chars(卡片样式是 Hermes 的,思考文本默认不开放)。
+共用逻辑在同目录 _bsc_kit.py(与 Codex 钩子目录里那份逐字节相同,checks/kit-sync.py 断言)。
 """
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import re
 import threading
-import urllib.error
-import urllib.request
 from typing import Any
+
+from . import _bsc_kit as kit
 
 log = logging.getLogger("hermes_cli.plugins.bilingual")
 
-TRANSLATE_URL = os.environ.get("BSC_TRANSLATE_URL") or "http://127.0.0.1:18080/translate"
-REQUEST_TIMEOUT_S = 8
-CARD_TEXT_MAX = 2000  # gateway/plugin_cards.py TEXT_MAX
+CARD_TEXT_MAX = 2000  # gateway/plugin_cards.py TEXT_MAX:宿主的硬上限,display.max_chars 只能比它小
 TAIL = "…"  # 截断标记(单字符,按字符数截,不涉及终端宽度)
 
-# 与 omp 插件同一套判定:已是中文的段落不送翻译;没有英文单词的段落(代码、符号、数字)不送翻译
-HAN_RUN = re.compile(r"[\u4e00-\u9fff]{4,}")
-WORDS = re.compile(r"[A-Za-z]{3,}")
+POLICY = dict(kit.DEFAULT_POLICY)
+DISPLAY = dict(kit.DEFAULT_DISPLAY)
 
 _seq = 0
 _seq_lock = threading.Lock()
@@ -46,83 +41,40 @@ def _rid() -> str:
 		return f"hermes-text-{_seq}"
 
 
-def split_paras(text: str) -> list[str]:
-	"""按空行切段,去掉代码围栏块(不翻译)。"""
-	paras: list[str] = []
-	buf: list[str] = []
-	fence = False
-
-	def flush() -> None:
-		if buf and not fence:
-			s = "\n".join(buf).strip()
-			if s:
-				paras.append(s)
-		buf.clear()
-
-	for line in text.split("\n"):
-		if not fence and line.lstrip().startswith(("```", "~~~")):
-			flush()
-			fence = True
-			buf.append(line)
-		elif fence:
-			buf.append(line)
-			if line.lstrip().startswith(("```", "~~~")):
-				fence = False
-				buf.clear()
-		elif line.strip() == "":
-			flush()
-		else:
-			buf.append(line)
-	flush()
-	return paras
-
-
-def needs_translation(text: str) -> bool:
-	return not HAN_RUN.search(text) and bool(WORDS.search(text))
-
-
-def translate(text: str, rid: str) -> str | None:
-	"""POST 内核;返回译文或 None。日志带 rid,与内核侧的 translate.* 行对得上。"""
-	body = json.dumps({"text": text, "rid": rid}).encode("utf-8")
-	req = urllib.request.Request(TRANSLATE_URL, data=body, headers={"Content-Type": "application/json"}, method="POST")
-	log.info("bilingual.translate.request rid=%s chars=%d", rid, len(text))
-	try:
-		with urllib.request.urlopen(req, timeout=REQUEST_TIMEOUT_S) as resp:
-			data = json.loads(resp.read().decode("utf-8"))
-	except urllib.error.HTTPError as e:
-		log.warning("bilingual.translate.http_error rid=%s status=%s", rid, e.code)
-		return None
-	except (urllib.error.URLError, OSError, ValueError) as e:
-		log.warning("bilingual.translate.failed rid=%s error=%s", rid, e)
-		return None
-	zh = data.get("zh")
-	if not isinstance(zh, str) or not zh:
-		log.warning("bilingual.translate.empty rid=%s", rid)
-		return None
-	log.info("bilingual.translate.ok rid=%s cached=%s", rid, data.get("cached") is True)
-	return zh
+def load_policy() -> None:
+	"""向网关要策略与显示配置;失败只记一条 warning,继续用默认值。"""
+	global POLICY, DISPLAY
+	cfg = kit.fetch_config(timeout_s=3.0)
+	if cfg is None:
+		log.warning("bilingual.config.load_failed gateway=%s fallback=%s", kit.gateway_url(), {"policy": POLICY, "display": DISPLAY})
+		return
+	POLICY, DISPLAY = cfg["policy"], cfg["display"]
+	log.info("bilingual.config.loaded gateway=%s policy=%s display=%s", kit.gateway_url(), POLICY, DISPLAY)
 
 
 def build_card(final_text: str, rid: str) -> str | None:
 	"""翻完全部可译段落,拼成一张卡片;没有可译内容返回 None。超长按字符截断并加标记。"""
-	parts: list[str] = []
-	for i, para in enumerate(split_paras(final_text)):
-		if not needs_translation(para):
-			continue
-		zh = translate(para, f"{rid}.{i + 1}")
-		if zh:
-			parts.append(zh)
-	if not parts:
+	if DISPLAY["mode"] == "off":
 		return None
-	card = "\n\n".join(parts)
-	if len(card) > CARD_TEXT_MAX:
-		card = card[: CARD_TEXT_MAX - len(TAIL)] + TAIL
-	return card
+	paras = [p for p in kit.split_paras(final_text, keep_code=DISPLAY["translate_code"]) if kit.wants(p, POLICY, DISPLAY)]
+	if not paras:
+		return None
+	zhs = kit.translate_batch(paras, [f"{rid}.{i + 1}" for i in range(len(paras))], POLICY["request_timeout_s"])  # 一趟批量
+	if zhs is None:
+		log.warning("bilingual.translate.failed rid=%s paras=%d", rid, len(paras))
+		return None
+	parts = [zh for zh, rid_i in zip(zhs, range(len(paras))) if zh]
+	if not parts:
+		log.warning("bilingual.translate.empty rid=%s paras=%d", rid, len(paras))
+		return None
+	log.info("bilingual.translate.ok rid=%s paras=%d ok=%d", rid, len(paras), len(parts))
+	return kit.clip("\n\n".join(parts), min(CARD_TEXT_MAX, DISPLAY["max_chars"]), TAIL)  # 宿主硬上限兜底
 
 
 def register(ctx: Any) -> None:
 	"""Hermes 加载插件时调用一次。"""
-	log.info("bilingual.loaded translate_url=%s", TRANSLATE_URL)
+	load_policy()
+	log.info("bilingual.loaded gateway=%s", kit.gateway_url())
 
 	def on_stream_start(**kwargs: Any) -> None:
 		return None  # 只为让 Hermes 知道有流式观察者;不需要处理
@@ -132,6 +84,8 @@ def register(ctx: Any) -> None:
 		if not text or error or not finished:
 			if error:
 				log.info("bilingual.stream_end rid=none reason=error detail=%s", str(error)[:120])
+			return
+		if DISPLAY["mode"] == "off":
 			return
 		rid = _rid()
 		# 趁上下文还在,读出这条流所属的会话键:翻译线程里读不到了(回合已结束,键已解绑)

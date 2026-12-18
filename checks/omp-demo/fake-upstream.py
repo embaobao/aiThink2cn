@@ -25,6 +25,9 @@ PARAS = [
 ]
 REASONING = [PARAS[0], f"{PARAS[1]}\n\n{PARAS[2]}"]  # 两个思考块,第二个含两段
 CONTENT = [PARAS[3], "```bash\nbsc-proxy --selfcheck   # keep_me_intact\n```", PARAS[4], "```bash\nnpm run check\n```", PARAS[5]]
+# 检查可注入额外段落(显示配置 / 快速跳转的测试内容),不用改这份源码
+_EXTRA = [p for p in os.environ.get("BSC_FAKE_EXTRA_PARA", "").split("\n\n") if p.strip()]
+CONTENT = (_EXTRA + CONTENT) if os.environ.get("BSC_FAKE_EXTRA_FIRST") else (CONTENT + _EXTRA)  # 可放在开头或结尾:定位渲染截断问题用
 
 
 def chunks(text: str, n: int = 3) -> list[str]:

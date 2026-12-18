@@ -22,9 +22,12 @@ const WS_URL = `ws://127.0.0.1:${PORT}/devtools/page/TEST`;
 
 const state = { hbValue: 1, exprs: [], connections: 0, enables: 0, sockets: new Set(), listed: true, garbage: false, hang: false };
 const injections = () => state.exprs.filter((e) => e.includes("window.__BSCFG__ ="));
+// 注入前导是 window.__BSCFG__ = <JSON>; —— 解析出来判断,不依赖序列化的空格细节
+const pageCfg = (expr) => JSON.parse(/^window\.__BSCFG__ = (\{.*\}); window\.__BSC_REINJECT__ = (true|false);/.exec(expr).slice(1, 2)[0]);
 
 function writeConfig(port) {
-  fs.writeFileSync(CFG, `# self-check override\norca:\n  cdp_url: http://127.0.0.1:${PORT}\n  poll_interval_s: 0.3\nproxy:\n  port: ${port}\n`);
+  // 只写 daemon 自己要读的段:网关地址(gateway)+ CDP;翻译策略不写在这,daemon 向网关要
+  fs.writeFileSync(CFG, `# self-check override\norca:\n  cdp_url: http://127.0.0.1:${PORT}\n  poll_interval_s: 0.3\ngateway:\n  port: ${port}\n`);
 }
 
 const server = http.createServer((req, res) => {
@@ -107,7 +110,19 @@ async function main() {
   await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
   const first = await waitFor(() => injections()[0], "initial injection");
   assert.ok(first.includes("window.__BSCFG__"), "expression has __BSCFG__ preamble");
-  assert.ok(first.includes('translateUrl: "http://127.0.0.1:18081/translate"'), "translateUrl derived from proxy.port");
+  assert.strictEqual(pageCfg(first).translateUrl, "http://127.0.0.1:18081/translate", "translateUrl derived from gateway.port (not proxy.port)");
+  // 这个检查里没有网关:daemon 必须退回默认配置继续工作(内核侧判定兜底),并在日志里说明
+  assert.ok(/config fetch failed.*using defaults/.test(daemonLog.join("")), "daemon falls back to default config when gateway is absent");
+  assert.deepStrictEqual(
+    pageCfg(first).policy,
+    { min_chars: 6, min_words: 2, han_run: 4, word_run: 3, element_min_chars: 12 },
+    "injected page config carries the fallback policy",
+  );
+  assert.deepStrictEqual(
+    pageCfg(first).display,
+    { mode: "bilingual", translate_code: false, translate_thinking: true, style: "card", max_chars: 2000 },
+    "injected page config carries the fallback display settings",
+  );
   assert.ok(first.includes("MutationObserver") && first.includes("bsc-bar"), "expression carries inject.js source");
   assert.strictEqual(state.enables, 0, "no heartbeat evaluated yet");
   // mock 收到表达式 ≠ daemon 已记日志:那行要等 CDP 响应回来才出现,必须等而不是立刻断言
@@ -119,15 +134,15 @@ async function main() {
   state.hbValue = 0;
   await waitFor(() => injections().length > before, "re-injection after falsy heartbeat", 12000);
   state.hbValue = 1;
-  assert.ok(injections().at(-1).includes("reinject: true"), "heartbeat re-inject flagged reinject");
+  assert.strictEqual(pageCfg(injections().at(-1)).reinject, true, "heartbeat re-inject flagged reinject");
   assert.strictEqual(state.connections, 1, "re-injection reused the socket (no reconnect)");
   console.log(`  injection #2 ok (reinject: true), connections still ${state.connections}`);
 
-  step("3. config 热重载:proxy.port 18081 -> 18082");
+  step("3. config 热重载:gateway.port 18081 -> 18082");
   const n2 = injections().length;
   writeConfig(18082);
-  const hot = await waitFor(() => injections().slice(n2).find((e) => e.includes('translateUrl: "http://127.0.0.1:18082/translate"')), "hot-reload injection");
-  assert.ok(hot.includes("reinject: true"), "hot reload flagged reinject");
+  const hot = await waitFor(() => injections().slice(n2).find((e) => pageCfg(e).translateUrl === "http://127.0.0.1:18082/translate"), "hot-reload injection");
+  assert.strictEqual(pageCfg(hot).reinject, true, "hot reload flagged reinject");
   console.log("  injection #3 ok: translateUrl picked up new port without restart");
 
   step("3b. inject.js 与 config.yaml 在去抖窗口内先后变更:inject.js 的变更不能被吞掉");
@@ -136,7 +151,7 @@ async function main() {
   fs.utimesSync(INJECT, touched, touched);
   writeConfig(18082); // 端口不变 → translateUrl 不变;只有 inject.js 的变更需要重注入
   await waitFor(() => injections().length > n3b, "re-injection after combined change", 15000);
-  assert.ok(injections().at(-1).includes("reinject: true"), "combined change flagged reinject");
+  assert.strictEqual(pageCfg(injections().at(-1)).reinject, true, "combined change flagged reinject");
   assert.ok(/reloaded [^:\n]*inject\.js/.test(daemonLog.join("")), "reload reason names inject.js");
   console.log(`  injections=${injections().length}, reason kept inject.js`);
 

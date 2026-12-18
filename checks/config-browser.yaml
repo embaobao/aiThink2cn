@@ -1,6 +1,0 @@
-# browser-check override
-orca:
-  cdp_url: http://127.0.0.1:9333
-  poll_interval_s: 0.3
-proxy:
-  port: 18081

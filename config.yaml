@@ -1,9 +1,38 @@
-# Bilingual-Sidecar 统一配置(cli-sidecar-proxy 与 orca-injector 共享)。
-# 环境变量 BSC_CONFIG 可覆盖路径;相对 cache_path 相对本文件所在目录解析。
+# Bilingual-Sidecar 统一配置:翻译网关(内核)读 translator / policy / log / gateway,
+# 各适配器不读本文件 —— 只向网关 GET /config 取策略。
+# 环境变量 BSC_CONFIG 可覆盖路径;相对路径(cache_path / log.dir)相对本文件所在目录解析。
 
+# 翻译网关(微内核):所有适配器的唯一入口。/translate /translate/batch /config /healthz
+gateway:
+  host: 127.0.0.1
+  port: 18080
+
+# 翻译策略:网关经 /config 下发,判定规则只在这里定义一次(各适配器不再各写一套)
+policy:
+  min_chars: 6           # 只拦真正的碎片(OK / 2 / -):短于此不译。列表项、引导句常常只有一二十字符,但都是正文
+  min_words: 2           # 至少有 N 个「长单词」才算一句英文:Done. / Looks good. 这种 1-2 个词的短句靠它放行或拦下
+  han_run: 4             # 连续 N 个汉字 = 已是中文,不译
+  word_run: 3            # 长单词 = 至少 N 个字母的英文单词(把 a / an / to / is 这类不算)
+  request_timeout_s: 8   # 适配器调 /translate 的超时
+  element_min_chars: 12  # 仅 Orca 页面脚本:按 DOM 元素(li / p / summary)送译,按钮、标签、面包屑也是短文本,所以比段落阈值高
+
+# 显示效果:改了保存即生效(网关热重载,各宿主下一条回答起按新设置显示)。各宿主按自己的能力实现,做不到的项自动忽略
+display:
+  mode: bilingual        # bilingual(原文下跟译文)| zh_only(只显示译文)| "off"(必须加引号:YAML 把裸 off 读成布尔 false)
+  translate_code: false  # false:代码块原样不动;true:代码块也送译 —— 代码本身有遮罩保护,只译注释与说明文字
+  translate_thinking: true
+  style: card            # card(卡片,带左侧竖线)| inline(紧贴原文,无边框)| compact(单行,最省空间)
+  max_chars: 2000        # 单条显示的译文上限(超出截断并加 …)
+
+# 快速跳转(可插拔扩展):把译文 / 原文里的路径、命令、链接变成可点 / 可跳转的目标。providers 里列出的才启用
+links:
+  enabled: true
+  providers: [path, url, command, issue]   # path:文件路径 → 编辑器 / 仓库;url:http(s) 链接;command:命令 → 复制;issue:#123 → issue 页
+
+# 可选适配器:OpenAI / Anthropic 协议的 SSE 旁路代理(omp 等已有原生插件的宿主不需要它)
 proxy:
   host: 0.0.0.0
-  port: 18080
+  port: 18081
   upstream_url: http://127.0.0.1:18000  # 真实上游(OpenAI / Anthropic 兼容网关)
   upstream_api_key: ""                  # 空 = 原样转发客户端的 Authorization;非空 = 替换为 Bearer <key>
   # false = 旁路显示(默认,零污染):上游流原样透传,译文打印到代理自身 stdout

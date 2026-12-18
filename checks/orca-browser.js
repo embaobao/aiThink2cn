@@ -160,7 +160,8 @@ const hasCard = (id) => `!!document.querySelector("#${id} + .bilingual-zh")`;
 
 async function main() {
   await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-  fs.writeFileSync(CFG, `# browser-check override\norca:\n  cdp_url: http://127.0.0.1:${CDP_PORT}\n  poll_interval_s: 0.3\nproxy:\n  port: ${PORT}\n`);
+  // daemon 从 gateway 段取网关地址(不再从 proxy 段推):这个检查里 mock 服务的 /translate 扮演网关
+  fs.writeFileSync(CFG, `# browser-check override\norca:\n  cdp_url: http://127.0.0.1:${CDP_PORT}\n  poll_interval_s: 0.3\ngateway:\n  host: 127.0.0.1\n  port: ${PORT}\n`);
   helpersBefore = chromeHelperPids();
 
   chrome = spawn(
@@ -209,8 +210,10 @@ async function main() {
   assert.deepStrictEqual(snap.targets, ["en1", "li1", "thought-block"], "cards only for translatable outermost targets");
   assert.strictEqual(snap.styleCount, 1, "one style tag");
   assert.strictEqual(snap.barCount, 1, "one bar");
-  assert.strictEqual(snap.active, "双语对照", "default mode bi reflected on button");
-  assert.strictEqual(snap.mode, "bi");
+  // 没手选过:工具条高亮「自动」,实际模式 = 网关配置 display.mode(bilingual → bi);且不往 localStorage 写(保持跟随配置)
+  assert.strictEqual(snap.active, "自动", "no manual pick → 自动 highlighted (follows gateway display.mode)");
+  assert.strictEqual(snap.mode, "bi", "config mode bilingual → bi");
+  assert.strictEqual(await ev(`localStorage.getItem("bsc-mode")`), null, "auto mode does not persist a manual pick");
   assert.ok(snap.afterTarget && snap.prefixed, "card sits right after target with [译] prefix");
   assert.strictEqual(snap.border, "3px solid rgb(139, 92, 246)", "purple 3px left border");
   assert.ok(!snap.zhCard && !snap.shortCard && !snap.nestedCard && !snap.codeCard && !snap.codepCard && !snap.compCard, "zh / short / nested / code / code-content / composer skipped");
@@ -301,6 +304,16 @@ async function main() {
   await ev(`window.__BSC__.setMode("bi"); true`);
   await waitFor(() => ev(hasCard("offp")), "scan resumes after switching back to bi", 15000);
   assert.notStrictEqual(await ev(`getComputedStyle(document.querySelector(".bilingual-zh")).display`), "none");
+
+  step("E2. 「自动」= 跟随网关配置:手选优先于配置;点自动清掉手选并回到配置模式");
+  await ev(`window.__BSC__.setMode("off"); true`); // 手选 off
+  assert.strictEqual(await ev(`localStorage.getItem("bsc-mode")`), "off", "manual pick is persisted");
+  await ev(`window.__BSC__.setMode("auto"); true`);
+  assert.strictEqual(await ev(`localStorage.getItem("bsc-mode")`), null, "自动 clears the manual pick");
+  assert.strictEqual(await ev(`window.__BSC__.mode`), "bi", "自动 → back to the config mode");
+  assert.strictEqual(await ev(`document.querySelector(".bsc-bar button.active")?.textContent`), "自动");
+  await waitFor(() => ev(hasCard("offp")), "cards come back in auto (config = bilingual)", 15000);
+  assert.strictEqual(await ev(`document.documentElement.dataset.bscStyle`), "card", "data-bsc-style follows display.style");
 
   step("F. 原文元素被删 -> 孤儿卡片清理");
   const before = await ev(CARD_COUNT);

@@ -21,31 +21,31 @@ LOCK = threading.Lock()
 OPENAI_DELTAS = [
     {"role": "assistant", "content": ""},
     {"content": "Para one about the plan."},
-    {"reasoning_content": "Thinking step one.\n\n"},
+    {"reasoning_content": "Thinking step one in more detail.\n\n"},
     {"content": "\n\nPara two explains things.\n\n"},
     {"content": "``"},
     {"content": "`python\nprint(\"a\")\n\nprint(\"b\")\n"},
     {"content": "```\n\n"},
-    {"content": "Para three after code."},
+    {"content": "Para three after code block ends."},
     {"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "get_time", "arguments": ""}}]},
     {"tool_calls": [{"index": 0, "function": {"arguments": "{\"tz\":\"UTC\"}"}}]},
-    {"content": "\n\nTrailing para without blank line"},
+    {"content": "\n\nTrailing para without blank line before stop"},
 ]
 OPENAI_META = {"id": "chatcmpl-mock", "object": "chat.completion.chunk", "created": 1700000000, "model": "mock-model"}
-OPENAI_PARAS = ["Para one about the plan.", "Para two explains things.", "Para three after code.", "Trailing para without blank line"]
-OPENAI_REASONING_PARAS = ["Thinking step one."]
+OPENAI_PARAS = ["Para one about the plan.", "Para two explains things.", "Para three after code block ends.", "Trailing para without blank line before stop"]
+OPENAI_REASONING_PARAS = ["Thinking step one in more detail."]
 CODE_BODY = 'python\nprint("a")\n\nprint("b")\n'  # 围栏内含空行,必须不被切段、不被送去翻译
 
 ANTHROPIC_EVENTS = [
     {"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": "mock", "content": [], "stop_reason": None, "usage": {"input_tokens": 1, "output_tokens": 1}}},
     {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
-    {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Let me think.\n\n"}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Let me think about it a bit.\n\n"}},
     {"type": "ping"},
-    {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Second thought."}},
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Second thought, somewhat longer."}},
     {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig=="}},
     {"type": "content_block_stop", "index": 0},
     {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}},
-    {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Hello text para.\n\nSecond text para."}},
+    {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Hello text para, longer now.\n\nSecond text para, longer now."}},
     {"type": "content_block_stop", "index": 1},
     {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_1", "name": "get_time", "input": {}}},
     {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"tz\":\"UTC\"}"}},
@@ -53,8 +53,8 @@ ANTHROPIC_EVENTS = [
     {"type": "message_delta", "delta": {"stop_reason": "tool_use", "stop_sequence": None}, "usage": {"output_tokens": 9}},
     {"type": "message_stop"},
 ]
-ANTHROPIC_THINKING_PARAS = ["Let me think.", "Second thought."]
-ANTHROPIC_TEXT_PARAS = ["Hello text para.", "Second text para."]
+ANTHROPIC_THINKING_PARAS = ["Let me think about it a bit.", "Second thought, somewhat longer."]
+ANTHROPIC_TEXT_PARAS = ["Hello text para, longer now.", "Second text para, longer now."]
 
 _SOURCE = re.compile(r"<source_text>\n(.*)\n</source_text>", re.S)
 

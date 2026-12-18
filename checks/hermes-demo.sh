@@ -37,8 +37,8 @@ trap cleanup EXIT
 # ---- 假上游(OpenAI 兼容,固定英文回复;与 omp-demo.sh 共用同一份源码,用环境变量错开端口和日志)与翻译内核 ----
 BSC_FAKE_UPSTREAM_PORT="$UPORT" BSC_REQUESTS_LOG="$OUT/requests.log" "$PY" checks/omp-demo/fake-upstream.py >"$OUT/upstream.log" 2>&1 &
 UPSTREAM_PID=$!
-sed -e "s/^  port: 18080/  port: $KPORT/" -e "s#^  cache_path: .*#  cache_path: $OUT/cache.db#" config.yaml >"$OUT/config-kernel.yaml"
-BSC_CONFIG="$OUT/config-kernel.yaml" "$PY" -m bsc_proxy.server >"$OUT/kernel.log" 2>&1 &
+sed -e "/^gateway:/,/^policy:/ s/^  port: .*/  port: $KPORT/" -e "s#^  cache_path: .*#  cache_path: $OUT/cache.db#" config.yaml >"$OUT/config-kernel.yaml"
+BSC_CONFIG="$OUT/config-kernel.yaml" "$PY" -m bsc_gateway.server >"$OUT/kernel.log" 2>&1 &
 KERNEL_PID=$!
 for _ in $(seq 1 60); do
 	curl -sf -m 1 "http://127.0.0.1:$KPORT/healthz" >/dev/null 2>&1 && curl -sf -m 1 "http://127.0.0.1:$UPORT/v1/models" >/dev/null 2>&1 && break
@@ -53,11 +53,20 @@ if [[ ! -f "$HOME_DIR/config.yaml" ]]; then
 	echo "[hermes-demo] 首次:在沙箱里准备 Hermes 运行时(约 2 分钟)…"
 	HERMES_HOME="$HOME_DIR" timeout 600 "$HERMES" plugins list >/dev/null 2>&1 || { echo "[FAIL] 沙箱准备失败"; exit 1; }
 fi
-rm -rf "$HOME_DIR/plugins/hermes-bilingual" && cp -R packages/hermes-bilingual "$HOME_DIR/plugins/hermes-bilingual"
+rm -r "$HOME_DIR/plugins/hermes-bilingual" 2>/dev/null; cp -R packages/hermes-bilingual "$HOME_DIR/plugins/hermes-bilingual"
 if ! grep -q 'conversation.cards' "$HOME_DIR/config.yaml" 2>/dev/null; then
 	tmux new-session -d -s "$SESSION-grant" -x 120 -y 45 "HERMES_HOME='$HOME_DIR' '$HERMES' plugins enable hermes-bilingual 2>&1; sleep 30"
-	sleep 8; tmux send-keys -t "$SESSION-grant" y Enter 2>/dev/null || true
-	sleep 5; tmux kill-session -t "$SESSION-grant" 2>/dev/null || true
+	# 能力只能在交互终端授予(fail closed)。提示什么时候弹出取决于 Hermes 冷启动快慢:等它真的出现再答 y
+	for _ in $(seq 1 180); do
+		tmux capture-pane -t "$SESSION-grant" -p 2>/dev/null | grep -q -i 'grant' && break
+		sleep 1
+	done
+	tmux send-keys -t "$SESSION-grant" y Enter 2>/dev/null || true
+	for _ in $(seq 1 20); do
+		grep -q 'conversation.cards' "$HOME_DIR/config.yaml" 2>/dev/null && break
+		sleep 0.5
+	done
+	tmux kill-session -t "$SESSION-grant" 2>/dev/null || true
 fi
 grep -q 'conversation.cards' "$HOME_DIR/config.yaml" || { echo "[FAIL] 沙箱里没授予 conversation.cards(见 $HOME_DIR/config.yaml)"; exit 1; }
 # 沙箱的模型端点:指向假上游(沙箱配置原本没有 model 段)
@@ -86,7 +95,7 @@ tmux kill-session -t "$SESSION" 2>/dev/null || true
 AGENT="$OUT/agent-this-run.log"  # 只看本次运行新增的日志行:沙箱 home 的 agent.log 是跨运行累积的
 AGENT_FULL="$HOME_DIR/logs/agent.log"
 AGENT_START=$(( $(wc -l <"$AGENT_FULL" 2>/dev/null || echo 0) + 1 ))
-tmux new-session -d -s "$SESSION" -x 120 -y 48 -c "$OUT" "HERMES_HOME='$HOME_DIR' BSC_TRANSLATE_URL='http://127.0.0.1:$KPORT/translate' TERM=xterm-256color '$HERMES' chat 2>'$OUT/tui.err'; sleep 900"
+tmux new-session -d -s "$SESSION" -x 120 -y 48 -c "$OUT" "HERMES_HOME='$HOME_DIR' BSC_GATEWAY_URL='http://127.0.0.1:$KPORT' TERM=xterm-256color '$HERMES' chat 2>'$OUT/tui.err'; sleep 900"
 sleep 10
 # 全新 home 首次启动会弹遥测选择(默认 No thanks 已选中)与提示;回车关掉,再发提示词
 tmux send-keys -t "$SESSION" Enter; sleep 2

@@ -37,8 +37,8 @@ trap cleanup EXIT
 # ---- 假 Responses API(Codex 0.177+ 只讲这个协议)与翻译内核 ----
 BSC_REQUESTS_LOG="$OUT/requests.log" "$PY" checks/codex-demo/fake-responses.py >"$OUT/upstream.log" 2>&1 &
 UPSTREAM_PID=$!
-sed -e "s/^  port: 18080/  port: $KPORT/" -e "s#^  cache_path: .*#  cache_path: $OUT/cache.db#" config.yaml >"$OUT/config-kernel.yaml"
-BSC_CONFIG="$OUT/config-kernel.yaml" "$PY" -m bsc_proxy.server >"$OUT/kernel.log" 2>&1 &
+sed -e "/^gateway:/,/^policy:/ s/^  port: .*/  port: $KPORT/" -e "s#^  cache_path: .*#  cache_path: $OUT/cache.db#" config.yaml >"$OUT/config-kernel.yaml"
+BSC_CONFIG="$OUT/config-kernel.yaml" "$PY" -m bsc_gateway.server >"$OUT/kernel.log" 2>&1 &
 KERNEL_PID=$!
 for _ in $(seq 1 60); do
 	curl -sf -m 1 "http://127.0.0.1:$KPORT/healthz" >/dev/null 2>&1 && curl -sf -m 1 "http://127.0.0.1:$UPORT/v1/models" >/dev/null 2>&1 && break
@@ -66,7 +66,7 @@ cp packages/codex-bilingual/hooks.json "$HOME_DIR/hooks.json"
 SESSIONS_BEFORE=0
 [[ -d "$HOME_DIR/sessions" ]] && SESSIONS_BEFORE=$(find "$HOME_DIR/sessions" -name 'rollout-*.jsonl' | wc -l | tr -d ' ')
 tmux kill-session -t "$SESSION" 2>/dev/null || true
-tmux new-session -d -s "$SESSION" -x 120 -y 45 -c "$OUT" "CODEX_HOME='$HOME_DIR' BSC_CODEX_HOOK='$HOME_DIR/bsc-bilingual/stop_hook.py' BSC_TRANSLATE_URL='http://127.0.0.1:$KPORT/translate' TERM=xterm-256color '$BSC_CODEX' --dangerously-bypass-hook-trust -s read-only 2>'$OUT/tui.err'; sleep 900"
+tmux new-session -d -s "$SESSION" -x 120 -y 45 -c "$OUT" "CODEX_HOME='$HOME_DIR' BSC_CODEX_HOOK='$HOME_DIR/bsc-bilingual/stop_hook.py' BSC_GATEWAY_URL='http://127.0.0.1:$KPORT' TERM=xterm-256color '$BSC_CODEX' --dangerously-bypass-hook-trust -s read-only 2>'$OUT/tui.err'; sleep 900"
 sleep 6
 # 全新 home 首次启动会弹「Trust this folder?」(决定保存在沙箱里);之后才是输入框
 tmux capture-pane -p -t "$SESSION" | grep -q 'Trust and continue' && { tmux send-keys -t "$SESSION" Enter; sleep 5; }

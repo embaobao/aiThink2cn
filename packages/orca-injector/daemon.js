@@ -21,8 +21,13 @@ const RELOAD_DEBOUNCE_MS = 300;
 // 与根 config.yaml 的缺省值一致;只取本模块用到的 section,按 section 浅合并
 const DEFAULTS = {
   orca: { cdp_url: "http://127.0.0.1:9222", poll_interval_s: 2 },
-  proxy: { host: "0.0.0.0", port: 18080 },
+  gateway: { host: "127.0.0.1", port: 18080 },
   log: { dir: "logs", level: "info", max_bytes: 2000000, backup_count: 5 },
+};
+// 网关不在时的保守默认值:与内核 DEFAULTS 一致(内核侧的判定才是权威)
+const FALLBACK_CONFIG = {
+  policy: { min_chars: 6, min_words: 2, han_run: 4, word_run: 3, element_min_chars: 12 },
+  display: { mode: "bilingual", translate_code: false, translate_thinking: true, style: "card", max_chars: 2000 },
 };
 
 // ---- 统一日志:与 Python 侧同构的 JSON 行(ts / level / component / rid / msg + 事件字段)----
@@ -91,15 +96,16 @@ function loadConfig() {
   }
   return {
     orca: { ...DEFAULTS.orca, ...file.orca },
-    proxy: { ...DEFAULTS.proxy, ...file.proxy },
+    gateway: { ...DEFAULTS.gateway, ...file.gateway },
     log: lc,
   };
 }
 
-// 页面里 fetch 的目标:0.0.0.0 / :: 这类监听地址要换成回环地址
-function deriveTranslateUrl({ host, port }) {
+// 页面里 fetch 的目标:网关地址。0.0.0.0 / :: 这类监听地址要换成回环地址
+function gatewayBase() {
+  const { host, port } = cfg.gateway;
   const h = !host || host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
-  return `http://${h.includes(":") ? `[${h}]` : h}:${port}/translate`;
+  return `http://${h.includes(":") ? `[${h}]` : h}:${port}`;
 }
 
 function pollMs() {
@@ -108,7 +114,9 @@ function pollMs() {
 }
 
 let cfg = loadConfig();
-let translateUrl = deriveTranslateUrl(cfg.proxy);
+let translateUrl = `${gatewayBase()}/translate`;
+let remote = structuredClone(FALLBACK_CONFIG); // 网关 /config 下发的部分(policy + display);取不到用默认值
+let version = -1; // 网关的配置版本号:变了(用户改了 config.yaml)就重注入页面,新显示设置立即生效
 let pollTimer = null;
 let polling = false;
 let pollDown = false; // 上一轮轮询是否失败:只在状态翻转时记日志
@@ -140,9 +148,33 @@ function send(t, method, params = {}) {
 }
 
 function buildExpression(reinject) {
-  const preamble = `window.__BSCFG__ = { translateUrl: ${JSON.stringify(translateUrl)}, reinject: ${reinject} }; window.__BSC_REINJECT__ = ${reinject};`;
+  const pageCfg = { translateUrl, ...remote, reinject };
+  const preamble = `window.__BSCFG__ = ${JSON.stringify(pageCfg)}; window.__BSC_REINJECT__ = ${reinject};`;
   // 每次注入都从磁盘读脚本:热重载后无需重启 daemon
   return `${preamble}\n${fs.readFileSync(INJECT_PATH, "utf8")}`;
+}
+
+// 向网关要配置(策略 + 显示:规则只在内核定义一次,页面脚本不再各写一套)。
+// 取不到就用默认值并记一条 warning:页面照样注入,内核侧的判定会兜底。
+// 返回 true = 网关配置版本变了(调用方据此重注入页面)。
+async function loadPolicy() {
+  try {
+    const headers = {};
+    if (version >= 0) headers["If-None-Match"] = `"${version}"`; // 没变就是 304:心跳里每次都调,不能每次都重拉
+    const r = await fetch(`${gatewayBase()}/config`, { headers, signal: AbortSignal.timeout(3000) });
+    if (!r.ok) throw new Error(`http ${r.status}`);
+    if (r.status === 304) return false;
+    const j = await r.json();
+    remote = { policy: { ...FALLBACK_CONFIG.policy, ...(j.policy || {}) }, display: { ...FALLBACK_CONFIG.display, ...(j.display || {}) } };
+    const changed = typeof j.version === "number" && j.version !== version;
+    version = typeof j.version === "number" ? j.version : version;
+    logAt("debug", "config.loaded", { version, display: remote.display });
+    if (changed) log(`gateway config changed (version ${version})`);
+    return changed;
+  } catch (err) {
+    logAt("warning", `config fetch failed: ${err.message} (using defaults)`, remote.policy);
+  }
+  return false;
 }
 
 async function inject(t, reinject) {
@@ -231,6 +263,13 @@ async function poll() {
 }
 
 async function heartbeat() {
+  // 心跳顺带问网关「配置变了没」(带 ETag,没变是 304):变了就重注入,页面按新的显示设置重画
+  if (await loadPolicy()) {
+    for (const t of targets.values()) {
+      if (t.ws?.readyState !== WebSocket.OPEN) continue;
+      inject(t, true).catch((err) => log(`reinject (config changed) failed ${t.id}: ${err.message}`));
+    }
+  }
   for (const t of targets.values()) {
     if (t.ws?.readyState !== WebSocket.OPEN) continue;
     try {
@@ -251,17 +290,20 @@ async function heartbeat() {
 
 function reloadAll(reason) {
   const prevUrl = translateUrl;
+  const prevRemote = JSON.stringify(remote);
   cfg = loadConfig();
-  translateUrl = deriveTranslateUrl(cfg.proxy);
+  translateUrl = `${gatewayBase()}/translate`;
   clearInterval(pollTimer);
   pollTimer = setInterval(poll, pollMs());
-  log(`reloaded ${reason}: translateUrl ${translateUrl}, poll every ${pollMs() / 1000}s`);
-  // 只改了与本模块无关的配置项(如 translator.*)时不必重注入,免得页面闪一下
-  if (!reason.includes("inject.js") && translateUrl === prevUrl) return;
-  for (const t of targets.values()) {
-    if (t.ws?.readyState !== WebSocket.OPEN) continue;
-    inject(t, true).catch((err) => log(`reinject failed ${t.id}: ${err.message}`));
-  }
+  loadPolicy().then(() => {
+    log(`reloaded ${reason}: translateUrl ${translateUrl}, poll every ${pollMs() / 1000}s`);
+    // 只改了与本模块无关的配置项时不必重注入,免得页面闪一下
+    if (!reason.includes("inject.js") && translateUrl === prevUrl && JSON.stringify(remote) === prevRemote) return;
+    for (const t of targets.values()) {
+      if (t.ws?.readyState !== WebSocket.OPEN) continue;
+      inject(t, true).catch((err) => log(`reinject failed ${t.id}: ${err.message}`));
+    }
+  });
 }
 
 let reloadTimer = null;
@@ -290,7 +332,8 @@ function shutdown() {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
-log(`start: cdp ${cfg.orca.cdp_url}, translate ${translateUrl}, config ${CONFIG_PATH}`);
+log(`start: cdp ${cfg.orca.cdp_url}, gateway ${gatewayBase()}, config ${CONFIG_PATH}`);
+loadPolicy();
 poll();
 pollTimer = setInterval(poll, pollMs());
 setInterval(heartbeat, HEARTBEAT_MS);

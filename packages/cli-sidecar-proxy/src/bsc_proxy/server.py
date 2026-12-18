@@ -1,5 +1,8 @@
 """server.py — CLI 旁路翻译代理:透传 OpenAI / Anthropic 流式响应,把段落译文以 [译] 引用块注入(或打到 stdout)。"""
 
+# 可选适配器:翻译网关(bsc-gateway)才是所有适配器的唯一入口。本模块只在流式转发时进程内调用内核,
+# 自己不暴露 /translate —— 不留第二个翻译入口。
+
 import asyncio
 import json
 import logging
@@ -359,24 +362,6 @@ async def chat_completions(request: Request) -> Response:
 @app.post("/v1/messages")
 async def messages(request: Request) -> Response:
     return await _proxy(request, AnthropicStream)
-
-
-@app.options("/translate")
-async def translate_preflight() -> Response:
-    return Response(status_code=204, headers=CORS)
-
-
-@app.post("/translate")
-async def translate(request: Request) -> Response:
-    rid = ""
-    try:
-        body = await request.json()
-        text = str(body.get("text", ""))
-        rid = str(body.get("rid") or "")[:64] or _next_rid()  # 宿主的请求 ID:与宿主日志对账;不带就由代理生成
-    except (ValueError, AttributeError):  # 非 JSON,或合法 JSON 但不是对象(null / [] / "x")
-        return JSONResponse({"error": "invalid JSON body"}, status_code=400, headers=CORS)
-    zh, cached = await request.app.state.translator.translate_rid(text, rid)
-    return JSONResponse({"zh": zh, "cached": cached, "rid": rid}, headers=CORS)
 
 
 @app.get("/healthz")

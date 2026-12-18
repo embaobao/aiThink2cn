@@ -99,8 +99,12 @@ _WIN_PATH_RE = _js(r'''\b[A-Za-z]:\\(?:[^~s~"'`<>|*?]+\\)*[^~s~"'`<>|*?]+|\b[A-Z
 _POSIX_OR_REL_PATH_RE = _js(
     r'''(?<![A-Za-z0-9_.:])(?:(?:\.\.?|~)/[^~s~"'`<>),;:!?]+'''
     r'''|/(?:Users|home|etc|var|tmp|opt|usr|bin|lib|src|app|mnt|proc|dev|Applications|Library|System|Volumes)(?:/[^~s~"'`<>),;:!?]+)+'''
-    r'''|(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,7})(?![A-Za-z0-9_/-])'''
+    # 路径后面紧跟的 :行号(:列号) / #L行号 一起保护:机翻会把冒号换成全角,跳转就失效了(对上游的有意扩展)
+    r'''|(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?::\d+)?|#L\d+(?:-L\d+)?)?)(?![A-Za-z0-9_/-])'''
 )
+# issue / PR 引用:#42 —— 前面是行首 / 空白 / 括号,后面不是字母数字;最多 5 位(避开 markdown 标题 "# 42" 与六位十六进制色值 #123456)。
+# 机翻会把它译成「第 42 期」,链接提供者就认不出来了(对上游的有意扩展)
+_ISSUE_REF_RE = _js(r"(?:(?<=^)|(?<=[~s~(]))#[0-9]{1,5}(?![\w])")
 _TECHNICAL_FILE_EXTENSIONS = "|".join((
     "js|mjs|cjs|ts|tsx|jsx|json|jsonc|jsonl|md|txt|yml|yaml|toml|ini|env",
     "sh|ps1|cmd|bat|py|rb|go|mod|rs|java|kt|c|cc|cpp|h|hpp|cs|php|sql",
@@ -205,6 +209,8 @@ def _mask(text: str) -> tuple[str, list[tuple[int, str]], set[int]]:
     # Pass 5:裸文件名与无歧义的代码标识符
     tech_from = len(tokens)
     masked = _TECHNICAL_TOKEN_RE.sub(lambda m: register(m.group(0)), masked)
+    # Pass 6:issue / PR 引用
+    masked = _ISSUE_REF_RE.sub(lambda m: register(m.group(0)), masked)
     return masked, tokens, {index for index, _ in tokens[tech_from:]}
 
 

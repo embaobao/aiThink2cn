@@ -12,3 +12,7 @@ checks/omp-demo/agent/*
 !checks/omp-demo/agent/models.yml
 !checks/omp-demo/agent/config.yml
 !checks/omp-demo/agent/last-changelog-version
+
+# checks/ 的运行时临时配置(mock-CDP / 浏览器检查每次运行都会重写)
+checks/config.yaml
+checks/config-browser.yaml

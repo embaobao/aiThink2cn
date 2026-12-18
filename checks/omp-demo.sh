@@ -15,9 +15,9 @@ mkdir -p "$OUT"
 rm -f "$OUT/requests.log"
 PORT="${BSC_KERNEL_PORT:-18085}"
 
-# 内核:仓库默认配置(零配置 = 免登录翻译),只换端口和缓存位置,避免和 ./start.sh 的 18080 抢
-sed -e "s/^  port: 18080/  port: $PORT/" -e "s#^  cache_path: .*#  cache_path: $OUT/cache.db#" config.yaml >"$OUT/config-check.yaml"
-BSC_CONFIG="$OUT/config-check.yaml" "$PY" -m bsc_proxy.server >"$OUT/kernel.log" 2>&1 &
+# 翻译网关(微内核):仓库默认配置(零配置 = 免登录翻译),只换 gateway 段的端口和缓存位置,避免和 ./start.sh 的 18080 抢
+sed -e "/^gateway:/,/^policy:/ s/^  port: .*/  port: $PORT/" -e "s#^  cache_path: .*#  cache_path: $OUT/cache.db#" config.yaml >"$OUT/config-check.yaml"
+BSC_CONFIG="$OUT/config-check.yaml" "$PY" -m bsc_gateway.server >"$OUT/kernel.log" 2>&1 &
 KERNEL=$!
 cleanup() {
 	kill "$KERNEL" 2>/dev/null || true

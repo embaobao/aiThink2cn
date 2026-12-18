@@ -1,0 +1,166 @@
+"""server.py — 翻译网关(微内核):所有适配器(omp / Hermes / Codex / Orca / CLI 代理)的唯一入口。
+
+只做三件事,不含任何 LLM 流转发:
+  POST /translate         单段翻译
+  POST /translate/batch   多段并发(回答结束型宿主一次译整篇)
+  GET  /config            下发翻译策略 + 网关地址;适配器不读 config.yaml,只认这份
+  GET  /healthz
+"""
+
+import logging
+import threading
+from pathlib import Path
+
+import uvicorn
+from bsc_translator import HTTP, Translator, load_config
+from bsc_translator import logging_jsonl
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse, Response
+from starlette.requests import Request
+
+log = logging.getLogger("bsc.gateway")
+COUNTER = {"config": 0}  # 配置版本号:每次热重载 +1,宿主比对后决定要不要重拉
+_LOCK = threading.Lock()
+CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type"}
+
+_RID = [0]  # 没带 rid 时的序号(单元素列表:避免 global)
+
+
+async def lifespan(app: FastAPI):
+    cfg = load_config()
+    log_dir = logging_jsonl.setup(cfg, cfg["log"].get("_config_path"))
+    app.state.cfg = cfg
+    app.state.translator = Translator(cfg)
+    await app.state.translator.cache.open()
+    log.info("gateway.start", extra={"rid": "init", "host": cfg["gateway"]["host"], "port": cfg["gateway"]["port"], "log_dir": str(log_dir)})
+    watcher = watch_config(Path(cfg["log"]["_config_path"]), app)
+    try:
+        yield
+    finally:
+        watcher.set()
+        await app.state.translator.cache.close()
+        await HTTP.aclose()
+
+
+app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+async def _json(request: Request) -> tuple[dict | None, JSONResponse | None]:
+    body = None
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError
+    except (ValueError, AttributeError):
+        return None, JSONResponse({"error": "invalid JSON body"}, status_code=400, headers=CORS)
+    return body, None
+
+
+async def translate(request: Request):
+    """单段:text → zh。带 rid(宿主的请求 ID,用于日志对账);不带则由网关生成。"""
+    body, err = await _json(request)
+    if err:
+        return err
+    text = str(body.get("text", ""))
+    _RID[0] += 1
+    rid = str(body.get("rid") or "")[:64] or f"gw-{_RID[0]}"
+    zh, cached = await request.app.state.translator.translate_rid(text, rid)
+    return JSONResponse({"zh": zh, "cached": cached, "rid": rid}, headers=CORS)
+
+
+async def translate_batch(request: Request):
+    """多段并发:{texts: [...], rids: [...]} → {items: [{zh, cached, rid}, ...]},顺序与输入一致。"""
+    body, err = await _json(request)
+    if err:
+        return err
+    texts = body.get("texts")
+    if not isinstance(texts, list) or not all(isinstance(t, str) for t in texts):
+        return JSONResponse({"error": "texts must be a list of strings"}, status_code=400, headers=CORS)
+    rids = body.get("rids")
+    if rids is not None and (not isinstance(rids, list) or len(rids) != len(texts)):
+        return JSONResponse({"error": "rids must match texts in length"}, status_code=400, headers=CORS)
+    results = await request.app.state.translator.translate_batch(
+        texts, [str(r)[:64] for r in rids] if rids else None,
+    )
+    out_rids = [str(r)[:64] for r in rids] if rids else [f"gw-{i + 1}" for i in range(len(texts))]
+    items = [{"zh": zh, "cached": cached, "rid": rid} for (zh, cached), rid in zip(results, out_rids)]
+    return JSONResponse({"items": items}, headers=CORS)
+
+
+@app.options("/translate")
+@app.options("/translate/batch")
+@app.options("/config")
+async def preflight() -> Response:
+    return Response(status_code=204, headers=CORS)
+
+
+def _public_config(cfg: dict) -> dict:
+    """下发给适配器的部分:策略 + 显示 + 快速跳转 + 网关地址 + 版本号。不含上游地址、密钥等内部项。"""
+    return {
+        "policy": cfg["policy"],
+        "display": cfg["display"],
+        "links": cfg["links"],
+        "gateway": {"host": cfg["gateway"]["host"], "port": cfg["gateway"]["port"]},
+        "version": COUNTER["config"],
+    }
+
+
+@app.get("/config")
+async def config(request: Request) -> JSONResponse:
+    # If-None-Match:版本号当 ETag,宿主带上来没变就 304,不用每次重拉整个配置
+    with _LOCK:
+        current = str(COUNTER["config"])
+        if request.headers.get("if-none-match") == f'"{current}"':
+            return Response(status_code=304, headers={**CORS, "ETag": f'"{current}"'})
+        return JSONResponse(_public_config(request.app.state.cfg), headers={**CORS, "ETag": f'"{current}"'})
+
+
+app.add_api_route("/translate", translate, methods=["POST"])
+app.add_api_route("/translate/batch", translate_batch, methods=["POST"])
+
+def watch_config(path: Path, app: FastAPI) -> threading.Event:
+    """热重载:config.yaml 变了就重新加载策略 / 显示 / 快速跳转(监听地址与缓存路径不热改,那两项要重启)。
+
+    只重载「可以热改」的段,Translator 不重建:缓存与在途请求不受影响。"""
+    mtime = [path.stat().st_mtime if path.exists() else 0.0]
+    stop = threading.Event()
+
+    def reload_once() -> None:
+        new = load_config(str(path))
+        with _LOCK:
+            COUNTER["config"] += 1
+            app.state.cfg["policy"] = new["policy"]
+            app.state.cfg["display"] = new["display"]
+            app.state.cfg["links"] = new["links"]
+            app.state.translator.policy = new["policy"]
+        log.info("config.reloaded", extra={"rid": "init", "version": COUNTER["config"], "policy": new["policy"], "display": new["display"]})
+
+    def loop() -> None:
+        while not stop.wait(1.0):
+            try:
+                now = path.stat().st_mtime if path.exists() else 0.0
+            except OSError:
+                continue
+            if now != mtime[0]:
+                mtime[0] = now
+                try:
+                    reload_once()
+                except Exception as e:  # 配置写坏了:保留上一份可用的,不让网关挂掉
+                    log.error("config.reload_failed", extra={"rid": "init", "error": f"{type(e).__name__}: {e}"[:200]})
+
+    threading.Thread(target=loop, name="bsc-config-watch", daemon=True).start()
+    return stop
+
+
+@app.get("/healthz")
+async def healthz() -> dict:
+    return {"ok": True}
+
+
+def main() -> None:
+    cfg = load_config()
+    uvicorn.run(app, host=cfg["gateway"]["host"], port=int(cfg["gateway"]["port"]), log_config=None)
+
+
+if __name__ == "__main__":
+    main()

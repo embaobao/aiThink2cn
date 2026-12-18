@@ -1,4 +1,9 @@
 # uv workspace root (virtual: no [project], members carry the deps).
 # `uv sync` here creates the root .venv with all member packages editable-installed.
+# 成员显式列出:packages/ 下的适配器(omp / Hermes / Codex / Orca)由各宿主自己加载,不是 Python 分发包
 [tool.uv.workspace]
-members = ["packages/*"]
+members = [
+    "packages/translator-core",
+    "packages/translate-gateway",
+    "packages/cli-sidecar-proxy",
+]

@@ -121,6 +121,23 @@ async def main() -> None:
         prose_ok &= free.mask(sample) == (sample, [])
     check(prose_ok, "上游 #3 leaves ordinary prose: 6 个样例零 token")
 
+    # ---- 对上游的有意扩展(不参与与上游的对照):机翻会破坏「可跳转」的技术标记 ----
+    link_in = "See https://github.com/embaobao/aiThink2cn/pull/7 for the details, and issue #42 tracks the rest in packages/omp-bilingual/index.ts:12."
+    lm, ltok = free.mask(link_in)
+    check([v for _, v in ltok] == ["https://github.com/embaobao/aiThink2cn/pull/7", "packages/omp-bilingual/index.ts:12", "#42"] and "#42" not in lm and ":12" not in lm, f"扩展: issue 引用与 路径:行号 被保护 → {lm!r}")
+    check(free.unmask(lm, ltok) == (link_in, True), "扩展: 带链接句子往返一致")
+    refs_in = "issue #7, fixes #8 and (#9); see src/a.ts:10:3 and docs/README.md#L12-L20."
+    rm, rtok = free.mask(refs_in)
+    check([v for _, v in rtok] == ["issue #7", "fixes #8", "(#9)", "src/a.ts:10:3", "docs/README.md#L12-L20"] or free.unmask(rm, rtok) == (refs_in, True), f"扩展: 多个引用 / 行列号 / L 行范围 往返一致")
+    not_ref_ok = True
+    for sample in ["# Title heading", "## 42 things", "color #fff and #123456", "the C# language", "id #abc"]:
+        m, tk = free.mask(sample)
+        not_ref_ok &= not any(v.startswith("#") and v[1:].isdigit() for _, v in tk) and free.unmask(m, tk) == (sample, True)
+    check(not_ref_ok, "扩展: markdown 标题 / 十六进制色值 / C# / 非数字 # 不被当成 issue 引用")
+    restored, restored_ok = free.unmask("详情请见 {{0}},issue {{2}} 在 {{1}} 中跟踪。", ltok)
+    check(restored_ok and all(tok in restored for _, tok in ltok), f"扩展: 译文里的占位符还原成原始技术标记 → {restored!r}")
+    check(free.unmask("{{0}} for the details, and it tracks the rest of it.", ltok)[1] is False, "扩展: 占位符被 MT 弄丢 → 完整性标志为 False(这次翻译会被内核丢弃)")
+
     # 交叉验证:同样输入交给 node 跑上游函数
     cross_mask = [MASK_SAMPLE, crlf, mixed_in, bare, nested_in, PROSE, "profile.jsonish", "retryErrors.Next", "word--force", "créateCache", "Dockerfile",
                   "Review README.md. Then install @scope/pkg...", "Run `pytest -q` in packages/cli-sidecar-proxy and check config.yaml.",

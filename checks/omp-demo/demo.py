@@ -39,7 +39,8 @@ def wait_ready(url: str, timeout: float = 20) -> bool:
 
 
 def pane(ansi: bool = False) -> str:
-	args = ["tmux", "capture-pane", "-p", "-t", SESSION, *(["-e"] if ansi else [])]
+	# -S -:从滚动缓冲区顶部抓起(不只是可见区域)。长回答在 card 样式下译文行数翻倍,末尾会滚出屏幕
+	args = ["tmux", "capture-pane", "-p", "-S", "-", "-t", SESSION, *(["-e"] if ansi else [])]
 	return subprocess.run(args, capture_output=True, text=True).stdout
 
 
@@ -67,7 +68,7 @@ def main() -> int:
 	(OUT / "cwd").mkdir(exist_ok=True)
 	omp_env = {
 		"PI_CODING_AGENT_DIR": str(HERE / "agent"),
-		"BSC_TRANSLATE_URL": f"http://127.0.0.1:{KERNEL_PORT}/translate",
+		"BSC_GATEWAY_URL": f"http://127.0.0.1:{KERNEL_PORT}",
 		"TERM": "xterm-256color",
 	}
 	for pair in filter(None, os.environ.get("BSC_EXT_ENV", "").split(",")):

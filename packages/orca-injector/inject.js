@@ -16,12 +16,12 @@
     '[class*="group/reasoning"]',
   ].join(', ');
   const SKIP_SEL = '.bilingual-zh, .bsc-bar, script, style, [contenteditable], textarea, input, pre, code, kbd, samp, [data-native-chat-code-content], [data-native-chat-composer-scope], [data-native-chat-composer-tray-stack]';
-  const HAN_RE = /[\u4e00-\u9fff]{4,}/; // 连续 4 个汉字 = 已经是中文,不用翻
-  const MIN_LEN = 24;
   const TRANSLATE_DELAY_MS = 1000; // 元素文本停止变化这么久后才翻译:流式输出期间不白发请求
   const RESCAN_DELAY_MS = 300; // click / toggle 后的全量补扫防抖
   const MODES = ["bi", "zh", "off"];
-  const BAR = [["bi", "双语对照"], ["zh", "仅看译文"], ["off", "已关闭"]];
+  // 工具条:「自动」= 跟随网关配置 display.mode;其余是手选(存 localStorage,手选优先于配置)
+  const BAR = [["auto", "自动"], ["bi", "双语对照"], ["zh", "仅看译文"], ["off", "已关闭"]];
+  const CONFIG_MODE = { bilingual: "bi", zh_only: "zh", off: "off" }; // 网关 display.mode → 本页面的模式
 
   const STYLE = `
 .bilingual-zh {
@@ -30,6 +30,13 @@
   background: #f3f4f6; color: #374151;
   font-size: 14px; line-height: 1.6;
   white-space: pre-wrap; word-break: break-word;
+}
+/* inline:紧贴原文,无边框无底色 */
+[data-bsc-style="inline"] .bilingual-zh { border-left: 0; background: transparent; padding: 2px 0 0; }
+/* compact:单行,超出省略,最省空间 */
+[data-bsc-style="compact"] .bilingual-zh {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  padding: 2px 8px; font-size: 13px; opacity: 0.92;
 }
 @media (prefers-color-scheme: dark) {
   .bilingual-zh { background: #1f2937; color: #e5e7eb; }
@@ -50,15 +57,29 @@
 .bsc-bar button.active { background: #8b5cf6; color: #fff; }
 `;
 
-  // daemon 没给配置时(比如手动在控制台粘贴执行)回退到默认代理地址
-  const fg = window.__BSCFG__ || { translateUrl: "http://127.0.0.1:18080/translate" };
+  // daemon 没给配置时(比如手动在控制台粘贴执行)回退到默认网关地址与默认策略
+  const fg = window.__BSCFG__ || { translateUrl: "http://127.0.0.1:18080/translate", policy: {} };
+  // 翻译策略由网关 /config 下发(daemon 经 __BSCFG__ 带进来):判定规则只在内核定义一次。
+  // 这里按 DOM 元素送译,所以用元素级阈值 element_min_chars(按钮 / 标签 / 面包屑也是短文本)
+  const P = (fg.policy && typeof fg.policy === "object") ? fg.policy : {};
+  const MIN_LEN = Number(P.element_min_chars) || 12;
+  const MIN_WORDS = Number(P.min_words) || 2;
+  const HAN_RE = new RegExp(`[\\u4e00-\\u9fff]{${Number(P.han_run) || 4},}`);
+  const WORDS_RE = new RegExp(`[A-Za-z]{${Number(P.word_run) || 3},}`, "g");
+  // 显示效果(网关 /config 下发):样式 / 单条上限 / 初始模式。手选过的模式优先于配置(用户点过「已关闭」,重启后不该被配置改回)
+  const D = (fg.display && typeof fg.display === "object") ? fg.display : {};
+  const STYLE_NAME = ["card", "inline", "compact"].includes(D.style) ? D.style : "card";
+  const MAX_CHARS = Number(D.max_chars) > 0 ? Number(D.max_chars) : 2000;
+  // translate_code 在 Orca 里恒为不译:聊天界面的代码块由宿主自己渲染,往里塞译文卡会破坏它(见 README)
+  const configMode = CONFIG_MODE[D.mode] || "bi";
+  document.documentElement.dataset.bscStyle = STYLE_NAME;
 
   // 重注入:先拆掉旧实例的 observer / 监听 / 工具条,卡片与样式留给新实例接管
   const prev = window.__BSC__;
   if (prev && typeof prev.destroy === "function") prev.destroy();
 
-  let mode = localStorage.getItem("bsc-mode");
-  if (!MODES.includes(mode)) mode = "bi";
+  const picked = localStorage.getItem("bsc-mode"); // 用户手选(null = 自动)
+  let mode = MODES.includes(picked) ? picked : configMode;
 
   const timers = new Map(); // element -> setTimeout 句柄(逐元素防抖)
   const lastText = new WeakMap(); // element -> 上次处理时的 textContent,用于变更检测
@@ -101,7 +122,7 @@
     // 等它可见后由 click / toggle / scroll 补扫再翻,省掉用户根本不看的上游调用
     // 隐藏元素(含 zh 模式下被我们藏起来的)的 innerText 退化成 textContent,所以变更检测用 textContent
     const text = (el.innerText || "").trim();
-    if (text.length < MIN_LEN || HAN_RE.test(text)) return null;
+    if (text.length < MIN_LEN || HAN_RE.test(text) || (text.match(WORDS_RE) || []).length < MIN_WORDS) return null;
     return text;
   }
 
@@ -133,7 +154,7 @@
         return;
       }
       retried.delete(el);
-      render(el, "[译] " + zh);
+      render(el, "[译] " + (zh.length > MAX_CHARS ? zh.slice(0, MAX_CHARS - 1) + "…" : zh));
     } catch (err) {
       // 代理不可达 / 非 2xx:没有消耗上游,不占用重试机会,下次 rescan 再试
       lastText.delete(el);
@@ -222,9 +243,12 @@
   (document.body || document.documentElement).appendChild(bar);
 
   function setMode(next) {
-    if (!MODES.includes(next)) return;
-    mode = next;
-    localStorage.setItem("bsc-mode", mode);
+    const isAuto = next === "auto";
+    if (!isAuto && !MODES.includes(next)) return;
+    // 「自动」= 不手选,跟随网关配置 display.mode(热重载后 daemon 重注入,新配置随之生效)
+    if (isAuto) localStorage.removeItem("bsc-mode");
+    else localStorage.setItem("bsc-mode", next);
+    mode = isAuto ? configMode : next;
     document.documentElement.classList.toggle("bsc-mode-off", mode === "off");
     if (mode === "zh") {
       // 只藏已有译文的原文,还没译出来的保持可见
@@ -240,9 +264,8 @@
       observe();
       scan();
     }
-    for (const btn of bar.querySelectorAll("button")) btn.classList.toggle("active", btn.dataset.mode === mode);
+    for (const btn of bar.querySelectorAll("button")) btn.classList.toggle("active", btn.dataset.mode === (isAuto ? "auto" : mode));
   }
-
   function destroy() {
     destroyed = true;
     observer.disconnect();
@@ -270,5 +293,6 @@
     setMode,
     destroy,
   };
-  setMode(mode);
+  // 首次启动:没手选过就走「自动」(不往 localStorage 写,保持跟随配置);有手选才恢复手选
+  setMode(picked === null ? "auto" : picked);
 })();

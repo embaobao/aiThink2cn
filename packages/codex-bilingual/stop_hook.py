@@ -2,7 +2,7 @@
 """Bilingual-Sidecar · Codex `Stop` 钩子:整回合结束后,把最终回答译成中文,以 systemMessage 显示在 TUI 里。
 
 TUI 把 systemMessage 渲染成 `↳ Hook · <文本>`,紧跟在回合最后一条助手消息之后。只进 UI / 事件流,
-不进模型上下文。译文来自本地翻译内核(Bilingual-Sidecar 的 bsc-proxy):POST {translateUrl} {text, rid}。
+不进模型上下文。译文来自翻译网关(Bilingual-Sidecar 的 bsc-gateway):POST {gateway}/translate/batch。
 
 契约(https://developers.openai.com/codex/hooks 的 Stop 一节):
 - 输入:stdin 上的 JSON,含 last_assistant_message(string | null)、turn_id、session_id 等;
@@ -10,6 +10,8 @@ TUI 把 systemMessage 渲染成 `↳ Hook · <文本>`,紧跟在回合最后一�
 - 绝不返回 decision: "block" —— 那会让 Codex 继续跑,并把 reason 当成新的用户提示(等于污染对话);
 - 钩子是同步的:Codex 等它跑完。翻译慢会拖住回合收尾,所以总耗时上限 TOTAL_TIMEOUT_S,超时就不显示。
 
+配置:只认网关 —— 环境变量 BSC_GATEWAY_URL(默认 http://127.0.0.1:18080);策略与显示配置每回合向网关 /config 取
+(钩子每回合新起一个进程,所以改了 config.yaml 保存,下一回合就生效)。共用逻辑在同目录 _bsc_kit.py。
 只用标准库。登记方式见同目录 README.md。
 """
 
@@ -17,18 +19,14 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
-import urllib.error
-import urllib.request
+import time
 
-TRANSLATE_URL = os.environ.get("BSC_TRANSLATE_URL") or "http://127.0.0.1:18080/translate"
-REQUEST_TIMEOUT_S = float(os.environ.get("BSC_HOOK_TIMEOUT_S") or 6)  # 单次内核请求上限
-TOTAL_TIMEOUT_S = float(os.environ.get("BSC_HOOK_TOTAL_TIMEOUT_S") or 9)  # 整个钩子的时间预算(要小于登记的 timeout)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # Codex 按脚本路径执行:同目录的 _bsc_kit 要能 import
+import _bsc_kit as kit  # noqa: E402
+
+TOTAL_TIMEOUT_S = float(os.environ.get("BSC_HOOK_TOTAL_TIMEOUT_S") or 9)  # 整个钩子的时间预算(要小于登记的 timeout);宿主特有
 TAIL = "…"
-# 与 omp / Hermes 插件同一套判定:已是中文的段落不送翻译;没有英文单词的段落(代码、符号、数字)不送翻译
-HAN_RUN = re.compile(r"[\u4e00-\u9fff]{4,}")
-WORDS = re.compile(r"[A-Za-z]{3,}")
 
 
 def log(msg: str, **fields: object) -> None:
@@ -38,61 +36,23 @@ def log(msg: str, **fields: object) -> None:
 		sys.stderr.write("bsc-codex " + msg + "".join(f" {k}={v}" for k, v in fields.items()) + "\n")
 
 
-def split_paras(text: str) -> list[str]:
-	"""按空行切段,去掉代码围栏块(不翻译)。"""
-	paras: list[str] = []
-	buf: list[str] = []
-	fence = False
-
-	def flush() -> None:
-		if buf and not fence:
-			s = "\n".join(buf).strip()
-			if s:
-				paras.append(s)
-		buf.clear()
-
-	for line in text.split("\n"):
-		if not fence and line.lstrip().startswith(("```", "~~~")):
-			flush()
-			fence = True
-			buf.append(line)
-		elif fence:
-			buf.append(line)
-			if line.lstrip().startswith(("```", "~~~")):
-				fence = False
-				buf.clear()
-		elif line.strip() == "":
-			flush()
-		else:
-			buf.append(line)
-	flush()
-	return paras
-
-
-def needs_translation(text: str) -> bool:
-	return not HAN_RUN.search(text) and bool(WORDS.search(text))
-
-
-def translate(text: str, rid: str, timeout_s: float) -> str | None:
-	body = json.dumps({"text": text, "rid": rid}).encode("utf-8")
-	req = urllib.request.Request(TRANSLATE_URL, data=body, headers={"Content-Type": "application/json"}, method="POST")
-	try:
-		with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-			data = json.loads(resp.read().decode("utf-8"))
-	except (urllib.error.URLError, OSError, ValueError) as e:
-		log("translate.failed", rid=rid, error=str(e)[:120])
-		return None
-	zh = data.get("zh")
-	if not isinstance(zh, str) or not zh:
-		log("translate.empty", rid=rid)
-		return None
-	return zh
+def emit(message: str | None) -> int:
+	"""退出 0 + JSON。没有译文就输出空对象:表示成功且无事可报。"""
+	out = {"systemMessage": message} if message else {}
+	sys.stdout.write(json.dumps(out, ensure_ascii=False))
+	return 0
 
 
 def main() -> int:
-	import time
-
 	started = time.monotonic()
+	cfg = kit.fetch_config(timeout_s=1.0)
+	if cfg is None:
+		log("config.load_failed", gateway=kit.gateway_url())
+		cfg = {"policy": dict(kit.DEFAULT_POLICY), "display": dict(kit.DEFAULT_DISPLAY)}  # 网关不在:用默认值继续
+	else:
+		log("config.loaded", gateway=kit.gateway_url(), **cfg)
+	policy, display = cfg["policy"], cfg["display"]
+
 	try:
 		payload = json.loads(sys.stdin.read() or "{}")
 	except ValueError:
@@ -100,30 +60,28 @@ def main() -> int:
 	if not isinstance(payload, dict):
 		payload = {}
 	text = payload.get("last_assistant_message")
-	# stop_hook_active:这一回合已被别的 Stop 钩子续跑过——那还会再触发一次 Stop,现在不译,免得同一回合显示两次
+	# stop_hook_active:这一回合已被别的 Stop 钩子续跑过 —— 那还会再触发一次 Stop,现在不译,免得同一回合显示两次
 	if payload.get("stop_hook_active") or not isinstance(text, str) or not text.strip():
+		return emit(None)
+	if display["mode"] == "off":
 		return emit(None)
 
 	turn = str(payload.get("turn_id") or "")[-8:]
-	parts: list[str] = []
-	for i, para in enumerate(split_paras(text)):
-		if not needs_translation(para):
-			continue
-		remaining = TOTAL_TIMEOUT_S - (time.monotonic() - started)
-		if remaining <= 0.3:
-			log("budget_exhausted", turn=turn, done=len(parts))
-			break  # 时间不够就不翻剩下的:宁可少显示,也不拖住回合收尾
-		zh = translate(para, f"codex-{turn}.{i + 1}" if turn else f"codex-{i + 1}", min(REQUEST_TIMEOUT_S, remaining))
-		if zh:
-			parts.append(zh)
-	return emit("\n\n".join(parts) if parts else None)
-
-
-def emit(message: str | None) -> int:
-	"""退出 0 + JSON。没有译文就输出空对象:表示成功且无事可报。"""
-	out = {"systemMessage": message} if message else {}
-	sys.stdout.write(json.dumps(out, ensure_ascii=False))
-	return 0
+	prefix = f"codex-{turn}." if turn else "codex-"
+	paras = [p for p in kit.split_paras(text, keep_code=display["translate_code"]) if kit.wants(p, policy, display)]
+	remaining = TOTAL_TIMEOUT_S - (time.monotonic() - started)
+	if not paras or remaining <= 0.3:
+		if paras:
+			log("budget_exhausted", turn=turn)  # 时间不够就不翻:宁可少显示,也不拖住回合收尾
+		return emit(None)
+	zhs = kit.translate_batch(paras, [f"{prefix}{i + 1}" for i in range(len(paras))], min(policy["request_timeout_s"], remaining))
+	if zhs is None:
+		log("translate.failed", turn=turn, paras=len(paras))
+		return emit(None)
+	parts = [zh for zh in zhs if zh]
+	if not parts:
+		return emit(None)
+	return emit(kit.clip("\n\n".join(parts), display["max_chars"], TAIL))
 
 
 if __name__ == "__main__":
