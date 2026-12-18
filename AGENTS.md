@@ -90,4 +90,4 @@ omp -e packages/omp-bilingual/index.ts       # 本机加载 omp 扩展(需翻译
 - `checks/` 下的自检必须离线:配置里写 `free: false`(免登录档会打外网),`checks/orca-browser.js` 默认用自带假译文;要验真实翻译,设 `BSC_TRANSLATE_URL` 让它转发到真内核(第 D 步会换成真实译文断言)。
 - 任何拉起 Chrome 的脚本都必须在收尾清掉它带起来的 crashpad / `GoogleUpdater`:它们不随 Chrome 退出(`--disable-crash-reporter`、`SIGTERM`、杀进程组都拦不住),会被 launchd 托管成孤儿,每次泄漏约 5 个进程。做法照 `checks/orca-browser.js`:运行前记下这些进程的 PID,结束后只结束新出现的(差集),这样不会碰到用户自己 Chrome 的同类进程。不要用 `Chrome --help` 探开关——它不会退出,会直接起一个完整实例。
 - 改 `free.py` 后跑 `AGY_POWERTOOLS_DIR=<上游克隆> .venv/bin/python checks/free-port.py`:用 node 实时跑上游函数做对照,并刷新 `checks/fixtures/upstream-mask-expected.json`;没上游时用固定期望值。`BSC_LIVE=1` 才打真实免登录通道。`checks/astcheck.py <file>` 查未定义全局名与占位标记(写长文件后必跑)。
-- omp 扩展目前靠手动演示验证(隔离配置目录 + 假上游 + 字典翻译后端 + tmux 抓屏,零模型成本),尚未提升为 `checks/` 脚本。
+- omp 扩展由 `checks/omp-demo.sh` 端到端验证:真实 omp TUI(`checks/omp-demo/agent/` 隔离配置目录,不碰 `~/.omp`)+ 假上游出英文 + 真实内核(默认免登录,联网),tmux 抓屏后断言译文出现、代码块原样、发给模型的历史里无译文。改 `packages/omp-bilingual/index.ts` 后必须重跑。断言里的行前缀以扩展源码为准(正文 `▏ [译]`、思考 `│ 译`),改格式时一起改。

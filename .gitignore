@@ -6,3 +6,9 @@ node_modules/
 __pycache__/
 *.pyc
 .DS_Store
+
+# checks/omp-demo/agent/ 是给 omp 用的隔离配置目录:只提交 3 个夹具,其余都是运行时状态(会话库、缓存、模型库)
+checks/omp-demo/agent/*
+!checks/omp-demo/agent/models.yml
+!checks/omp-demo/agent/config.yml
+!checks/omp-demo/agent/last-changelog-version

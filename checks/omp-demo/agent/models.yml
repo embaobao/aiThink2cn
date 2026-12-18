@@ -1,0 +1,19 @@
+# 演示专用 omp 配置:自定义 OpenAI 兼容 provider,指向本地假上游(零成本)。
+providers:
+  bsc-demo:
+    baseUrl: http://127.0.0.1:19095/v1
+    apiKey: demo
+    api: openai-completions
+    models:
+      - id: mock
+        name: BSC Demo (mock)
+        api: openai-completions
+        reasoning: true
+        input: [text]
+        cost:
+          input: 0
+          output: 0
+          cacheRead: 0
+          cacheWrite: 0
+        contextWindow: 200000  # omp 启动时会按它认得的模型重新填这个值(32000 会被改成 200000),这里写运行后的稳定态
+        maxTokens: 4096

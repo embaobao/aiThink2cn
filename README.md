@@ -166,6 +166,7 @@ node checks/orca-mockcdp.js        # mock CDP:发现、注入表达式、心跳�
 node checks/orca-browser.js        # headless Chrome 真页面:注入、过滤、补扫、防抖、三态(需本机 Chrome)
 .venv/bin/python checks/proxy-selfcheck.py   # mock 双协议上游:切段状态机/透传保真/围栏免疫/Anthropic 时序/缓存防污染/回退
 .venv/bin/python checks/free-port.py         # 免登录翻译:遮罩/还原/should_skip 对照上游 agy-powertools 的固定期望值
+checks/omp-demo.sh                           # 真实 omp 界面:扩展把真实译文画在正文/思考下方,且译文不进模型历史(需 omp、tmux;联网)
 ```
 
-四者都离线自带 mock,不需要真实模型或 Orca;运行产物写 `.work/`。
+前四者都离线自带 mock,不需要真实模型或 Orca;`omp-demo.sh` 用隔离的 omp 配置目录(`checks/omp-demo/agent/`,不碰 `~/.omp`)+ 假上游,不消耗模型额度,但翻译走真实的免登录通道(联网)。运行产物写 `.work/`。
