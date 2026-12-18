@@ -3,12 +3,16 @@
 // 真实 Chromium 端到端自检:headless Chrome(独立 profile,--remote-debugging-port=9333)加载测试页,
 // daemon 注入 inject.js,本脚本作为第二个 CDP 客户端断言页面内行为。
 // 运行:node checks/orca-browser.js(需本机 Chrome)
+// Chrome 一启动就会拉起 crashpad 处理器与 GoogleUpdater 常驻服务,它们不随 Chrome 退出(--disable-crash-reporter
+// 与优雅退出都拦不住),会被 launchd 托管成孤儿。所以收尾时按「本次运行前后差集」只清理新出现的那些:
+// 你自己 Chrome 的同类进程在运行前就存在,不会进差集。
+// 设 BSC_TRANSLATE_URL 可把 /translate 转发给真实翻译内核(验证免登录翻译等)。
 
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const assert = require("assert");
-const { spawn } = require("child_process");
+const { execFileSync, spawn } = require("child_process");
 
 const ORCA = path.resolve(__dirname, "..", "packages", "orca-injector");
 const INJECT = path.join(ORCA, "inject.js");
@@ -70,6 +74,17 @@ const server = http.createServer((req, res) => {
 });
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Chrome 及其更新器的进程(按路径精确匹配,不碰 Orca / Figma 等其他应用的 crashpad)
+const CHROME_HELPERS = /Google Chrome\.app\/Contents|GoogleUpdater/;
+function chromeHelperPids() {
+  const out = new Set();
+  for (const line of execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n")) {
+    const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+    if (m && CHROME_HELPERS.test(m[2])) out.add(Number(m[1]));
+  }
+  return out;
+}
+let helpersBefore = new Set();
 function step(name) {
   console.log(`\n=== ${name} ===`);
 }
@@ -146,10 +161,11 @@ const hasCard = (id) => `!!document.querySelector("#${id} + .bilingual-zh")`;
 async function main() {
   await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
   fs.writeFileSync(CFG, `# browser-check override\norca:\n  cdp_url: http://127.0.0.1:${CDP_PORT}\n  poll_interval_s: 0.3\nproxy:\n  port: ${PORT}\n`);
+  helpersBefore = chromeHelperPids();
 
   chrome = spawn(
     CHROME,
-    ["--headless=new", `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${PROFILE}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", `http://127.0.0.1:${PORT}/page.html`],
+    ["--headless=new", `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${PROFILE}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", "--disable-crash-reporter", "--noerrdialogs", `http://127.0.0.1:${PORT}/page.html`],
     { stdio: "ignore" }
   );
   await waitFor(async () => (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).ok, "chrome cdp endpoint", 15000);
@@ -352,10 +368,25 @@ main()
     process.exitCode = 1;
   })
   .finally(async () => {
-    if (daemon && daemon.exitCode === null) daemon.kill("SIGKILL");
+    // 先 SIGTERM 并等它真正退出:SIGKILL 只杀主进程,会把 crashpad 子进程丢成孤儿
+    const stop = async (child) => {
+      if (!child || child.exitCode !== null) return;
+      child.kill("SIGTERM");
+      await Promise.race([new Promise((r) => child.once("exit", r)), sleep(5000)]);
+      if (child.exitCode === null) child.kill("SIGKILL");
+    };
+    await stop(daemon);
     if (client) client.close();
-    if (chrome) chrome.kill("SIGKILL");
+    await stop(chrome);
     server.close();
-    await sleep(500);
+    await sleep(1500);
+    // 只结束本次运行新带来的 Chrome 辅助进程(crashpad / updater)
+    for (const pid of chromeHelperPids()) {
+      if (!helpersBefore.has(pid)) {
+        try {
+          process.kill(pid, "SIGTERM");
+        } catch {}
+      }
+    }
     fs.rmSync(PROFILE, { recursive: true, force: true });
   });
