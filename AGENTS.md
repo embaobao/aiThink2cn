@@ -72,6 +72,8 @@ checks/omp-demo.sh  checks/omp-display.sh  checks/hermes-demo.sh  checks/codex-d
 - 宿主侧日志要保留**逐段的请求 ID**(`translate.request rid=<id>.N`),即使请求是批量发的:`./logs.sh rid <id>.N` 要能从宿主侧查到。
 - 遮罩(`free.py`):围栏代码、行内代码、URL、路径(+`:行号` / `#L行号`)、文件名、参数、标识符、issue 引用(`#42`)→ `{{n}}`,译后还原并审计完整性。改遮罩正则要对照上游 `lib/translator.mjs`;`checks/free-port.py` 分「对照上游」与「对上游的有意扩展」两组断言。
 - 显示配置在各宿主落地时按能力取舍,写进各适配器 README 的「能力」表:omp 全部可配;Hermes / Codex 只有 `mode` / `translate_code` / `max_chars`;Orca 的 `mode` 是「手选优先,配置是默认值」(工具条上的「自动」= 跟随配置,不往 `localStorage` 写)。
+- **SSE 代理(`bsc-proxy`)的分批形态**:CI 的 Linux 上 TCP 会把多行合成一批,本机 macOS 几乎每批一行 —— **这类缺陷本机永远复现不了**。`AnthropicStream.pre()` 必须先把本批里结束事件之前的 delta 喂进 channel 再 `seal`,否则这段文字还没提交翻译就「块已关闭」,译文落到下一个块;`signature_delta` 是 `content_block_delta` 的一种,要在它之前等译文(它是 thinking 块的最后一个 delta)—— 判断顺序错了会先走通用 delta 分支,`if/elif` 互斥就跳过了 seal。`run_dispatch_checks` 用五种分批形态确定性验证,改 `_Stream` / `AnthropicStream` 后必跑。切段状态机在 `_Channel.feed`:≥3 个反引号开围栏并记下长度,≥ 该长度的串才关围栏;流收尾 `seal(hold=…)`:注入模式等完在途译文再放行结束事件,旁路模式不取消在途任务。
+- 自检里的时序预算要对 CI runner 留余量:`proxy-selfcheck` 的 mock 配置 `timeout_s: 1.5`(0.5s 时正常请求偶发被 `wait_for` 误伤,表现为「r1 为 null 而 r2 命中缓存」);mock 的 `HANG` 是 2s,熔断断言依赖「预算 < HANG」—— 改其中一个要看另一个。
 - 快速跳转(可插拔):provider 表每项一条规则(`name` / `test` / `apply`),`links.providers` 列出谁谁生效。omp 渲染 markdown——**原始 OSC 8 序列会被剥掉**(实测),要包成 `[text](url)`;文件路径 omp 原生就识别(`🟦` 标记),不要显式包。译文的「可跳转」依赖遮罩保住技术标记(机翻会把 `#42` 译成「第 42 期」、把 `:` 换成全角)。
 - 日志:一律 `log.info("事件名", extra={"rid": rid, ...})`,消息是稳定的事件名,细节放结构化字段。`rid` 由宿主生成并随请求传入内核;宿主没带时网关生成 `gw-<n>`。译文是产物不是日志。
 - omp 插件的日志走 omp 官方通道 `pi.logger`(消息带 `bsc.` 前缀,落在 `~/.omp/logs/omp.<日期>.<pid>.log`)。页面脚本(`inject.js`)没有文件系统:事件推进 `window.__BSC_LOG__`,daemon 在心跳里取走落盘。
