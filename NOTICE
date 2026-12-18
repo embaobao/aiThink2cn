@@ -1,0 +1,37 @@
+# NOTICE
+
+本仓库按 MIT License 发布(见 LICENSE)。以下文件包含从第三方项目移植的代码,
+其原始版权声明与许可在此保留:
+
+## packages/translator-core/src/bsc_translator/free.py
+
+免登录翻译引擎(技术片段遮罩、通道轮询、占位符完整性审计)移植自
+**agy-powertools** —— https://github.com/WhiteBr1ck/agy-powertools 的 `lib/translator.mjs`。
+
+    MIT License
+
+    Copyright (c) 2026 WhiteBr1ck and contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+与上游的差异(有意扩展,见 `checks/free-port.py` 的「对上游的有意扩展」断言):
+
+- 只移植不需要密钥的两个通道(微软 Edge、Google GTX);上游的 Google HTML 通道内嵌了作者的第三方 API 密钥,不移植。
+- 遮罩多保护两类「可跳转」的技术标记:`路径:行号` / `路径#L行号`,以及 issue 引用 `#42`。
+- 通道粘性与失败重试的参数按本项目的超时预算调整。

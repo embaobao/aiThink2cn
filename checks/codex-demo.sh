@@ -59,7 +59,15 @@ wire_api = "responses"
 EOF
 mkdir -p "$HOME_DIR/bsc-bilingual"
 cp packages/codex-bilingual/stop_hook.py "$HOME_DIR/bsc-bilingual/stop_hook.py"
+cp packages/codex-bilingual/_bsc_kit.py "$HOME_DIR/bsc-bilingual/_bsc_kit.py" # 钩子 import 同目录的 _bsc_kit:少这个文件钩子一启动就 ModuleNotFoundError(被兜底静默接住,表现为"没有译文")
 cp packages/codex-bilingual/hooks.json "$HOME_DIR/hooks.json"
+# 部署完整性:钩子 import 同目录的 _bsc_kit。少一个文件时钩子会被自己的兜底静默接住,表现为"没有译文"而不是报错,
+# 所以在这里显式挡住(端到端检查要测的必须是能跑起来的部署)
+for f in stop_hook.py _bsc_kit.py; do
+	[[ -f "$HOME_DIR/bsc-bilingual/$f" ]] || { echo "[FAIL] 沙箱钩子目录缺 $HOME_DIR/bsc-bilingual/$f"; exit 1; }
+done
+BSC_GATEWAY_URL="http://127.0.0.1:1" "$PY" -c 'import importlib.util,sys; spec=importlib.util.spec_from_file_location("h", sys.argv[1]); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.exit(0 if hasattr(m, "kit") else 1)' "$HOME_DIR/bsc-bilingual/stop_hook.py" \
+	|| { echo "[FAIL] 沙箱里的钩子 import 不到 _bsc_kit(见 README 的安装步骤:两个文件要一起拷)"; exit 1; }
 
 # ---- 真实 TUI:发一句,等回答 + 钩子 ----
 # 全新沙箱还没有 sessions 目录:find 会非零退出,pipefail 下整条管道失败、set -e 直接退出。目录不存在就是 0 个。

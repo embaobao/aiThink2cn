@@ -2,7 +2,7 @@
 
 Bilingual-Sidecar 的 Codex `Stop` 钩子:整回合结束后,把最终回答译成中文,显示在回合最后一条回答之后。
 
-TUI 把钩子的 `systemMessage` 渲染成 `↳ Hook · <文本>`。只进 UI / 事件流,**不进模型上下文,也不进落盘的会话记录**。译文来自本地翻译内核(Bilingual-Sidecar 的 `bsc-proxy`)。
+TUI 把钩子的 `systemMessage` 渲染成 `↳ Hook · <文本>`。只进 UI / 事件流,**不进模型上下文,也不进落盘的会话记录**。译文来自 Bilingual-Sidecar 的**翻译网关**(`bsc-gateway`,默认 `http://127.0.0.1:18080`)。钩子每回合新起一个进程,每次都向网关要配置,所以改了 `config.yaml` 保存,下一回合就生效。
 
 ```
 • The build finished without errors, and all three checks passed.
@@ -18,7 +18,7 @@ TUI 把钩子的 `systemMessage` 渲染成 `↳ Hook · <文本>`。只进 UI / 
 
 ## 安装
 
-先起翻译内核(在 Bilingual-Sidecar 仓库根目录):
+先起翻译网关(在 Bilingual-Sidecar 仓库根目录;零配置即可用):
 
 ```bash
 ./start.sh
@@ -28,7 +28,7 @@ TUI 把钩子的 `systemMessage` 渲染成 `↳ Hook · <文本>`。只进 UI / 
 
 ```bash
 mkdir -p ~/.codex/bsc-bilingual
-cp packages/codex-bilingual/stop_hook.py ~/.codex/bsc-bilingual/
+cp packages/codex-bilingual/stop_hook.py packages/codex-bilingual/_bsc_kit.py ~/.codex/bsc-bilingual/   # 两个文件都要:钩子 import 同目录的 _bsc_kit
 ```
 
 `~/.codex/hooks.json` 里加一项(和你已有的 `Stop` 钩子并列,不要删别人的):
@@ -62,10 +62,23 @@ cp packages/codex-bilingual/stop_hook.py ~/.codex/bsc-bilingual/
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `BSC_TRANSLATE_URL` | `http://127.0.0.1:18080/translate` | 翻译内核地址 |
-| `BSC_HOOK_TIMEOUT_S` | `6` | 单次内核请求上限 |
+| `BSC_GATEWAY_URL` | `http://127.0.0.1:18080` | 翻译网关地址(旧名 `BSC_TRANSLATE_URL` 仍兼容) |
 | `BSC_HOOK_TOTAL_TIMEOUT_S` | `9` | 整个钩子的时间预算(要小于登记的 `timeout`) |
 | `BSC_HOOK_DEBUG` | 未设 | 设了就把诊断信息写到 stderr |
+
+单次翻译请求的上限来自网关下发的 `policy.request_timeout_s`,不再单独设。
+
+### 显示效果(仓库根 `config.yaml` 的 `display` 段;改了保存,下一回合生效)
+
+钩子只有一块 `systemMessage`,所以能实现的项有限——做不到的项钩子会忽略:
+
+| 配置项 | 在 Codex 里 |
+|---|---|
+| `mode` | `bilingual` / `zh_only`:显示 `↳ Hook · 译文`;`"off"`:不译 |
+| `translate_code` | 代码块是否也送译(代码本身有遮罩保护,只译注释与说明) |
+| `max_chars` | 单次显示的译文上限,超出截断加 `…` |
+| `style` | **不适用**:`↳ Hook` 块的样式由 Codex 决定 |
+| `translate_thinking` | **不适用**:思考内容是加密的,拿不到 |
 
 ## 行为约束
 
@@ -87,6 +100,7 @@ cp packages/codex-bilingual/stop_hook.py ~/.codex/bsc-bilingual/
 ## 开发注意
 
 - 端到端检查:`checks/codex-demo.sh`(真实 TUI + 假 Responses API + 真实翻译,零模型额度)。
+- 契约与显示配置的离线测试:`checks/codex-hook.py`(假网关,1 秒跑完)。`stop_hook.py` 与 `_bsc_kit.py` 要一起部署,`_bsc_kit.py` 在 Hermes / Codex 两个目录里是同一份文件(`checks/kit-sync.py` 挡漂移)。
 - 隔离用 `CODEX_HOME=<沙箱目录>`:配置、会话记录、`hooks.json` 都跟着走(`codex doctor` 会报告解析到的 home);沙箱里配自定义 provider,用不上你的 OpenAI 登录。
 - Codex 0.177+ **只讲 Responses API**(`wire_api = "responses"`),不再支持 chat completions——给 Codex 造假上游要实现 `/v1/responses` 的流式事件(`checks/codex-demo/fake-responses.py`)。
 - PATH 上的 `codex`(npm 装的)可能缺平台依赖跑不起来;ChatGPT 桌面端内置了一份可用的。

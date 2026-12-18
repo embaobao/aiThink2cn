@@ -2,7 +2,7 @@
 
 Bilingual-Sidecar 的 Hermes 插件:每条回答结束后,在它后面显示一张中文译文卡片。
 
-纯显示。译文经 Hermes 的 `post_card` 落在会话里,模型只看到一行不透明引用,**译文本身不进模型上下文**。译文来自本地翻译内核(Bilingual-Sidecar 的 `bsc-proxy`)。
+纯显示。译文经 Hermes 的 `post_card` 落在会话里,模型只看到一行不透明引用,**译文本身不进模型上下文**。译文来自 Bilingual-Sidecar 的**翻译网关**(`bsc-gateway`,默认 `http://127.0.0.1:18080`);插件在加载时向网关要一次配置,不读配置文件。
 
 ```
 ☤ Hermes
@@ -19,7 +19,7 @@ Below is the command that reproduces the verification locally:
 
 ## 安装
 
-先起翻译内核(在 Bilingual-Sidecar 仓库根目录):
+先起翻译网关(在 Bilingual-Sidecar 仓库根目录;零配置即可用):
 
 ```bash
 ./start.sh
@@ -39,8 +39,20 @@ hermes plugins validate ~/.hermes/plugins/hermes-bilingual   # 可选:用 Hermes
 
 | 项 | 怎么设 | 默认 |
 |---|---|---|
-| 翻译内核地址 | 环境变量 `BSC_TRANSLATE_URL`(启动 `hermes` 时带上) | `http://127.0.0.1:18080/translate` |
+| 网关地址 | 环境变量 `BSC_GATEWAY_URL`(启动 `hermes` 时带上;旧名 `BSC_TRANSLATE_URL` 仍兼容) | `http://127.0.0.1:18080` |
 | 思考内容的译文 | Hermes 配置 `plugins.stream_reasoning_deltas: true` | 关闭(思考内容不翻译) |
+
+### 显示效果(仓库根 `config.yaml` 的 `display` 段;改了保存后重启 Hermes 生效)
+
+Hermes 只有一张卡片,所以能实现的项有限——做不到的项插件会忽略:
+
+| 配置项 | 在 Hermes 里 |
+|---|---|
+| `mode` | `bilingual` / `zh_only`:发译文卡;`"off"`:不发卡 |
+| `translate_code` | 代码块是否也送译(代码本身有遮罩保护,只译注释与说明) |
+| `max_chars` | 卡片文本上限(卡片硬上限 2000,取两者较小) |
+| `style` | **不适用**:卡片样式由 Hermes 决定 |
+| `translate_thinking` | **不适用**:取决于上面的 `stream_reasoning_deltas` |
 
 ## 日志
 
@@ -48,7 +60,8 @@ hermes plugins validate ~/.hermes/plugins/hermes-bilingual   # 可选:用 Hermes
 
 | 消息 | 含义 |
 |---|---|
-| `bilingual.loaded` | 插件加载(含内核地址) |
+| `bilingual.loaded` | 插件加载(含网关地址) |
+| `bilingual.config.loaded` | 从网关拉到的策略与显示配置 |
 | `bilingual.translate.request` / `ok` | 每段翻译:`rid`(`hermes-text-1.1` = 第 1 条回答的第 1 段)、字符数、是否缓存 |
 | `bilingual.translate.failed` / `empty` / `http_error` | 没译出及原因 |
 | `bilingual.card.posted ok=True` | 卡片已投递到会话 |

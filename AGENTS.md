@@ -4,7 +4,7 @@
 
 Bilingual-Sidecar(aiThink2cn):零侵入的中英双语外挂套件,把 AI 回答里的英文正文 / 思考 / 代码说明翻译成中文,显示在**宿主自己的界面里**。monorepo,**微内核 + 可插拔适配器**架构:一个翻译网关(内核)是所有适配器的唯一入口,适配器只向网关要配置、调翻译接口。
 
-- `packages/translate-gateway`(bsc-gateway,微内核):`:18080`,只做翻译——`POST /translate`、`POST /translate/batch`、`GET /config`(下发策略 / 显示 / 快速跳转配置,带版本号,支持 `If-None-Match` → 304)、`GET /healthz`。`config.yaml` 改了保存即热重载(`policy` / `display` / `links` 三段),监听地址与缓存路径要重启。
+- `packages/translate-gateway`(bsc-gateway,微内核):`:18080`,只做翻译——`POST /translate`、`POST /translate/batch`、`GET /config`(下发策略 / 显示 / 快速跳转配置,带版本号,支持 `If-None-Match` → 304)、`GET /search`(在译过的原文 / 译文里检索)、`GET /healthz`。`config.yaml` 改了保存即热重载(`policy` / `display` / `links` 三段),监听地址与缓存路径要重启。
 - `packages/translator-core`(bsc-translator):内核实现——`<source_text>` XML 防劫持提示词、输出侧守卫、SQLite 缓存(键含 `PIPELINE_VERSION`)、熔断与候选链(模型 → 回退模型 → 免登录公共翻译)、统一日志。免登录翻译(`free.py`,移植自 WhiteBr1ck/agy-powertools,MIT,遮罩规则有本地扩展)让套件**零配置可用**。
 - 适配器(四个宿主,各自只认网关,不读 `config.yaml`):`packages/omp-bilingual`(omp 原生插件,译文内联在正文 / 思考下方)、`packages/hermes-bilingual`(Hermes 原生插件,回答后一张译文卡)、`packages/codex-bilingual`(Codex `Stop` 钩子,`↳ Hook · 译文`)、`packages/orca-injector`(macOS Orca,CDP 注入)。
 - `packages/cli-sidecar-proxy`(bsc-proxy,可选适配器):OpenAI / Anthropic 双协议的 SSE 旁路代理,`:18081`,给没有原生插件机制的 CLI 用;自己**不暴露** `/translate`(不留第二个翻译入口),流式转发时在进程内调用内核。
@@ -42,7 +42,7 @@ flowchart LR
 
 - `packages/translate-gateway/src/bsc_gateway/server.py` — 网关(4 个端点 + `watch_config` 热重载线程);`main()` 为 console script `bsc-gateway` 入口。
 - `packages/translator-core/src/bsc_translator/translator.py` — `DEFAULTS` / `load_config` / `validate_display` / `should_translate` / `guard` / `cache_key` / `Translator`(含 `translate_batch`)。`free.py` — 免登录翻译与遮罩。`logging_jsonl.py` — 统一日志。
-- `packages/hermes-bilingual/_bsc_kit.py` = `packages/codex-bilingual/_bsc_kit.py` — 回答结束型适配器**共用工具**(纯标准库:`fetch_config` / `split_paras` / `needs_translation` / `wants` / `translate_batch` / `clip`)。两个宿主都直接加载目录,运行环境里没有内核包,所以各自带一份**逐字节相同**的拷贝;`checks/kit-sync.py` 挡漂移。**改了一份必须 cp 到另一份**。
+- `packages/hermes-bilingual/_bsc_kit.py` = `packages/codex-bilingual/_bsc_kit.py` — 回答结束型适配器**共用工具**(纯标准库:`fetch_config` / `split_paras` / `needs_translation` / `wants` / `translate_batch` / `clip`)。两个宿主都直接加载目录,运行环境里没有内核包,所以各自带一份**逐字节相同**的拷贝;`checks/kit-sync.py` 挡漂移。**改了一份必须 cp 到另一份**。部署时两个文件要一起拷(`stop_hook.py` `import` 同目录的 `_bsc_kit`):少一个文件时钩子被自己的兜底静默接住,表现为「没有译文」而不是报错——`checks/codex-demo.sh` 开头有部署完整性守卫。
 - `packages/omp-bilingual/index.ts` — omp 插件(单文件 TS;`package.json` 的 `pi.extensions` 是 omp 认的入口字段);链接 provider 表 `LINK_PROVIDERS` 在这里,新增一种跳转 = 往表里加一项 + 在 `links.providers` 里列出。
 - `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本。daemon 把网关下发的配置经 `window.__BSCFG__` 塞进页面,心跳时带 ETag 问网关「配置变了没」,变了就重注入。
 - `checks/` — 可重复自检(见 Testing);`logs.sh` + `scripts/logs.py` — 日志入口(shell 只做分发,不内嵌 Python)。
@@ -54,14 +54,11 @@ flowchart LR
 uv sync && npm install            # 根 .venv(uv workspace,成员显式列出)+ 根 node_modules
 ./start.sh                        # 网关 :18080 + Orca daemon;--with-proxy 额外起 :18081 的 SSE 代理
 .venv/bin/bsc-gateway             # 单起网关
-# 全部离线自检(约 20 秒):
-.venv/bin/python checks/kit-sync.py && .venv/bin/python checks/body-coverage.py \
-  && .venv/bin/python checks/codex-hook.py && .venv/bin/python checks/hermes-plugin.py \
-  && .venv/bin/python checks/free-port.py && .venv/bin/python checks/proxy-selfcheck.py \
-  && node checks/orca-mockcdp.js && node checks/orca-browser.js
+checks/all.sh                     # 全部离线自检(8 个,约 1 分钟;CI 跑的就是它)。--fast 跳过需要 Chrome 的那个
 # 端到端(真实宿主 TUI + 真实翻译,联网,不花模型额度):
 checks/omp-demo.sh  checks/omp-display.sh  checks/hermes-demo.sh  checks/codex-demo.sh
 ./logs.sh tail | errors | omp | rid <id>
+./logs.sh search <关键词>          # 在译过的原文 / 译文里检索(网关 GET /search;缓存里存着原文 ↔ 译文)
 ```
 
 配置:`config.yaml`(根);`BSC_CONFIG` 环境变量覆盖路径;相对 `cache_path`、`log.dir` 相对该配置文件目录解析。**YAML 陷阱**:`off` / `on` / `yes` / `no` 不加引号会被读成布尔——写 `"off"`(网关与 `_bsc_kit` 都对 `mode: off` 做了兜底纠正,但别依赖它)。
@@ -71,7 +68,8 @@ checks/omp-demo.sh  checks/omp-display.sh  checks/hermes-demo.sh  checks/codex-d
 - Python:`src/` layout + hatchling;`httpx.AsyncClient` 模块级单连接池 `HTTP`;配置走 `load_config()`(DEFAULTS 浅合并),代码里的 `DEFAULTS` 必须与 `config.yaml` 一致。异步优先。
 - **判定只在内核定义一次**(`should_translate`);适配器里的预筛只是省掉必然被拒的往返,语义必须与内核一致。改阈值先想清楚它在防什么:`min_chars` 防碎片(`OK` / `2`),不是判「是不是一句话」——那靠 `min_words`。
 - 守卫模式:模型档的输出一律过 `guard()` → `None` 即静默放行且不写缓存。免登录档不走 `guard()`,完整性靠占位符审计;「原样返回原文」「译文里没有汉字」一律当没译出来,绝不缓存、绝不展示。
-- **缓存键含 `PIPELINE_VERSION`**:遮罩规则 / 提示词 / 守卫的逻辑一变就升它(旧缓存自动失效,用户不用清库)。改了这三样却没升版本 = 用户继续看到坏译文 30 天。
+- **缓存键含 `PIPELINE_VERSION`**:遮罩规则 / 提示词 / 守卫的逻辑一变就升它(旧缓存自动失效,用户不用清库)。改了这三样却没升版本 = 用户继续看到坏译文 30 天。缓存表带 `src` 列(原文,检索要用;旧库打开时自动迁移加列)。
+- 宿主侧日志要保留**逐段的请求 ID**(`translate.request rid=<id>.N`),即使请求是批量发的:`./logs.sh rid <id>.N` 要能从宿主侧查到。
 - 遮罩(`free.py`):围栏代码、行内代码、URL、路径(+`:行号` / `#L行号`)、文件名、参数、标识符、issue 引用(`#42`)→ `{{n}}`,译后还原并审计完整性。改遮罩正则要对照上游 `lib/translator.mjs`;`checks/free-port.py` 分「对照上游」与「对上游的有意扩展」两组断言。
 - 显示配置在各宿主落地时按能力取舍,写进各适配器 README 的「能力」表:omp 全部可配;Hermes / Codex 只有 `mode` / `translate_code` / `max_chars`;Orca 的 `mode` 是「手选优先,配置是默认值」(工具条上的「自动」= 跟随配置,不往 `localStorage` 写)。
 - 快速跳转(可插拔):provider 表每项一条规则(`name` / `test` / `apply`),`links.providers` 列出谁谁生效。omp 渲染 markdown——**原始 OSC 8 序列会被剥掉**(实测),要包成 `[text](url)`;文件路径 omp 原生就识别(`🟦` 标记),不要显式包。译文的「可跳转」依赖遮罩保住技术标记(机翻会把 `#42` 译成「第 42 期」、把 `:` 换成全角)。
@@ -105,6 +103,8 @@ checks/omp-demo.sh  checks/omp-display.sh  checks/hermes-demo.sh  checks/codex-d
 
 写检查的纪律:
 
+- CI(`.github/workflows/checks.yml`)只跑离线检查(`python` 3.10–3.13 / `node` 18/20/22 两个矩阵);端到端依赖本机宿主,不进 CI。新增离线检查要同时加进 `checks/all.sh` 和 CI。
+- `.github/` 下的 YAML 要用**严格解析器**也合法(本机用 `.venv/bin/python -c 'import yaml; yaml.safe_load(...)'` 校验):`permissions: contents: read` 这种紧凑写法 GitHub 认、PyYAML 不认;以反引号开头的值要加引号。
 - `checks/` 下的离线自检**必须离线**:配置里 `free: false`,不打外网;真实翻译只在端到端检查里。
 - 断言一律写成 Python 文件,**不在 shell 里内嵌**(引号一多就坏;今天犯了三次)。shell 只负责起进程、收产物。
 - 每条端到端断言只读**本次运行新增**的产物(日志跨运行累积,读全量会被上一轮的成功骗过);抓屏要抓完整滚动缓冲区(`capture-pane -S -`),长回答会滚出可见区域。

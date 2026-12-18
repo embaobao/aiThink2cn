@@ -1,0 +1,51 @@
+name: 报问题
+description: 译文没出现 / 显示不对 / 某个宿主上的问题
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。下面几项能让我们直接定位问题,请尽量填全。
+        配置文件里请去掉 `api_key`。
+  - type: dropdown
+    id: host
+    attributes:
+      label: 在哪个宿主上
+      options:
+        - omp(插件)
+        - Hermes(插件)
+        - Codex(Stop 钩子)
+        - Orca(CDP 注入)
+        - CLI 旁路代理(bsc-proxy)
+        - 翻译网关 / 内核
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: 版本
+      description: 宿主版本(`omp --version` 等)、本项目提交(`git rev-parse --short HEAD`)、操作系统
+      placeholder: "omp 19.8.2 · 本项目 011643c · macOS 15"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: 现象
+      description: 你看到了什么?期望是什么?如果是「某段没译」,请贴出那段原文(或它的前几句)。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: |
+        请贴 `./logs.sh errors` 的输出;如果能找到请求 ID(译文旁边 / omp 日志里),再贴 `./logs.sh rid <请求ID>`。
+        「某段没译」的常见原因会直接写在 translate.start 行的 skip 字段里。
+      render: shell
+  - type: textarea
+    id: config
+    attributes:
+      label: 相关配置
+      description: "`config.yaml` 里 `policy` / `display` / `links` 三段(如果改过)"
+      render: yaml

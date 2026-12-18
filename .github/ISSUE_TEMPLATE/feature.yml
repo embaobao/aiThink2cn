@@ -1,0 +1,35 @@
+name: 功能建议
+description: 新的可配项、新的宿主、新的跳转扩展
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么
+      description: 现在哪里不顺手?举个例子最好。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 你的想法
+      description: 期望的行为是什么?
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: 大概属于哪一块
+      options:
+        - 显示效果(display)
+        - 该不该译的策略(policy)
+        - 快速跳转扩展(links)
+        - 新的宿主适配器
+        - 翻译网关 / 内核
+        - 文档 / 安装体验
+  - type: checkboxes
+    id: help
+    attributes:
+      label: 参与度
+      options:
+        - label: 我愿意提 PR(见 CONTRIBUTING.md)

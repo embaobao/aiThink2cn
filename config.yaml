@@ -27,7 +27,12 @@ display:
 # 快速跳转(可插拔扩展):把译文 / 原文里的路径、命令、链接变成可点 / 可跳转的目标。providers 里列出的才启用
 links:
   enabled: true
-  providers: [path, url, command, issue]   # path:文件路径 → 编辑器 / 仓库;url:http(s) 链接;command:命令 → 复制;issue:#123 → issue 页
+  providers: [path, url, issue, jump]
+  # 每种是一个可插拔的 provider,按宿主能力生效(做不到的宿主自动忽略):
+  #   url   http(s) 链接 → 可点(omp 包成 markdown 链接)
+  #   issue #123 → 仓库的 issue 页(需 BSC_REPO_URL)
+  #   path  文件路径 → 编辑器(omp 原生就认 路径:行号;设 BSC_EDITOR_URL 可改为跳进编辑器)
+  #   jump  Orca 译文卡片上的「↑ 原文 / 复制」:卡片 ↔ 原文互跳
 
 # 可选适配器:OpenAI / Anthropic 协议的 SSE 旁路代理(omp 等已有原生插件的宿主不需要它)
 proxy:

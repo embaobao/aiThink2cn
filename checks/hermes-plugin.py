@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import sys
 import threading
 import types
@@ -25,6 +26,20 @@ PORT = 18098
 REPLY = "The build finished without errors, and all three checks passed.\n\n```bash\nbsc-proxy --selfcheck   # keep_me_intact\n```\n\nNext I will run the browser check on a real page, then commit the result."
 RESULTS: list[tuple[str, bool, str]] = []
 STATE = {"config": {}, "seen": [], "session_key": ""}
+
+
+class _MemHandler(logging.Handler):
+	"""收插件的日志:断言「逐段请求 ID」这种日志契约用,免得只能靠端到端检查才发现格式变了。"""
+
+	def __init__(self) -> None:
+		super().__init__(level=logging.INFO)
+		self.lines: list[str] = []
+
+	def emit(self, record: logging.LogRecord) -> None:
+		self.lines.append(record.getMessage())
+
+
+MEM = _MemHandler()
 
 
 def check(name: str, ok: bool, detail: str = "") -> None:
@@ -119,6 +134,9 @@ def main() -> int:
 	plugin.kit.gateway_url = lambda: f"http://127.0.0.1:{PORT}"  # type: ignore[attr-defined]
 	ctx = FakeCtx()
 	STATE["session_key"] = "sess-abc123"
+	_plugin_log = logging.getLogger("hermes_cli.plugins.bilingual")
+	_plugin_log.addHandler(MEM)
+	_plugin_log.setLevel(logging.INFO)  # 没配过的 logger 有效级别是 WARNING:info 在 logger 层就被滤掉,到不了 handler(Hermes 自己会配)
 	plugin.register(ctx)
 	good = dict(final_text=REPLY, finished=True, error=None, session_id="s1", surface="cli")
 
@@ -130,6 +148,8 @@ def main() -> int:
 	check("卡片文本按段落顺序拼接", ctx.cards and ctx.cards[0]["text"] == "译:The build fi\n\n译:Next I will ", str(ctx.cards[:1]))
 	check("卡片 id = bsc-<rid>", ctx.cards and ctx.cards[0]["id"].startswith("bsc-hermes-text-"), str(ctx.cards[:1]))
 	check("批量接口:一段一趟里并发送出(不是每段一趟)", len(STATE["seen"]) == 1 and len(STATE["seen"][0]) == 2, str(STATE["seen"]))
+	reqs = [l for l in MEM.lines if "bilingual.translate.request" in l]
+	check("逐段记请求 ID(rid.1 / rid.2):./logs.sh rid <id>.N 要能从宿主侧查到", len(reqs) == 2 and "rid=hermes-text-1.1" in reqs[0] and "rid=hermes-text-1.2" in reqs[1], str(reqs))
 	check("带 session_key 投递(否则 post_card 报 no_conversation)", bool(ctx.post_kwargs) and ctx.post_kwargs[0].get("session_key") == "sess-abc123", str(ctx.post_kwargs[:1]))
 	check("load_policy 取到了网关的策略", plugin.POLICY["min_words"] == 2 and plugin.DISPLAY["mode"] == "zh_only", f"{plugin.POLICY} {plugin.DISPLAY}")
 	for label, kw in (

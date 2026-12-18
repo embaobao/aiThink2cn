@@ -1,75 +1,80 @@
-# bsc-omp-bilingual
+# bsc-omp-bilingual · omp 插件
 
-Bilingual-Sidecar 的 omp 插件:在助手**正文段落**和**思考块**下方显示中文译文。
+在 omp 的助手正文与思考块下方显示中文译文。**纯显示**:会话记录、`/export`、发给模型的上下文都保持原文——这是 omp 对这两个渲染器接口的契约。
 
-纯显示。会话记录、`/export`、发给模型的上下文都保持原文——这是 omp 对这两个渲染器接口的契约。译文来自本地翻译内核(Bilingual-Sidecar 的 `bsc-proxy`)。
-
-```
-The build finished without errors, and all three checks passed.
-▏ [译] 构建顺利完成，三项检查均通过。
-
-Next I will run the browser check on a real page, then commit the result.
-▏ [译] 接下来我会在真实页面上运行浏览器检查，然后提交结果。
-```
-
-思考块下方是 `│ 译 …` 行。代码块不翻译;已是中文、或没有英文单词的段落不送翻译。
+译文来自 Bilingual-Sidecar 的**翻译网关**(`bsc-gateway`,默认 `http://127.0.0.1:18080`)。插件不读配置文件:启动时和每条回答开始前向网关要一次配置(带版本号,没变就是 304),所以改了 `config.yaml` 保存,下一条回答就按新设置显示。
 
 ## 安装
 
-先起翻译内核(在 Bilingual-Sidecar 仓库根目录):
-
 ```bash
+# 1. 在 Bilingual-Sidecar 仓库根目录起网关(零配置即可用:默认走免登录公共翻译)
 ./start.sh
-```
 
-再装插件。link 形态:登记一次,之后直接 `omp` 启动即生效,改源码也即时生效:
-
-```bash
+# 2. 安装插件(标准插件,link 形态:改源码即生效)。这会写 ~/.omp/plugins/,是你的用户级配置
 omp install packages/omp-bilingual
+
+# 3. 直接用 omp,不需要带任何参数
+omp
 ```
 
-不想登记、只想临时用一次:
-
-```bash
-omp -e packages/omp-bilingual/index.ts
-```
-
-卸载:`omp plugin uninstall bsc-omp-bilingual`。
+依赖 omp 的设置项 `extensionRenderers.assistantText`(正文渲染器)。你**没有显式配过**时,插件会在内存里把它打开(不落盘);你显式关过就以你为准(Tools → Extensions)。
 
 ## 配置
 
-| 项 | 怎么设 | 默认 |
+| 要改什么 | 在哪里改 | 默认 |
 |---|---|---|
-| 翻译内核地址 | 环境变量 `BSC_TRANSLATE_URL` | `http://127.0.0.1:18080/translate` |
-| 正文渲染器 | omp 设置项 `extensionRenderers.assistantText`(Tools → Extensions → Extension Reply Renderers) | 未显式设置时由插件在内存里打开,不写你的配置 |
-| 思考块渲染器 | 无开关,始终生效 | — |
+| 网关地址 | 环境变量 `BSC_GATEWAY_URL` | `http://127.0.0.1:18080` |
+| 显示模式 / 样式 / 是否译代码与思考 / 译文上限 | 仓库根 `config.yaml` 的 `display` 段 | 见下表 |
+| 哪些链接可跳转 | 仓库根 `config.yaml` 的 `links` 段 | `url` `path` `issue` |
+| 该不该译的阈值 | 仓库根 `config.yaml` 的 `policy` 段 | 见 `config.yaml` 注释 |
+| issue / PR 跳转的目标仓库 | 环境变量 `BSC_REPO_URL` | 未设(不跳) |
+| 路径跳进编辑器 | 环境变量 `BSC_EDITOR_URL`(形如 `vscode://file/<绝对路径前缀>`) | 未设(用 omp 原生的路径识别) |
 
-设了 `extensionRenderers.assistantText` 就以你的设置为准。
+### 显示效果(来自 `config.yaml` 的 `display`)
+
+| 配置项 | 取值 | omp 里的效果 |
+|---|---|---|
+| `mode` | `bilingual` | 原文下跟译文(默认) |
+| | `zh_only` | 只显示译文 |
+| | `"off"` | 不译(注意加引号:YAML 把裸 `off` 读成布尔) |
+| `style` | `card` | 引用块:`▏ [译] …`(默认) |
+| | `inline` | 紧贴原文,无引用标记 |
+| | `compact` | 单行 `译 …` |
+| `translate_code` | `false` / `true` | 代码块是否也送译。代码本身有遮罩保护,只会译注释和说明文字 |
+| `translate_thinking` | `true` / `false` | 思考内容是否译(`│ 译 …`) |
+| `max_chars` | 数字 | 单条译文的显示上限,超出截断加 `…` |
+
+### 快速跳转(来自 `config.yaml` 的 `links.providers`)
+
+| provider | 效果 |
+|---|---|
+| `url` | 译文里的 http(s) 链接可点 |
+| `issue` | `#42` → 仓库的 issue 页(需设 `BSC_REPO_URL`) |
+| `path` | `路径:行号`。**omp 原生就识别**(前面的 `🟦` 标记),所以默认不动它;设了 `BSC_EDITOR_URL` 才包成显式链接跳进编辑器 |
+
+译文里的 URL、`#42`、`路径:行号` 在送翻译前会被遮罩保护,机翻不会把它们改坏。
+
+## 检索
+
+```bash
+./logs.sh search <关键词>      # 在译过的原文 / 译文里找,最近的在前
+./logs.sh rid <请求ID>         # 一条翻译请求的全链路(omp → 网关 → 每一档 → 结果)
+```
 
 ## 日志
 
-插件走 omp 的官方日志通道 `pi.logger`,不自己写文件。所有消息带 `bsc.` 前缀:
-
-| 消息 | 含义 |
-|---|---|
-| `bsc.loaded` | 插件加载:`translateUrl`、渲染器开关来源、omp 日志文件路径 |
-| `bsc.session_start` | 会话开始(含模型名) |
-| `bsc.translate.request` | 发起一次翻译:`rid`、`kind`(text / think)、`chars` |
-| `bsc.translate.ok` | 译出:`ms`、`cached` |
-| `bsc.translate.empty` / `http_error` / `failed` | 没译出及原因 |
-
-每条翻译请求有一个 `rid`(`omp-text-3`、`omp-think-1` 这样的形式),omp 还会自动补上 `sessionId`。某段没出译文时,用 `rid` 在 omp 日志里查原因。
-
-omp 的日志在 `~/.omp/logs/omp.<日期>.<pid>.log`,是 JSON 行:
+走 omp 官方通道 `pi.logger`,消息带 `bsc.` 前缀,落在 `~/.omp/logs/omp.<日期>.<pid>.log`(omp 自动补 `sessionId`)。
 
 ```bash
-rg '"message":"bsc\.' ~/.omp/logs/omp.*.log | tail -20
+./logs.sh omp          # 只看本插件的日志
+./logs.sh errors       # 所有组件的 warning / error
 ```
 
-仓库根目录的 `./logs.sh omp` 做的是同一件事。
+某段没出译文时,先看网关日志(`./logs.sh rid <id>`)里 `translate.start` 行的 `skip` 字段:它直接写明是为什么跳过的(`short` / `already_zh` / `no_latin_words`)。译文 1–5 毫秒就返回的是缓存命中。
 
 ## 已知限制
 
-- 思考块的译文只能整体加在块下方,不能穿插在各段之间(接口只给整块文本)。
-- 思考渲染器的上下文没有消息标识,多轮回复的思考块共用防抖键。
-- 回复滚出屏幕后再补译文需要 omp 重建滚动区,长回复下可能卡顿。
+- 思考块没有「结束」信号:最后一段要等文本停稳 1 秒才译。
+- `translate_code: true` 译的是代码块里的注释和说明;代码本身不会被翻译。
+- 网关没在运行时插件不会报错,只是不显示译文(日志里一条 `config.load_failed`)。
+- omp 的渲染器接口以本机 omp 版本为准(开发时是 19.8)。

@@ -59,6 +59,8 @@ def build_card(final_text: str, rid: str) -> str | None:
 	paras = [p for p in kit.split_paras(final_text, keep_code=DISPLAY["translate_code"]) if kit.wants(p, POLICY, DISPLAY)]
 	if not paras:
 		return None
+	for i in range(len(paras)):  # 逐段记请求 ID:./logs.sh rid hermes-text-1.1 要能从宿主侧查到
+		log.info("bilingual.translate.request rid=%s.%d chars=%d", rid, i + 1, len(paras[i]))
 	zhs = kit.translate_batch(paras, [f"{rid}.{i + 1}" for i in range(len(paras))], POLICY["request_timeout_s"])  # 一趟批量
 	if zhs is None:
 		log.warning("bilingual.translate.failed rid=%s paras=%d", rid, len(paras))

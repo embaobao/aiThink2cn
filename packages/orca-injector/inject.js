@@ -43,6 +43,18 @@
 }
 .bsc-hidden-zh-src { display: none !important; }
 .bsc-mode-off .bilingual-zh { display: none; }
+.bsc-card-tools { float: right; margin-left: 8px; display: inline-flex; gap: 2px; opacity: 0.55; }
+.bilingual-zh:hover .bsc-card-tools { opacity: 1; }
+.bsc-card-tools button {
+  border: 0; background: transparent; padding: 0 5px; cursor: pointer;
+  font: 11px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: inherit;
+  border-radius: 3px;
+}
+.bsc-card-tools button:hover { background: rgba(139, 92, 246, 0.18); }
+/* 「跳到原文」时原文元素短暂高亮 */
+.bsc-flash { animation: bsc-flash 1.2s ease-out; }
+@keyframes bsc-flash { 0% { background-color: rgba(139, 92, 246, 0.35); outline: 2px solid #8b5cf6; } 100% { background-color: transparent; outline: 0; } }
+[data-bsc-style="compact"] .bsc-card-tools { display: none; }
 .bsc-bar {
   position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;
   display: flex; gap: 4px; padding: 6px;
@@ -70,6 +82,10 @@
   const D = (fg.display && typeof fg.display === "object") ? fg.display : {};
   const STYLE_NAME = ["card", "inline", "compact"].includes(D.style) ? D.style : "card";
   const MAX_CHARS = Number(D.max_chars) > 0 ? Number(D.max_chars) : 2000;
+  // 快速跳转:links.providers 含 "jump" 时卡片上显示「原文 / 复制」(卡片 ↔ 原文互跳);不含就不显示
+  const LINKS = (fg.links && typeof fg.links === "object") ? fg.links : {};
+  const PROVIDERS = Array.isArray(LINKS.providers) && LINKS.enabled !== false ? LINKS.providers : [];
+  const SHOW_JUMP = PROVIDERS.includes("jump");
   // translate_code 在 Orca 里恒为不译:聊天界面的代码块由宿主自己渲染,往里塞译文卡会破坏它(见 README)
   const configMode = CONFIG_MODE[D.mode] || "bi";
   document.documentElement.dataset.bscStyle = STYLE_NAME;
@@ -170,8 +186,46 @@
       cards.set(el, card);
       el.insertAdjacentElement("afterend", card);
       if (mode === "zh") el.classList.add("bsc-hidden-zh-src");
+      if (SHOW_JUMP) card.appendChild(buildTools(el));
     }
-    card.textContent = text; // textContent:译文一律当纯文本,不解析 HTML
+    let body = card.querySelector(".bsc-card-body");
+    if (!body) {
+      body = document.createElement("span");
+      body.className = "bsc-card-body";
+      card.insertBefore(body, card.firstChild);
+    }
+    body.textContent = text; // textContent:译文一律当纯文本,不解析 HTML
+    card.__bscBody = body;
+  }
+
+  function buildTools(target) {
+    const tools = document.createElement("span");
+    tools.className = "bsc-card-tools";
+    const mk = (label, title, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.title = title;
+      b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); onClick(); });
+      return b;
+    };
+    tools.appendChild(mk("↑ 原文", "跳到这段原文", () => {
+      // zh 模式下原文被我们藏起来了:临时显示,让用户看得到跳转落点
+      const wasHidden = target.classList.contains("bsc-hidden-zh-src");
+      if (wasHidden) target.classList.remove("bsc-hidden-zh-src");
+      target.scrollIntoView({ block: "center", behavior: "smooth" });
+      target.classList.remove("bsc-flash");
+      void target.offsetWidth; // 重排一下,动画才能重播
+      target.classList.add("bsc-flash");
+      pageLog("info", "page.jump.to_source", { chars: (target.innerText || "").length });
+      if (wasHidden) setTimeout(() => { if (mode === "zh") target.classList.add("bsc-hidden-zh-src"); }, 2500);
+    }));
+    tools.appendChild(mk("⧉", "复制译文", async () => {
+      const zh = (cards.get(target)?.__bscBody?.textContent || "").replace(/^\[译\] /, "");
+      try { await navigator.clipboard.writeText(zh); pageLog("info", "page.copy.ok", { chars: zh.length }); }
+      catch (err) { pageLog("warning", "page.copy.failed", { error: String(err).slice(0, 80) }); }
+    }));
+    return tools;
   }
 
   function pruneCards() {

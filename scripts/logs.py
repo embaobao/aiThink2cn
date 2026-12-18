@@ -19,6 +19,21 @@ OMP_LOGS = Path(os.environ.get("BSC_OMP_LOG_DIR") or Path.home() / ".omp" / "log
 SKIP = {"ts", "timestamp", "level", "component", "msg", "message", "rid", "pid", "sessionId", "processId", "threadId"}
 
 
+def gateway_from_config() -> str:
+	"""从 config.yaml 的 gateway 段取网关地址(BSC_CONFIG 可覆盖配置路径)。"""
+	import yaml
+
+	cfg_path = Path(os.environ.get("BSC_CONFIG") or ROOT / "config.yaml")
+	try:
+		gw = (yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}).get("gateway") or {}
+	except OSError:
+		gw = {}
+	host = gw.get("host") or "127.0.0.1"
+	if host in ("0.0.0.0", "::"):
+		host = "127.0.0.1"
+	return f"http://{host}:{gw.get('port') or 18080}"
+
+
 def local_files() -> list[Path]:
 	return sorted(p for p in LOGDIR.glob("*.log") if p.is_file())
 
@@ -86,6 +101,30 @@ def main(argv: list[str]) -> int:
 		out = [human(r) for r in rows(files, omp_only_bsc=True)]
 		print("\n".join(out[-n:]) if out else f"no bsc.* rows in {files[0] if files else OMP_LOGS}")
 		return 0
+
+	if cmd == "search":
+		# 快速检索:问网关 /search(译文缓存里存着原文 ↔ 译文),打印对照
+		q = " ".join(positional).strip()
+		if not q:
+			print("usage: ./logs.sh search <关键词> [-n 条数]", file=sys.stderr)
+			return 2
+		import urllib.parse
+		import urllib.request
+
+		gw = (os.environ.get("BSC_GATEWAY_URL") or gateway_from_config()).rstrip("/")
+		try:
+			with urllib.request.urlopen(f"{gw}/search?q={urllib.parse.quote(q)}&n={n}", timeout=3) as resp:
+				data = json.loads(resp.read().decode("utf-8"))
+		except OSError as e:
+			print(f"网关不可达({gw}):{e}。先运行 ./start.sh", file=sys.stderr)
+			return 1
+		print(f"「{data['query']}」:{data['total']} 条(最近的在前)")
+		for i, it in enumerate(data["items"], 1):
+			age = f"{it['age_s']}s 前" if it["age_s"] < 120 else f"{it['age_s'] // 60}m 前"
+			print(f"\n[{i}] {age}")
+			print(f"  原文  {it['src'].strip()[:160]}")
+			print(f"  译文  {it['zh'].strip()[:160]}")
+		return 0 if data["items"] else 1
 
 	if cmd == "rid":
 		target = positional[0] if positional else ""

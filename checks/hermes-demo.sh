@@ -17,7 +17,7 @@ command -v tmux >/dev/null || { echo "tmux not found: brew install tmux"; exit 2
 HOME_DIR="${BSC_HERMES_HOME:-$ROOT/.work/hermes-demo/home}"
 OUT="$ROOT/.work/hermes-demo"
 SESSION=bsc-hermes-demo
-KPORT="${BSC_KERNEL_PORT:-18086}"
+KPORT="${BSC_KERNEL_PORT:-18087}"  # 18087:与 omp-display.sh 的 18086 错开
 UPORT=19096
 mkdir -p "$OUT"
 rm -f "$OUT"/*.log "$OUT"/requests.log 2>/dev/null || true

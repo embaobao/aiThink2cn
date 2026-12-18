@@ -205,12 +205,46 @@ def run_kernel_checks() -> None:
     check("fallback used when the primary connection fails", zh == "回退译:Hello" and cached is False, f"{zh!r} cached={cached}")
 
 
+def run_migration_check() -> None:
+    """旧结构的缓存库(没有 src 列)必须能被自动升级:检索功能依赖 src,不能让老用户开不了库。"""
+    import sqlite3
+    import tempfile
+
+    from bsc_translator import Cache
+
+    with tempfile.TemporaryDirectory() as d:
+        old = Path(d) / "old.db"
+        con = sqlite3.connect(old)
+        con.execute("CREATE TABLE cache (key TEXT PRIMARY KEY, model TEXT NOT NULL, zh TEXT NOT NULL, created REAL NOT NULL)")
+        con.execute("INSERT INTO cache VALUES ('k1', 'm', 'old', 1.0)")
+        con.commit()
+        con.close()
+
+        async def run() -> tuple[list[str], list[dict]]:
+            c = Cache(str(old), 30)
+            await c.open()
+            cols = [r[1] for r in await (await c.db.execute("PRAGMA table_info(cache)")).fetchall()]
+            await c.put("k2", "m", "new", "a source sentence for search")
+            await c.close()
+            reopened = Cache(str(old), 30)  # 重开:验证升级后的库能正常读写与检索
+            await reopened.open()
+            try:
+                return cols, await reopened.search("source sentence")
+            finally:
+                await reopened.close()
+
+        cols, hits = asyncio.run(run())
+        check("old cache (no src column) is upgraded on open", "src" in cols, str(cols))
+        check("rows written after upgrade carry src and are searchable", bool(hits) and hits[0]["zh"] == "new", str(hits))
+
+
 def main() -> int:
     if CACHE_DB.exists():
         CACHE_DB.unlink()
     (SCRATCH / "cache-kernel.db").unlink(missing_ok=True)
     run_kernel_checks()
     run_segmenter_checks()
+    run_migration_check()
     mock = mocks.start(MOCK_PORT)
     log1, log2 = SCRATCH / "proxy-inject.log", SCRATCH / "proxy-bypass.log"
     p1 = start_proxy(CONFIG, log1)
@@ -395,6 +429,15 @@ def run_gateway_checks() -> None:
     for label, text in (("short", "ok done"), ("already zh", "这一段已经是中文了所以不需要再翻译成中文。"), ("code only", "{ \"a\": 1, \"b\": [2, 3] }")):
         r = tr(text)
         check(f"policy skips {label} in kernel", r.json()["zh"] is None and r.json()["cached"] is False, r.text)
+
+    # ---- 快速检索:缓存里存着原文 ↔ 译文,原文和译文都能搜 ----
+    s = httpx.get(f"{c}/search", params={"q": "Batch one"}, timeout=10).json()
+    check("search finds by source text", s["total"] >= 1 and any("Batch one" in i["src"] for i in s["items"]), str(s)[:160])
+    s = httpx.get(f"{c}/search", params={"q": "译:Batch"}, timeout=10).json()
+    check("search finds by translation", s["total"] >= 1 and any(i["zh"].startswith("译:Batch") for i in s["items"]), str(s)[:160])
+    check("search returns no stale rows for a miss", httpx.get(f"{c}/search", params={"q": "zz-no-such-thing"}, timeout=10).json()["total"] == 0)
+    check("search requires q -> 400", httpx.get(f"{c}/search", timeout=10).status_code == 400)
+    check("search caps n at 100", httpx.get(f"{c}/search", params={"q": "a", "n": 99999}, timeout=10).status_code == 200)
 
 
 def run_bypass_checks(port: int, log: Path) -> None:

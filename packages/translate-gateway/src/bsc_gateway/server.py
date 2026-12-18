@@ -90,6 +90,7 @@ async def translate_batch(request: Request):
 @app.options("/translate")
 @app.options("/translate/batch")
 @app.options("/config")
+@app.options("/search")
 async def preflight() -> Response:
     return Response(status_code=204, headers=CORS)
 
@@ -155,6 +156,24 @@ def watch_config(path: Path, app: FastAPI) -> threading.Event:
 @app.get("/healthz")
 async def healthz() -> dict:
     return {"ok": True}
+
+
+@app.get("/search")
+async def search(request: Request) -> JSONResponse:
+    """快速检索:在译过的原文与译文里找关键词(译文缓存里存着原文 ↔ 译文)。最近的在前。
+
+    q=关键词(必填);n=条数(默认 20,上限 100)。返回 {query, total, items: [{src, zh, age_s}]}。
+    """
+    q = str(request.query_params.get("q") or "").strip()
+    try:
+        n = max(1, min(100, int(request.query_params.get("n") or 20)))
+    except ValueError:
+        n = 20
+    if not q:
+        return JSONResponse({"error": "q is required"}, status_code=400, headers=CORS)
+    items = await request.app.state.translator.cache.search(q, n)
+    log.info("search", extra={"rid": "search", "q": q[:80], "hits": len(items)})
+    return JSONResponse({"query": q, "total": len(items), "items": items}, headers=CORS)
 
 
 def main() -> None:

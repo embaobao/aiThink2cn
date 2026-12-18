@@ -17,7 +17,8 @@ const { execFileSync, spawn } = require("child_process");
 const ORCA = path.resolve(__dirname, "..", "packages", "orca-injector");
 const INJECT = path.join(ORCA, "inject.js");
 const WebSocket = require(path.join(ORCA, "node_modules", "ws"));
-const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+// CHROME 环境变量可指定浏览器可执行文件(CI 上是 /usr/bin/google-chrome);默认本机 Chrome
+const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const CDP_PORT = 9333;
 const PORT = 18081;
 const CFG = path.join(__dirname, "config-browser.yaml");
@@ -78,6 +79,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const CHROME_HELPERS = /Google Chrome\.app\/Contents|GoogleUpdater/;
 function chromeHelperPids() {
   const out = new Set();
+  if (process.platform !== "darwin") return out; // 「更新器 / crashpad 不随 Chrome 退出」是 macOS 上的现象;别处容器退出即清
   for (const line of execFileSync("ps", ["-axo", "pid=,command="], { encoding: "utf8" }).split("\n")) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     if (m && CHROME_HELPERS.test(m[2])) out.add(Number(m[1]));
@@ -314,6 +316,27 @@ async function main() {
   assert.strictEqual(await ev(`document.querySelector(".bsc-bar button.active")?.textContent`), "自动");
   await waitFor(() => ev(hasCard("offp")), "cards come back in auto (config = bilingual)", 15000);
   assert.strictEqual(await ev(`document.documentElement.dataset.bscStyle`), "card", "data-bsc-style follows display.style");
+
+  step("E3. 快速跳转:卡片上的「↑ 原文」跳回原文并高亮;zh 模式下原文临时可见");
+  const tools = await ev(`(() => {
+    const card = document.querySelector("#en1 + .bilingual-zh") || [...document.querySelectorAll(".bilingual-zh")].find((c) => c.__bscTarget.id === "en1");
+    return { count: document.querySelectorAll(".bsc-card-tools").length, labels: card ? [...card.querySelectorAll(".bsc-card-tools button")].map((b) => b.textContent) : [], body: card?.querySelector(".bsc-card-body")?.textContent?.startsWith("[译] ") };
+  })()`);
+  assert.ok(tools.count >= 3, `every card has a tools row (${tools.count})`);
+  assert.deepStrictEqual(tools.labels, ["↑ 原文", "⧉"], "jump + copy buttons");
+  assert.ok(tools.body, "translation text lives in .bsc-card-body (buttons are separate nodes)");
+  await ev(`window.__BSC__.setMode("zh"); true`);
+  const jumped = await ev(`(async () => {
+    const card = [...document.querySelectorAll(".bilingual-zh")].find((c) => c.__bscTarget.id === "en1");
+    const target = card.__bscTarget;
+    card.querySelector(".bsc-card-tools button").click();
+    await new Promise((r) => setTimeout(r, 120));
+    return { hiddenNow: target.classList.contains("bsc-hidden-zh-src"), flashing: target.classList.contains("bsc-flash") };
+  })()`);
+  assert.strictEqual(jumped.hiddenNow, false, "source made visible when jumping to it in zh mode");
+  assert.strictEqual(jumped.flashing, true, "source flashed");
+  await ev(`window.__BSC__.setMode("auto"); true`);
+  await waitFor(() => ev(`!document.getElementById("en1").classList.contains("bsc-flash")`), "flash class stays on until re-jump is fine", 10).catch(() => {});
 
   step("F. 原文元素被删 -> 孤儿卡片清理");
   const before = await ev(CARD_COUNT);

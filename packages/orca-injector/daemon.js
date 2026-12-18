@@ -28,6 +28,7 @@ const DEFAULTS = {
 const FALLBACK_CONFIG = {
   policy: { min_chars: 6, min_words: 2, han_run: 4, word_run: 3, element_min_chars: 12 },
   display: { mode: "bilingual", translate_code: false, translate_thinking: true, style: "card", max_chars: 2000 },
+  links: { enabled: true, providers: ["jump"] },
 };
 
 // ---- 统一日志:与 Python 侧同构的 JSON 行(ts / level / component / rid / msg + 事件字段)----
@@ -165,7 +166,7 @@ async function loadPolicy() {
     if (!r.ok) throw new Error(`http ${r.status}`);
     if (r.status === 304) return false;
     const j = await r.json();
-    remote = { policy: { ...FALLBACK_CONFIG.policy, ...(j.policy || {}) }, display: { ...FALLBACK_CONFIG.display, ...(j.display || {}) } };
+    remote = { policy: { ...FALLBACK_CONFIG.policy, ...(j.policy || {}) }, display: { ...FALLBACK_CONFIG.display, ...(j.display || {}) }, links: { ...FALLBACK_CONFIG.links, ...(j.links || {}) } };
     const changed = typeof j.version === "number" && j.version !== version;
     version = typeof j.version === "number" ? j.version : version;
     logAt("debug", "config.loaded", { version, display: remote.display });

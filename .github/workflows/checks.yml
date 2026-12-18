@@ -1,0 +1,72 @@
+name: checks
+
+# 全部离线自检:不联网(配置里 free: false)、不需要真实宿主。
+# 端到端检查(真实 omp / Hermes / Codex TUI)依赖本机安装的宿主,不在这里跑 —— 见 checks/*-demo.sh。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: py ${{ matrix.python-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: uv sync --frozen
+      - name: Offline checks
+        run: |
+          .venv/bin/python checks/kit-sync.py
+          .venv/bin/python checks/body-coverage.py
+          .venv/bin/python checks/codex-hook.py
+          .venv/bin/python checks/hermes-plugin.py
+          .venv/bin/python checks/free-port.py
+          .venv/bin/python checks/proxy-selfcheck.py
+
+  node:
+    name: node ${{ matrix.node-version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["18", "20", "22"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          npm install --no-audit --no-fund
+          uv sync --frozen
+      - name: Syntax
+        run: |
+          node --check packages/orca-injector/daemon.js
+          node --check packages/orca-injector/inject.js
+      - name: daemon check (mock CDP)
+        run: node checks/orca-mockcdp.js
+      - name: page script in a real browser
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q google-chrome-stable
+          node checks/orca-browser.js

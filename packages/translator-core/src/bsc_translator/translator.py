@@ -26,7 +26,7 @@ SYSTEM_PROMPT = "你是一个无感情的机器翻译引擎。仅将 <source_tex
 
 # 翻译管线版本:遮罩规则 / 提示词 / 输出守卫的逻辑一变就升它。它进缓存键 —— 旧缓存自动失效,
 # 不用手动清库(否则修了遮罩,坏译文还会从缓存里直接返回 30 天)
-PIPELINE_VERSION = 2
+PIPELINE_VERSION = 3  # 3: 缓存开始存原文(src 列,检索要用),旧行没有 src,重新翻译补上
 
 DEFAULTS: dict[str, Any] = {
     # 翻译网关(微内核)自己的监听地址:与代理的 proxy 段无关,网关不依赖代理配置
@@ -198,7 +198,11 @@ class Cache:
     async def open(self) -> None:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self.db = await aiosqlite.connect(self.path)
-        await self.db.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, model TEXT NOT NULL, zh TEXT NOT NULL, created REAL NOT NULL)")
+        await self.db.execute("CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, model TEXT NOT NULL, zh TEXT NOT NULL, created REAL NOT NULL, src TEXT)")
+        # 旧库迁移:没有 src 列就补上(SQLite 的 ALTER 只能加在末尾,与上面建表语句的列序一致)
+        cols = await (await self.db.execute("PRAGMA table_info(cache)")).fetchall()
+        if "src" not in [c[1] for c in cols]:
+            await self.db.execute("ALTER TABLE cache ADD COLUMN src TEXT")
         await self.db.execute("CREATE INDEX IF NOT EXISTS cache_created ON cache(created)")
         await self.prune()
 
@@ -217,12 +221,22 @@ class Cache:
             return None
         return row[0]
 
-    async def put(self, key: str, model: str, zh: str) -> None:
+    async def put(self, key: str, model: str, zh: str, src: str = "") -> None:
         self._writes += 1
-        await self.db.execute("INSERT OR REPLACE INTO cache VALUES (?, ?, ?, ?)", (key, model, zh, time.time()))
+        await self.db.execute("INSERT OR REPLACE INTO cache VALUES (?, ?, ?, ?, ?)", (key, model, zh, time.time(), src))
         if self._writes % 100 == 0:
             await self.prune()
         await self.db.commit()
+
+    async def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        """在原文与译文里找关键词(不区分大小写),最近的在前。返回 [{src, zh, age_s}],给「快速检索」用。"""
+        like = f"%{query.strip()}%"
+        async with self.db.execute(
+            "SELECT src, zh, created FROM cache WHERE src IS NOT NULL AND (src LIKE ? OR zh LIKE ?) ORDER BY created DESC LIMIT ?",
+            (like, like, int(limit)),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [{"src": r[0], "zh": r[1], "age_s": round(time.time() - r[2])} for r in rows]
 
 
 class Translator:
@@ -298,7 +312,7 @@ class Translator:
                     log.info("translate.tier", extra={**x, "tier": "free", "result": "no_han"})
                     zh = None
                 if zh:
-                    await self.cache.put(key, model, zh)
+                    await self.cache.put(key, model, zh, text)
                 else:
                     log.info("translate.tier", extra={**x, "tier": "free", "result": "empty"})
                 return (zh, False) if zh else (None, False)
@@ -310,7 +324,7 @@ class Translator:
             if zh is None:
                 continue  # 主后端失败(连接异常 / 超时 / 非 200 / 守卫拒绝)→ 试回退
             log.info("translate.tier", extra={**x, "tier": model, "result": "ok"})
-            await self.cache.put(key, model, zh)
+            await self.cache.put(key, model, zh, text)
             return zh, False
         return None, False
 

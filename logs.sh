@@ -13,6 +13,7 @@
 #   ./logs.sh omp [N]         只看 omp 扩展的 bsc.* 行
 #   ./logs.sh rid <请求ID>    一条翻译请求的全链路:宿主 → 内核每一档 → 结果
 #   ./logs.sh files           日志文件与大小
+#   ./logs.sh search <关键词>  在译过的原文 / 译文里检索(最近的在前;需网关在运行)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 PY="$ROOT/.venv/bin/python"
