@@ -1,7 +1,7 @@
 # Bilingual-Sidecar 优化提案
 
 日期:2026-12-18
-状态:提案(待实施)
+状态:已实施(2026-12-18;落地差异见文末「实施记录」)
 依据:`docs/reviews/2026-12-18-bilingual-sidecar-架构核实.md`
 
 ## 前提实测(已在本机确认)
@@ -59,3 +59,14 @@ aiThink2cn/
 - Orca 屏蔽 CDP 参数 → 模块 A 无法落地,需改用辅助显示窗口或跳过;模块 B 不受影响。
 - Orca DOM 结构查不到稳定锚点 → 降级为纯文本节点过滤 + 用户手动框选翻译。
 - 翻译后端不可用 → 静默放行原文,不阻塞主流程(与 agy 的失败策略一致)。
+
+## 实施记录
+
+7 项优化均已落地,与提案文案的差异:
+
+- 目录:按标准化 monorepo 落在 `packages/`(translator-core / cli-sidecar-proxy / orca-injector,uv workspace + npm workspaces),替代提案的 `shared/translator.py`;内核仍唯一,经 `POST /translate` 供 Node 侧调用。
+- CLI 默认 `proxy.inject_quotes: false`(旁路显示,译文进 `logs/proxy.log`),流内注入保留为实验开关。
+- 响应头:代理不自造 `Connection`,并剔除上游的 `date` / `server`(uvicorn 会前置自己的,否则重复);请求/响应头按 raw 逐条转发,同名重复头不折叠。
+- 切段:围栏开启前的文字单独成段;流在围栏内结束时丢弃未完成代码;围栏按长度配对(4 反引号围栏里的 3 反引号只是内容)。
+- daemon 只在轮询状态翻转时记日志(Orca 没开是常态,否则每天约 4 万行)。
+- 验收靠 `checks/` 下三个自带 mock 的自检脚本,命令见 README。

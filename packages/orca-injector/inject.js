@@ -1,0 +1,258 @@
+(function () {
+  'use strict';
+
+  // 幂等:已注入且非强制重注入(热重载 / 心跳丢失)时直接返回,避免重复 observer 与卡片
+  if (window.__BSC__ && window.__BSC__.v && !window.__BSC_REINJECT__) return;
+
+  // Orca 真实 DOM 锚点(2026-12-18 从 app.asar 1.4.312 renderer bundle 挖出,见 docs/reviews 提案 #5):
+  // 消息容器 [data-native-chat-message-id],正文容器 .markdown,推理块 class 含 group/reasoning;
+  // 代码块 [data-native-chat-code-content],输入区 [data-native-chat-composer-scope] / -tray-stack。
+  // 白名单容器而非泛化 p/li:避免翻到用户输入、侧栏等不该翻的节点;嵌套时外层优先去重。
+  // 块级而非 .markdown 整块当 target:汉字门是逐 target 的,整块会把中英混排消息一刀切跳过。
+  const TARGET_SEL = [
+    '[data-native-chat-message-id] p',
+    '[data-native-chat-message-id] li',
+    '[data-native-chat-message-id] summary',
+    '[class*="group/reasoning"]',
+  ].join(', ');
+  const SKIP_SEL = '.bilingual-zh, .bsc-bar, script, style, [contenteditable], textarea, input, pre, code, kbd, samp, [data-native-chat-code-content], [data-native-chat-composer-scope], [data-native-chat-composer-tray-stack]';
+  const HAN_RE = /[\u4e00-\u9fff]{4,}/; // 连续 4 个汉字 = 已经是中文,不用翻
+  const MIN_LEN = 24;
+  const TRANSLATE_DELAY_MS = 1000; // 元素文本停止变化这么久后才翻译:流式输出期间不白发请求
+  const RESCAN_DELAY_MS = 300; // click / toggle 后的全量补扫防抖
+  const MODES = ["bi", "zh", "off"];
+  const BAR = [["bi", "双语对照"], ["zh", "仅看译文"], ["off", "已关闭"]];
+
+  const STYLE = `
+.bilingual-zh {
+  margin: 6px 0; padding: 6px 12px;
+  border-left: 3px solid #8b5cf6; border-radius: 4px;
+  background: #f3f4f6; color: #374151;
+  font-size: 14px; line-height: 1.6;
+  white-space: pre-wrap; word-break: break-word;
+}
+@media (prefers-color-scheme: dark) {
+  .bilingual-zh { background: #1f2937; color: #e5e7eb; }
+}
+.bsc-hidden-zh-src { display: none !important; }
+.bsc-mode-off .bilingual-zh { display: none; }
+.bsc-bar {
+  position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;
+  display: flex; gap: 4px; padding: 6px;
+  background: rgba(17, 24, 39, 0.7); border-radius: 8px;
+  font: 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.bsc-bar button {
+  padding: 4px 10px; border: 0; border-radius: 5px;
+  background: transparent; color: #d1d5db; cursor: pointer;
+}
+.bsc-bar button:hover { background: rgba(255, 255, 255, 0.12); }
+.bsc-bar button.active { background: #8b5cf6; color: #fff; }
+`;
+
+  // daemon 没给配置时(比如手动在控制台粘贴执行)回退到默认代理地址
+  const fg = window.__BSCFG__ || { translateUrl: "http://127.0.0.1:18080/translate" };
+
+  // 重注入:先拆掉旧实例的 observer / 监听 / 工具条,卡片与样式留给新实例接管
+  const prev = window.__BSC__;
+  if (prev && typeof prev.destroy === "function") prev.destroy();
+
+  let mode = localStorage.getItem("bsc-mode");
+  if (!MODES.includes(mode)) mode = "bi";
+
+  const timers = new Map(); // element -> setTimeout 句柄(逐元素防抖)
+  const lastText = new WeakMap(); // element -> 上次处理时的 textContent,用于变更检测
+  const retried = new WeakSet(); // 译文为空且已经重试过一次的元素
+  const cards = new WeakMap(); // 原文元素 -> 译文卡片
+  let rescanTimer = null;
+  let destroyed = false;
+
+  async function translate(text) {
+    const res = await fetch(fg.translateUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) throw new Error(`translate HTTP ${res.status}`);
+    return res.json();
+  }
+
+  // 不可翻译返回 null
+  function pickText(el) {
+    if (el.closest(SKIP_SEL)) return null;
+    if (el.parentElement && el.parentElement.closest(TARGET_SEL)) return null; // 外层优先,嵌套时不重复翻
+    // 未渲染内容(折叠的 details、content-visibility:auto 的屏外内容)innerText 为空,先跳过:
+    // 等它可见后由 click / toggle / scroll 补扫再翻,省掉用户根本不看的上游调用
+    // 隐藏元素(含 zh 模式下被我们藏起来的)的 innerText 退化成 textContent,所以变更检测用 textContent
+    const text = (el.innerText || "").trim();
+    if (text.length < MIN_LEN || HAN_RE.test(text)) return null;
+    return text;
+  }
+
+  function schedule(el) {
+    if (mode === "off") return;
+    clearTimeout(timers.get(el));
+    timers.set(el, setTimeout(() => {
+      timers.delete(el);
+      process(el);
+    }, TRANSLATE_DELAY_MS));
+  }
+
+  async function process(el) {
+    if (destroyed || !el.isConnected || mode === "off") return;
+    const key = el.textContent;
+    if (lastText.get(el) === key) return;
+    const text = pickText(el);
+    if (!text) return;
+    lastText.set(el, key); // 先占位,请求在途时 rescan 不会重复发
+    try {
+      const { zh } = await translate(text);
+      if (destroyed || !el.isConnected) return;
+      if (!zh) {
+        // 译文为空:不插卡,下次 rescan 静默重试一次,再失败就等文本变化
+        if (!retried.has(el)) {
+          retried.add(el);
+          lastText.delete(el);
+        }
+        return;
+      }
+      retried.delete(el);
+      render(el, "[译] " + zh);
+    } catch (err) {
+      // 代理不可达 / 非 2xx:没有消耗上游,不占用重试机会,下次 rescan 再试
+      lastText.delete(el);
+    }
+  }
+
+  function render(el, text) {
+    let card = cards.get(el);
+    if (!card) {
+      card = document.createElement("div");
+      card.className = "bilingual-zh";
+      card.__bscTarget = el; // 反向索引:补扫时据此判断卡片是否已成孤儿
+      cards.set(el, card);
+      el.insertAdjacentElement("afterend", card);
+      if (mode === "zh") el.classList.add("bsc-hidden-zh-src");
+    }
+    card.textContent = text; // textContent:译文一律当纯文本,不解析 HTML
+  }
+
+  function pruneCards() {
+    for (const card of document.querySelectorAll(".bilingual-zh")) {
+      const target = card.__bscTarget;
+      if (!target || !target.isConnected) card.remove();
+    }
+  }
+
+  function scan() {
+    if (mode === "off") return;
+    pruneCards();
+    for (const el of document.querySelectorAll(TARGET_SEL)) schedule(el);
+  }
+
+  const observer = new MutationObserver((records) => {
+    for (const r of records) {
+      // 变更点向上找最近的目标元素
+      const node = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+      const hit = node && node.closest(TARGET_SEL);
+      if (hit) schedule(hit);
+      for (const n of r.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.matches(TARGET_SEL)) schedule(n);
+        for (const d of n.querySelectorAll(TARGET_SEL)) schedule(d);
+      }
+      // 原文元素被直接摘掉时卡片会留在原地成孤儿:立刻清掉;
+      // 若只是被框架挪动位置,重新插入后会走 addedNodes 再补一张
+      for (const n of r.removedNodes) {
+        const card = n.nodeType === 1 && cards.get(n);
+        if (card) {
+          card.remove();
+          lastText.delete(n);
+        }
+      }
+    }
+  });
+  function observe() {
+    observer.observe(document, { childList: true, characterData: true, subtree: true });
+  }
+
+  // 补漏:懒加载 / 虚拟列表 / 刚变为可见的内容不一定伴随可识别的 mutation,用户交互后全量重扫一遍
+  function onLateLoad() {
+    clearTimeout(rescanTimer);
+    rescanTimer = setTimeout(scan, RESCAN_DELAY_MS);
+  }
+  document.addEventListener("click", onLateLoad, true);
+  // toggle / scroll 不冒泡,只能捕获阶段接
+  document.addEventListener("toggle", onLateLoad, true);
+  document.addEventListener("scroll", onLateLoad, true);
+
+  if (!document.getElementById("bsc-style")) {
+    const style = document.createElement("style");
+    style.id = "bsc-style";
+    style.textContent = STYLE;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  const bar = document.createElement("div");
+  bar.className = "bsc-bar";
+  for (const [m, label] of BAR) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.textContent = label;
+    btn.dataset.mode = m;
+    btn.addEventListener("click", () => setMode(m));
+    bar.appendChild(btn);
+  }
+  (document.body || document.documentElement).appendChild(bar);
+
+  function setMode(next) {
+    if (!MODES.includes(next)) return;
+    mode = next;
+    localStorage.setItem("bsc-mode", mode);
+    document.documentElement.classList.toggle("bsc-mode-off", mode === "off");
+    if (mode === "zh") {
+      // 只藏已有译文的原文,还没译出来的保持可见
+      for (const card of document.querySelectorAll(".bilingual-zh")) card.__bscTarget?.classList.add("bsc-hidden-zh-src");
+    } else {
+      for (const el of document.querySelectorAll(".bsc-hidden-zh-src")) el.classList.remove("bsc-hidden-zh-src");
+    }
+    if (mode === "off") {
+      observer.disconnect();
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    } else {
+      observe();
+      scan();
+    }
+    for (const btn of bar.querySelectorAll("button")) btn.classList.toggle("active", btn.dataset.mode === mode);
+  }
+
+  function destroy() {
+    destroyed = true;
+    observer.disconnect();
+    clearTimeout(rescanTimer);
+    for (const t of timers.values()) clearTimeout(t);
+    timers.clear();
+    document.removeEventListener("click", onLateLoad, true);
+    document.removeEventListener("toggle", onLateLoad, true);
+    document.removeEventListener("scroll", onLateLoad, true);
+    bar.remove();
+    document.documentElement.classList.remove("bsc-mode-off");
+  }
+
+  // 热重载后 WeakMap 已丢:用卡片自带的 __bscTarget 重建索引,避免重复插卡
+  for (const card of document.querySelectorAll(".bilingual-zh")) {
+    if (card.__bscTarget) cards.set(card.__bscTarget, card);
+  }
+
+  window.__BSC__ = {
+    v: 1,
+    get mode() {
+      return mode;
+    },
+    scan,
+    setMode,
+    destroy,
+  };
+  setMode(mode);
+})();

@@ -1,0 +1,11 @@
+{
+  "name": "ai-think2cn",
+  "private": true,
+  "description": "Bilingual-Sidecar: zero-intrusion EN->CN bilingual translation sidecar suite (monorepo root)",
+  "workspaces": [
+    "packages/orca-injector"
+  ],
+  "engines": {
+    "node": ">=18"
+  }
+}

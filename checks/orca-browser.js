@@ -1,0 +1,318 @@
+"use strict";
+
+// 真实 Chromium 端到端自检:headless Chrome(独立 profile,--remote-debugging-port=9333)加载测试页,
+// daemon 注入 inject.js,本脚本作为第二个 CDP 客户端断言页面内行为。
+// 运行:node checks/orca-browser.js(需本机 Chrome)
+
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const assert = require("assert");
+const { spawn } = require("child_process");
+
+const ORCA = path.resolve(__dirname, "..", "packages", "orca-injector");
+const INJECT = path.join(ORCA, "inject.js");
+const WebSocket = require(path.join(ORCA, "node_modules", "ws"));
+const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const CDP_PORT = 9333;
+const PORT = 18081;
+const CFG = path.join(__dirname, "config-browser.yaml");
+const PROFILE = path.resolve(__dirname, "..", ".work", "orca-browser-profile"); // 运行产物不进 checks/
+
+// 测试页按 Orca 真实锚点搭:消息容器 data-native-chat-message-id、推理块 group/reasoning、
+// 代码块 data-native-chat-code-content、输入区 data-native-chat-composer-scope(与 inject.js TARGET_SEL/SKIP_SEL 对齐)
+const PAGE = `<!doctype html><html><head><title>bsc test</title></head><body><div id="main">
+<div data-native-chat-message-id="m1">
+<p id="en1">The quick brown fox jumps over the lazy dog and keeps running across the open field.</p>
+<p id="zh1">这已经是一段足够长的中文文本不需要再翻译成中文了所以应该被跳过。</p>
+<p id="short">Too short.</p>
+<div data-native-chat-code-content><p id="codep">Code content paragraph that matches a message selector but sits inside code content.</p></div>
+</div>
+<pre><code>const codeBlock = "should not be translated at all because it is code";</code></pre>
+<div class="group/reasoning relative" id="thought-block"><p id="nested">Nested paragraph inside a thought block that is long enough to be translated on its own.</p></div>
+<div data-native-chat-message-id="m2"><ul><li id="li1">List item with enough English words to exceed the twenty four character minimum.</li></ul></div>
+<div data-native-chat-message-id="m3"><details><summary>Reasoning</summary><p id="late">Late content hidden inside a details element and long enough to translate.</p></details></div>
+<div style="height:1500px"></div>
+<div data-native-chat-message-id="m4"><p id="cv" style="content-visibility:auto">Off-screen content with content-visibility auto that is long enough to translate.</p></div>
+<div data-native-chat-composer-scope><div contenteditable="true"><p id="comp">User typed English paragraph long enough but inside the composer scope.</p></div></div>
+</div></body></html>`;
+
+const requests = [];
+const server = http.createServer((req, res) => {
+  if (req.method === "GET" && req.url === "/page.html") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return res.end(PAGE);
+  }
+  if (req.method === "POST" && req.url === "/translate") {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    return req.on("end", () => {
+      const { text } = JSON.parse(body);
+      requests.push(text);
+      const count = requests.filter((t) => t === text).length;
+      const zh = text.includes("FAILONCE") && count === 1 ? null : `译文<${text.slice(0, 12)}>`;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ zh, cached: false }));
+    });
+  }
+  res.writeHead(404).end();
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function step(name) {
+  console.log(`\n=== ${name} ===`);
+}
+function waitFor(pred, label, timeoutMs = 10000) {
+  const t0 = Date.now();
+  return new Promise((resolve, reject) => {
+    (function tick() {
+      Promise.resolve()
+        .then(pred)
+        .then(
+          (v) => v,
+          () => false // 探测本身抛错(如 Chrome 还没起来)视同未就绪,继续等
+        )
+        .then((v) => {
+          if (v) return resolve(v);
+          if (Date.now() - t0 > timeoutMs) return reject(new Error(`timeout waiting for: ${label}`));
+          setTimeout(tick, 100);
+        });
+    })();
+  });
+}
+
+// 第二个 CDP 客户端:只用来读页面状态 / 驱动 DOM
+async function connect() {
+  const list = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json`)).json();
+  const page = list.find((t) => t.type === "page" && t.url.includes("page.html"));
+  if (!page) throw new Error(`page target not found: ${JSON.stringify(list.map((t) => [t.type, t.url]))}`);
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r, j) => {
+    ws.on("open", r);
+    ws.on("error", j);
+  });
+  let id = 0;
+  const pending = new Map();
+  ws.on("message", (raw) => {
+    const m = JSON.parse(raw);
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    if (m.error) p.j(new Error(m.error.message));
+    else p.r(m.result);
+  });
+  const ev = (expression) =>
+    new Promise((r, j) => {
+      const i = ++id;
+      pending.set(i, { r, j });
+      ws.send(JSON.stringify({ id: i, method: "Runtime.evaluate", params: { expression, returnByValue: true, awaitPromise: true } }));
+    }).then((res) => {
+      if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
+      return res.result.value;
+    });
+  return { ev, close: () => ws.close() };
+}
+
+let daemon;
+let chrome;
+let client;
+const daemonLog = [];
+const CARD_COUNT = `document.querySelectorAll(".bilingual-zh").length`;
+const append = (id, text) =>
+  `(() => { const d = document.createElement("div"); d.setAttribute("data-native-chat-message-id", "m-" + ${JSON.stringify(id)}); const p = document.createElement("p"); p.id = ${JSON.stringify(id)}; p.textContent = ${JSON.stringify(text)}; d.appendChild(p); document.getElementById("main").appendChild(d); return true; })()`;
+const hasCard = (id) => `!!document.querySelector("#${id} + .bilingual-zh")`;
+
+async function main() {
+  await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
+  fs.writeFileSync(CFG, `# browser-check override\norca:\n  cdp_url: http://127.0.0.1:${CDP_PORT}\n  poll_interval_s: 0.3\nproxy:\n  port: ${PORT}\n`);
+
+  chrome = spawn(
+    CHROME,
+    ["--headless=new", `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${PROFILE}`, "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions", `http://127.0.0.1:${PORT}/page.html`],
+    { stdio: "ignore" }
+  );
+  await waitFor(async () => (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).ok, "chrome cdp endpoint", 15000);
+
+  daemon = spawn(process.execPath, ["daemon.js"], { cwd: ORCA, env: { ...process.env, BSC_CONFIG: CFG }, stdio: ["ignore", "pipe", "pipe"] });
+  for (const s of [daemon.stdout, daemon.stderr]) {
+    s.on("data", (d) => {
+      const text = d.toString();
+      daemonLog.push(text);
+      process.stdout.write(`  [daemon] ${text.trimEnd()}\n`);
+    });
+  }
+  const exited = new Promise((r) => daemon.on("exit", (code) => r(code)));
+  await waitFor(() => (async () => (client = await connect()))(), "page target", 15000);
+  const { ev } = client;
+
+  step("A. daemon 注入 + 首轮扫描");
+  await waitFor(() => ev("!!(window.__BSC__ && window.__BSC__.v)"), "__BSC__ injected", 15000);
+  await waitFor(async () => (await ev(CARD_COUNT)) === 3, "3 cards", 15000);
+  const snap = await ev(`(() => {
+    const cards = [...document.querySelectorAll(".bilingual-zh")];
+    return {
+      styleCount: document.querySelectorAll("#bsc-style").length,
+      barCount: document.querySelectorAll(".bsc-bar").length,
+      active: document.querySelector(".bsc-bar button.active")?.textContent,
+      mode: window.__BSC__.mode,
+      targets: cards.map((c) => c.__bscTarget.id || c.__bscTarget.className).sort(),
+      afterTarget: cards.every((c) => c.__bscTarget.nextElementSibling === c),
+      prefixed: cards.every((c) => c.textContent.startsWith("[译] ")),
+      border: getComputedStyle(cards[0]).borderLeft,
+      zhCard: ${hasCard("zh1")},
+      shortCard: ${hasCard("short")},
+      nestedCard: ${hasCard("nested")},
+      codeCard: !!document.querySelector("pre + .bilingual-zh"),
+      codepCard: ${hasCard("codep")},
+      compCard: ${hasCard("comp")},
+      lateCard: ${hasCard("late")},
+      cvCard: ${hasCard("cv")},
+    };
+  })()`);
+  assert.deepStrictEqual(snap.targets, ["en1", "li1", "thought-block"], "cards only for translatable outermost targets");
+  assert.strictEqual(snap.styleCount, 1, "one style tag");
+  assert.strictEqual(snap.barCount, 1, "one bar");
+  assert.strictEqual(snap.active, "双语对照", "default mode bi reflected on button");
+  assert.strictEqual(snap.mode, "bi");
+  assert.ok(snap.afterTarget && snap.prefixed, "card sits right after target with [译] prefix");
+  assert.strictEqual(snap.border, "3px solid rgb(139, 92, 246)", "purple 3px left border");
+  assert.ok(!snap.zhCard && !snap.shortCard && !snap.nestedCard && !snap.codeCard && !snap.codepCard && !snap.compCard, "zh / short / nested / code / code-content / composer skipped");
+  assert.ok(!snap.lateCard && !snap.cvCard, "not-yet-rendered content (closed details / off-screen) translated lazily");
+  console.log("  ok", JSON.stringify(snap));
+
+  step("A2. toggle 补扫:details 打开后才翻译里面的内容");
+  await ev(`document.querySelector("details").open = true; true`);
+  await waitFor(() => ev(hasCard("late")), "late card after toggle", 15000);
+
+  step("A3. scroll 补扫:content-visibility:auto 的屏外内容滚入视口后翻译");
+  await ev(`document.getElementById("cv").scrollIntoView(); true`);
+  await waitFor(() => ev(hasCard("cv")), "cv card after scroll", 15000);
+
+  step("B. MutationObserver + 逐元素防抖:流式分片只发 1 次请求");
+  await ev(append("stream", "STREAM start"));
+  await ev(`(() => { const p = document.getElementById("stream"); let n = 0; const t = setInterval(() => { p.textContent += " chunk" + (++n); if (n >= 8) clearInterval(t); }, 200); return true; })()`);
+  await waitFor(async () => requests.some((t) => t.startsWith("STREAM start")), "stream translated", 15000);
+  await sleep(1500);
+  assert.strictEqual(requests.filter((t) => t.startsWith("STREAM start")).length, 1, "translated exactly once, after text stopped changing");
+  assert.ok(await ev(hasCard("stream")), "stream card inserted");
+
+  step("C. 文本变化 -> 原地更新卡片");
+  const beforeC = await ev(CARD_COUNT);
+  await ev(`document.getElementById("en1").textContent = "Updated English sentence that is still long enough to be translated properly."; true`);
+  await waitFor(() => ev(`document.querySelector("#en1 + .bilingual-zh")?.textContent.includes("Updated Eng")`), "card text updated");
+  assert.strictEqual(await ev(CARD_COUNT), beforeC, "no extra card");
+
+  step("D. zh 为空 -> 不插卡;下次 rescan(click)重试一次后成功");
+  await ev(append("fail", "FAILONCE paragraph that the mock translator rejects the very first time."));
+  await waitFor(() => requests.some((t) => t.startsWith("FAILONCE")), "first attempt");
+  await sleep(800);
+  assert.ok(!(await ev(hasCard("fail"))), "no card while zh is null");
+  await ev(`document.body.click(); true`);
+  await waitFor(() => ev(hasCard("fail")), "card after retry", 15000);
+  assert.strictEqual(requests.filter((t) => t.startsWith("FAILONCE")).length, 2, "exactly one retry");
+
+  step("E. 模式切换 zh / off / bi");
+  await ev(`window.__BSC__.setMode("zh"); true`);
+  const zh = await ev(`(() => ({
+    hidden: [...document.querySelectorAll(".bilingual-zh")].filter((c) => c.__bscTarget.classList.contains("bsc-hidden-zh-src")).length,
+    cards: ${CARD_COUNT},
+    stored: localStorage.getItem("bsc-mode"),
+    active: document.querySelector(".bsc-bar button.active")?.textContent,
+    display: getComputedStyle(document.getElementById("en1")).display,
+  }))()`);
+  assert.ok(zh.hidden === zh.cards && zh.cards > 0, "all translated sources hidden");
+  assert.strictEqual(zh.stored, "zh");
+  assert.strictEqual(zh.active, "仅看译文");
+  assert.strictEqual(zh.display, "none");
+  await ev(append("zhnew", "A paragraph appended while zh mode is active should be hidden right away."));
+  await waitFor(() => ev(hasCard("zhnew")), "card in zh mode", 15000);
+  assert.ok(await ev(`document.getElementById("zhnew").classList.contains("bsc-hidden-zh-src")`), "new source hidden immediately");
+  await ev(`window.__BSC__.setMode("off"); true`);
+  const off = await ev(`(() => ({
+    hiddenLeft: document.querySelectorAll(".bsc-hidden-zh-src").length,
+    cardDisplay: getComputedStyle(document.querySelector(".bilingual-zh")).display,
+    active: document.querySelector(".bsc-bar button.active")?.textContent,
+    srcDisplay: getComputedStyle(document.getElementById("en1")).display,
+  }))()`);
+  assert.strictEqual(off.hiddenLeft, 0, "sources visible again");
+  assert.strictEqual(off.cardDisplay, "none", "cards hidden");
+  assert.strictEqual(off.active, "已关闭");
+  assert.notStrictEqual(off.srcDisplay, "none");
+  await ev(append("offp", "A paragraph appended while mode is off must not be translated at all."));
+  await sleep(2500);
+  assert.ok(!(await ev(hasCard("offp"))), "no scanning in off mode");
+  await ev(`window.__BSC__.setMode("bi"); true`);
+  await waitFor(() => ev(hasCard("offp")), "scan resumes after switching back to bi", 15000);
+  assert.notStrictEqual(await ev(`getComputedStyle(document.querySelector(".bilingual-zh")).display`), "none");
+
+  step("F. 原文元素被删 -> 孤儿卡片清理");
+  const before = await ev(CARD_COUNT);
+  await ev(`document.getElementById("li1").remove(); true`);
+  await waitFor(async () => (await ev(CARD_COUNT)) < before, "orphan card removed");
+  assert.strictEqual(await ev(`[...document.querySelectorAll(".bilingual-zh")].filter((c) => !c.__bscTarget.isConnected).length`), 0);
+
+  step("G. 页面重载 -> 心跳发现 __BSC__ 丢失并重注入;模式从 localStorage 恢复");
+  await ev(`window.__BSC__.setMode("zh"); true`);
+  await ev(`setTimeout(() => location.reload(), 10); true`);
+  await waitFor(() => ev("!window.__BSC__"), "page reloaded (__BSC__ gone)", 15000); // 先确认真的重载了
+  await waitFor(() => ev("!!(window.__BSC__ && window.__BSC__.v)"), "re-injected after reload", 15000);
+  assert.strictEqual(await ev("window.__BSC__.mode"), "zh", "mode persisted");
+  // Chrome 会恢复滚动位置,#cv 可能已在视口内,所以只断言下限;折叠的 details 内容仍不翻
+  await waitFor(async () => (await ev(CARD_COUNT)) >= 3, "cards after reload", 15000);
+  const after = await ev(`(() => ({ cards: ${CARD_COUNT}, hidden: [...document.querySelectorAll(".bilingual-zh")].filter((c) => c.__bscTarget.classList.contains("bsc-hidden-zh-src")).length, late: ${hasCard("late")} }))()`);
+  assert.strictEqual(after.hidden, after.cards, "zh mode applied to every re-created card");
+  assert.ok(!after.late, "closed details still skipped after reload");
+  assert.ok(daemonLog.join("").includes("heartbeat lost"), "daemon logged heartbeat loss");
+  await ev(`window.__BSC__.setMode("bi"); true`);
+
+  step("H. 热重载 inject.js -> 重注入,不重复卡片 / 样式 / 工具条");
+  const n = await ev(CARD_COUNT);
+  const now = new Date();
+  fs.utimesSync(INJECT, now, now);
+  await waitFor(() => daemonLog.join("").includes("reloaded inject.js"), "daemon hot reload", 15000);
+  await sleep(500);
+  const hot = await ev(`({ cards: ${CARD_COUNT}, bars: document.querySelectorAll(".bsc-bar").length, styles: document.querySelectorAll("#bsc-style").length })`);
+  assert.deepStrictEqual(hot, { cards: n, bars: 1, styles: 1 });
+  await ev(`document.body.click(); true`);
+  await sleep(1800);
+  assert.strictEqual(await ev(CARD_COUNT), n, "still no duplicates after a rescan");
+
+  step("I. 退出");
+  daemon.kill("SIGINT");
+  const code = await exited;
+  assert.strictEqual(code, 0);
+  console.log("  daemon exit code 0");
+  console.log("\nBROWSER-CHECK OK");
+}
+
+main()
+  .catch(async (err) => {
+    console.error("\nBROWSER-CHECK FAILED:", err);
+    if (client) {
+      try {
+        const diag = await client.ev(`(async () => ({
+          readyState: document.readyState,
+          bsc: !!window.__BSC__,
+          mode: window.__BSC__?.mode,
+          reinject: window.__BSC_REINJECT__,
+          cfg: window.__BSCFG__,
+          cards: ${CARD_COUNT},
+          targets: [...document.querySelectorAll('[data-native-chat-message-id] p, [class*="group/reasoning"]')].map((el) => [el.id || el.tagName, (el.innerText || "").trim().length]),
+          probe: await fetch("/translate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: "probe" }) }).then((r) => r.status, (e) => "ERR " + e.message),
+        }))()`);
+        console.error("DIAG:", JSON.stringify(diag));
+      } catch (e) {
+        console.error("DIAG unavailable:", e.message);
+      }
+    }
+    console.error("REQUESTS:", JSON.stringify(requests));
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (daemon && daemon.exitCode === null) daemon.kill("SIGKILL");
+    if (client) client.close();
+    if (chrome) chrome.kill("SIGKILL");
+    server.close();
+    await sleep(500);
+    fs.rmSync(PROFILE, { recursive: true, force: true });
+  });

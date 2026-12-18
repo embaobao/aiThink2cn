@@ -1,0 +1,34 @@
+# Bilingual-Sidecar 统一配置(cli-sidecar-proxy 与 orca-injector 共享)。
+# 环境变量 BSC_CONFIG 可覆盖路径;相对 cache_path 相对本文件所在目录解析。
+
+proxy:
+  host: 0.0.0.0
+  port: 18080
+  upstream_url: http://127.0.0.1:18000  # 真实上游(OpenAI / Anthropic 兼容网关)
+  upstream_api_key: ""                  # 空 = 原样转发客户端的 Authorization;非空 = 替换为 Bearer <key>
+  # false = 旁路显示(默认,零污染):上游流原样透传,译文打印到代理自身 stdout
+  #         或 stderr;CLI 写进对话历史的仍是原始英文
+  # true  = 实验开关:把 [译] 引用块注入响应流(行内阅读;代价:译文会进入客户端
+  #         对话历史,见 docs/reviews/2026-12-18-bilingual-sidecar-架构核实.md 缺陷 1)
+  inject_quotes: false
+
+orca:
+  cdp_url: http://127.0.0.1:9222   # Orca 的 --remote-debugging-port
+  poll_interval_s: 2
+
+translator:
+  base_url: http://127.0.0.1:8000/v1  # OpenAI 兼容翻译后端(oMLX / Index-Translate / Qwen)
+  model: qwen3-8b
+  api_key: ""
+  timeout_s: 4                        # 熔断:超时丢弃译文,不写缓存
+  cache_ttl_days: 30
+  cache_path: data/translate-cache.db
+  max_concurrency: 4
+  # 可选回退后端(OpenAI 兼容);base_url 为空 = 禁用
+  fallback:
+    base_url: ""
+    model: ""
+    api_key: ""
+
+server:
+  log_level: info

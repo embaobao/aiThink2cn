@@ -1,0 +1,192 @@
+"use strict";
+
+// Mock-CDP 自检:伪 /json + 伪 DevTools WebSocket,拉起 daemon.js,断言:
+// 首次注入 / 心跳丢失重注入 / config 热重载 / 断线重连 / target 增删 / 优雅退出。
+// 运行:node checks/orca-mockcdp.js
+
+const http = require("http");
+const fs = require("fs");
+const path = require("path");
+const assert = require("assert");
+const { spawn } = require("child_process");
+
+const ORCA = path.resolve(__dirname, "..", "packages", "orca-injector");
+const INJECT = path.join(ORCA, "inject.js");
+const WebSocket = require(path.join(ORCA, "node_modules", "ws"));
+const { WebSocketServer } = WebSocket;
+
+const HB_EXPR = "window.__BSC__ && window.__BSC__.v";
+const PORT = 19222;
+const CFG = path.join(__dirname, "config.yaml");
+const WS_URL = `ws://127.0.0.1:${PORT}/devtools/page/TEST`;
+
+const state = { hbValue: 1, exprs: [], connections: 0, enables: 0, sockets: new Set(), listed: true, garbage: false, hang: false };
+const injections = () => state.exprs.filter((e) => e.includes("window.__BSCFG__ ="));
+
+function writeConfig(port) {
+  fs.writeFileSync(CFG, `# self-check override\norca:\n  cdp_url: http://127.0.0.1:${PORT}\n  poll_interval_s: 0.3\nproxy:\n  port: ${port}\n`);
+}
+
+const server = http.createServer((req, res) => {
+  if (req.url !== "/json") return res.writeHead(404).end();
+  if (state.garbage) {
+    res.writeHead(200, { "Content-Type": "text/html" });
+    return res.end("<html>not json</html>");
+  }
+  res.writeHead(200, { "Content-Type": "application/json" });
+  // webview 与无 wsUrl 的 page 都应被 daemon 忽略
+  const list = [
+    { id: "WV", type: "webview", title: "webview", url: "app://orca/wv", webSocketDebuggerUrl: `ws://127.0.0.1:${PORT}/devtools/page/WV` },
+    { id: "NOWS", type: "page", title: "no-ws", url: "app://orca/no-ws" },
+  ];
+  if (state.listed) list.unshift({ id: "TEST", type: "page", title: "Orca", url: "app://orca/index.html", webSocketDebuggerUrl: WS_URL });
+  res.end(JSON.stringify(list));
+});
+const wss = new WebSocketServer({ server, path: "/devtools/page/TEST" });
+wss.on("connection", (ws) => {
+  state.connections++;
+  state.sockets.add(ws);
+  ws.on("close", () => state.sockets.delete(ws));
+  ws.on("message", (raw) => {
+    const msg = JSON.parse(raw);
+    if (state.hang) return; // 模拟卡死的页面:收得到消息,永不应答
+    if (msg.method === "Runtime.enable") return ws.send(JSON.stringify({ id: msg.id, result: {} }));
+    if (msg.method === "Runtime.evaluate") {
+      const { expression } = msg.params;
+      state.exprs.push(expression);
+      const value = expression === HB_EXPR ? state.hbValue : undefined;
+      state.enables += expression === HB_EXPR ? 1 : 0;
+      return ws.send(JSON.stringify({ id: msg.id, result: { result: { type: typeof value, value } } }));
+    }
+    ws.send(JSON.stringify({ id: msg.id, error: { code: -32601, message: `mock: unsupported ${msg.method}` } }));
+  });
+});
+
+function waitFor(pred, label, timeoutMs = 10000) {
+  const t0 = Date.now();
+  return new Promise((resolve, reject) => {
+    (function tick() {
+      const v = pred();
+      if (v) return resolve(v);
+      if (Date.now() - t0 > timeoutMs) return reject(new Error(`timeout waiting for: ${label}`));
+      setTimeout(tick, 50);
+    })();
+  });
+}
+
+const daemonLog = [];
+let daemon;
+function step(name) {
+  console.log(`\n=== ${name} ===`);
+}
+
+async function main() {
+  writeConfig(18081);
+
+  daemon = spawn(process.execPath, ["daemon.js"], {
+    cwd: ORCA,
+    env: { ...process.env, BSC_CONFIG: CFG },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  for (const s of [daemon.stdout, daemon.stderr]) {
+    s.on("data", (d) => {
+      const text = d.toString();
+      daemonLog.push(text);
+      process.stdout.write(`  [daemon] ${text.trimEnd()}\n`);
+    });
+  }
+  const exited = new Promise((r) => daemon.on("exit", (code, signal) => r({ code, signal })));
+  const fails = () => daemonLog.join("").split("poll failed").length - 1;
+
+  step("0. CDP 未就绪:daemon 先启动,轮询失败只记日志不退出");
+  await waitFor(() => fails() >= 1, "poll failed logged at startup", 8000);
+  assert.strictEqual(daemon.exitCode, null, "daemon still alive");
+  console.log(`  poll failed x${fails()}, daemon alive`);
+
+  step("1. 首次注入");
+  await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
+  const first = await waitFor(() => injections()[0], "initial injection");
+  assert.ok(first.includes("window.__BSCFG__"), "expression has __BSCFG__ preamble");
+  assert.ok(first.includes('translateUrl: "http://127.0.0.1:18081/translate"'), "translateUrl derived from proxy.port");
+  assert.ok(first.includes("MutationObserver") && first.includes("bsc-bar"), "expression carries inject.js source");
+  assert.strictEqual(state.enables, 0, "no heartbeat evaluated yet");
+  // mock 收到表达式 ≠ daemon 已记日志:那行要等 CDP 响应回来才出现,必须等而不是立刻断言
+  await waitFor(() => daemonLog.join("").includes("injected TEST -> http://127.0.0.1:18081/translate"), "daemon logged the injection");
+  console.log(`  injection #1 ok: ${first.length} chars, preamble = ${first.split("\n")[0]}`);
+
+  step("2. 心跳翻成 falsy -> 同一 socket 重注入");
+  const before = injections().length;
+  state.hbValue = 0;
+  await waitFor(() => injections().length > before, "re-injection after falsy heartbeat", 12000);
+  state.hbValue = 1;
+  assert.ok(injections().at(-1).includes("reinject: true"), "heartbeat re-inject flagged reinject");
+  assert.strictEqual(state.connections, 1, "re-injection reused the socket (no reconnect)");
+  console.log(`  injection #2 ok (reinject: true), connections still ${state.connections}`);
+
+  step("3. config 热重载:proxy.port 18081 -> 18082");
+  const n2 = injections().length;
+  writeConfig(18082);
+  const hot = await waitFor(() => injections().slice(n2).find((e) => e.includes('translateUrl: "http://127.0.0.1:18082/translate"')), "hot-reload injection");
+  assert.ok(hot.includes("reinject: true"), "hot reload flagged reinject");
+  console.log("  injection #3 ok: translateUrl picked up new port without restart");
+
+  step("3b. inject.js 与 config.yaml 在去抖窗口内先后变更:inject.js 的变更不能被吞掉");
+  const n3b = injections().length;
+  const touched = new Date();
+  fs.utimesSync(INJECT, touched, touched);
+  writeConfig(18082); // 端口不变 → translateUrl 不变;只有 inject.js 的变更需要重注入
+  await waitFor(() => injections().length > n3b, "re-injection after combined change", 15000);
+  assert.ok(injections().at(-1).includes("reinject: true"), "combined change flagged reinject");
+  assert.ok(/reloaded [^:\n]*inject\.js/.test(daemonLog.join("")), "reload reason names inject.js");
+  console.log(`  injections=${injections().length}, reason kept inject.js`);
+
+  step("4. mock 侧掐断 ws -> 下一轮轮询重连并重注入");
+  const n3 = injections().length;
+  for (const ws of [...state.sockets]) ws.terminate();
+  await waitFor(() => state.sockets.size === 0, "daemon socket closed");
+  await waitFor(() => state.connections === 2 && injections().length > n3, "reconnect + re-inject");
+  console.log(`  reconnected: connections=${state.connections}, injections=${injections().length}`);
+
+  step("5. target 从 /json 消失 -> 关闭连接;回来 -> 重连");
+  state.listed = false;
+  await waitFor(() => state.sockets.size === 0, "socket closed after target gone");
+  assert.ok(daemonLog.join("").includes("target gone TEST"), "target gone logged");
+  state.listed = true;
+  await waitFor(() => state.connections === 3, "reconnect after target reappears");
+  console.log(`  connections=${state.connections}`);
+
+  step("5b. /json 返回非 JSON:只记 poll failed,连接不受影响");
+  const before5b = fails();
+  state.garbage = true;
+  await waitFor(() => fails() > before5b, "poll failed logged for non-JSON /json");
+  state.garbage = false;
+  assert.strictEqual(state.sockets.size, 1, "live socket untouched by bad polls");
+  console.log(`  poll failed x${fails()}, socket kept`);
+
+  step("5c. target 不应答 Runtime.evaluate:5s 超时,daemon 不挂起");
+  state.hang = true;
+  await waitFor(() => daemonLog.join("").includes("timed out after"), "CDP send timeout logged", 20000);
+  assert.strictEqual(daemon.exitCode, null, "daemon still alive after a timed-out CDP call");
+  state.hang = false;
+  console.log("  heartbeat timed out and was logged; daemon alive");
+
+  step("6. Ctrl-C 优雅退出");
+  daemon.kill("SIGINT");
+  const { code, signal } = await exited;
+  assert.strictEqual(code, 0, "exit code 0 on SIGINT");
+  assert.ok(daemonLog.join("").includes("exit"), "exit logged");
+  console.log(`  exited code=${code} signal=${signal}`);
+  console.log("\nSELFCHECK OK");
+}
+
+main()
+  .catch((err) => {
+    console.error("\nSELFCHECK FAILED:", err);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    if (daemon && daemon.exitCode === null) daemon.kill("SIGKILL");
+    for (const ws of state.sockets) ws.terminate();
+    wss.close();
+    server.close();
+  });

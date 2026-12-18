@@ -1,47 +1,82 @@
 # Repository Guidelines
 
-> 现状(2026-12-18):项目已定性为 **AI 思考过程/正文双语翻译外挂套件(Bilingual-Sidecar)**,目标载体为 Orca 桌面端(CDP 注入)与 omp / Hermes CLI(SSE 旁路代理)。`main` 已有核实报告提交,无 remote。首批代码落地后应回填 Architecture、Development Commands、Conventions、Testing & QA 各节。
-
 ## Project Overview
 
-aiThink2cn:零侵入双语翻译套件。核心约束——不改发往上游大模型的 Prompt / 参数 / 工具定义,不污染客户端多轮对话历史,仅在渲染层或终端显示流外挂中文译文。
-方案来源为转发的《结合 WhiteBr1ck/agy-powertools 核心工程设计》文案;经核实,该文案混淆了真实设计与错误参数/虚构 Issue,详见 `docs/reviews/2026-12-18-bilingual-sidecar-架构核实.md`。**不要照抄该文案的「复刻」声明**,以核实报告为准。
+Bilingual-Sidecar(aiThink2cn):零侵入中英双语外挂套件,monorepo 维护。两个独立可运行模块共享同一翻译内核:
+
+- `packages/cli-sidecar-proxy`(bsc-proxy):omp / Hermes CLI 的 :18080 透明 SSE 旁路代理,OpenAI(`/v1/chat/completions`)+ Anthropic(`/v1/messages`)双协议;上游流原样透传,围栏外段落异步送翻译,译文旁路显示或按开关回注流。
+- `packages/orca-injector`:macOS Orca 桌面端;daemon 轮询 CDP :9222 发现 page target 并 WebSocket 注入 `inject.js`(DOM 旁路 + 三态悬浮条)。
+- `packages/translator-core`(bsc-translator):唯一翻译内核 —— `<source_text>` XML 防劫持提示词、输出侧守卫、SHA-256(model+text) 30 天 SQLite 缓存、4s 熔断;经代理 `POST /translate` 对 Node 侧暴露。
+
+零污染原则:不改发往上游的 Prompt/参数/工具定义;CLI 默认 `inject_quotes: false`(译文只打代理 stdout,不进客户端历史)。设计核实与优化提案见 `docs/reviews/2026-12-18-bilingual-sidecar-架构核实.md`、`docs/proposals/2026-12-18-bilingual-sidecar-优化提案.md`。
 
 ## Architecture & Data Flow
 
-无模块、无入口、无数据流。首批代码落地后在此记录:高层结构、关键模块、数据流向(入口 → 处理 → 输出)。
+```mermaid
+flowchart LR
+  U[omp / Hermes] --> P[bsc-proxy :18080]
+  P -->|SSE 透传| UP[上游网关]
+  P -->|段落翻译| K[bsc-translator]
+  K --> C[(SQLite 30d)]
+  D[daemon.js] -->|CDP ws :9222| O[Orca 页面]
+  O -->|inject.js POST /translate| P
+```
+
+- CLI 流:`_Stream` 基类切段(围栏状态机 + tool_calls/tool_use 免疫)→ `Semaphore(4)` 并发翻译 → `asyncio.Event` 链保证每个通道内按段落顺序发射(通道间不保证);Anthropic 在 `content_block_stop`/`message_delta`/`message_stop` 前 hold 待译段落,保证 `message_stop` 最后,thinking 块的 `signature_delta` 也先等译文(它必须是该块最后一个 delta)。非流式响应纯透传。
+- Orca 流:daemon 心跳(~5s `Runtime.evaluate` 读 `window.__BSC__.v`)检测页面重载重注;`fs.watchFile` 热重载 inject.js/config.yaml;inject.js 内 MutationObserver + click/toggle 300ms 补扫、1000ms 流式防抖、模式存 `localStorage["bsc-mode"]`。
 
 ## Key Directories
 
-| 目录 | 用途 |
-| --- | --- |
-| `.git/` | 本地仓库配置,未配置 remote |
-| `docs/reviews/` | 架构核实与评审报告(项目内容,可提交) |
-
-按工作区惯例预留(尚不存在):`.work/`(gitignore 的中间产物)、`assets/`(留存媒体)。
+- `packages/cli-sidecar-proxy/src/bsc_proxy/server.py` — FastAPI 双协议透传 + `/translate` + `/healthz`;`main()` 为 console script `bsc-proxy` 入口。
+- `packages/translator-core/src/bsc_translator/translator.py` — 内核:`load_config` / `wrap_source` / `guard` / `cache_key` / `Cache` / `Translator`;`__init__.py` 再导出。
+- `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本(CommonJS / 浏览器 IIFE)。
+- `checks/` — 可重复自检,自带 mock(无需真实模型或 Orca)。
+- `docs/proposals/`、`docs/reviews/` — 提案与核实报告;`config.yaml` 根级统一配置;`logs/`、`data/` 运行产物(gitignore)。
 
 ## Development Commands
 
-- 版本状态:`git status`、`git log --oneline`(现状:main,1 个空提交)
-- build / test / lint:无 manifest(package.json、pyproject.toml、Cargo.toml、Makefile 均无),命令待定;manifest 建立后在此固化确切命令。
+```bash
+uv sync                          # 根 .venv;uv workspace 成员可编辑安装(勿用 pip)
+npm install                      # 根 node_modules(npm workspaces,仅 orca-injector)
+./start.sh                       # 一键:代理 + daemon;首跑自举依赖;Ctrl+C 优雅退出;日志 logs/
+.venv/bin/bsc-proxy              # 单起代理(或 .venv/bin/python -m bsc_proxy.server)
+node packages/orca-injector/daemon.js
+node checks/orca-mockcdp.js      # mock CDP 自检
+node checks/orca-browser.js      # headless Chrome 真页面自检(需本机 Chrome)
+.venv/bin/python checks/proxy-selfcheck.py   # mock 双协议上游集成自检
+```
+
+配置:`config.yaml`(根);`BSC_CONFIG` 环境变量覆盖路径;相对 `cache_path` 相对该配置文件目录解析。
 
 ## Code Conventions & Common Patterns
 
-待定。在此之前沿用工作区通用约定(见 `~/.agents/AGENTS.md`):
-
-- 散文与注释用中文;标识符、命令、路径用英文
-- 非显而易见的 "why" 写短注释;模块保持单一职责、短小
-- 不可逆操作先有回滚路径;删除默认进回收站
+- Python:`src/` layout + hatchling;包名 `bsc_proxy` / `bsc_translator`;`httpx.AsyncClient` 模块级单连接池 `HTTP`;配置走 `load_config()`(DEFAULTS 浅合并,`fallback` 唯一二级子树特殊合并);异步优先,`asyncio.Event` 链保序。
+- 守卫模式:翻译输出一律过 `guard()`(拒答话术 / `source_text` 泄漏 / `{[`/JSON 形态 / ``` 包裹剥壳 / <2 字符或无汉字)→ `None` 即静默放行且不写缓存;新增校验只改 `guard`。
+- 拒答判定:`_REFUSALS` 开头一律拒;`_PREAMBLE`(`好的` / `以下是` / `下面是`)开头仅当首行提到「译」才拒,免得误杀「以下是修复方案。」这类正常译文。
+- 回退后端:主后端连接异常(`httpx.HTTPError`)/ 非 200 / 守卫拒绝都会试下一档;主 + 回退的总时长仍受 `timeout_s` 熔断。
+- 请求/响应头都走 raw 逐条转发(同名重复头如 `anthropic-beta` / `Set-Cookie` 不折叠);响应头只做剔除(`_DROP_RESP_HEADERS`:hop-by-hop + `content-encoding` + `date`/`server`,键统一小写),不自造 `Connection`;请求头仅在配了 `upstream_api_key` 时替换 `authorization`。
+- 切段状态机在 `_Channel.feed`:≥3 个反引号开围栏并记下长度,≥ 该长度的串才关围栏(4 反引号围栏里的 3 反引号只是内容),开围栏前的文字先成段、关围栏丢弃代码;`flush()` 在围栏内不提交并复位状态。
+- 流收尾(`_Stream.run`):注入模式由 `seal(hold=True)` 等完在途译文再放行结束事件;旁路模式不取消在途任务——尾段译文在流结束后才到,要让它跑完打到 stdout。
+- 缓存键:`sha256(model + "\x00" + text.strip())`;TTL 读时校验,开库与每第 100 次写时 prune。
+- JS:daemon CommonJS(`ws` + `js-yaml`,无其他依赖);inject.js 浏览器 IIFE、`window.__BSC__` 幂等守卫;常量(防抖 1000ms、补扫 300ms、汉字阈值 4、最短长度 24)集中在文件头。
+- daemon 的单次 CDP 调用有 5s 超时(`SEND_TIMEOUT_MS`),失败/超时都清 `pending`;热重载去抖累积窗口内所有变更原因,`inject.js` 与 `config.yaml` 同时改也会重注入。
+- 注释与文档用中文,标识符/命令/路径英文;非显然的"为什么"才注释。
 
 ## Important Files
 
-- `.git/config` — 无 `[remote]` 条目;配好远端前 `git fetch` / `git push` 不可用
-- 无入口文件、配置文件、核心模块
+- `config.yaml` — 双模块共享契约:`proxy.*`(port/upstream_url/inject_quotes)、`orca.*`(cdp_url/poll_interval_s)、`translator.*`(base_url/model/timeout_s/cache_ttl_days/cache_path/max_concurrency/fallback)、`server.log_level`。
+- `start.sh` — 首跑自举 + `/healthz` 就绪等待 + 9222 端口探测(提案 #7)+ trap 优雅退出。
+- `pyproject.toml`(uv workspace 根,虚拟)、`package.json`(npm workspaces 根)。
+- `checks/config.yaml`、`checks/config-browser.yaml` — 自检用替代配置(mock 上游端口等)。
 
 ## Runtime/Tooling Preferences
 
-运行时(Bun / Node / Python…)、包管理器、工具链约束均未定。manifest 建立后在此记录必需版本与工具限制(例如 "Bun, not Node")。
+- Python ≥3.10,包管理只用 `uv`(workspace 可编辑安装);`requirements.txt` 仅作 pip 回退镜像,改依赖时与 `pyproject.toml` 同步。
+- Node ≥18(全局 fetch);npm workspaces;orca-injector 依赖仅 `ws` + `js-yaml`。
+- 代理端口 18080、CDP 9222(检查脚本另用 9333/18081 避开)。
 
 ## Testing & QA
 
-无测试框架、无测试文件。脚手架落地后记录:测试框架、运行命令、覆盖期望。
+- 无 pytest;自检即测试:`checks/orca-mockcdp.js`(daemon)、`checks/orca-browser.js`(inject.js 真浏览器)、`checks/proxy-selfcheck.py`(透传保真/围栏免疫/Anthropic 时序/缓存防污染)。全部自带 mock,断言用 `assert`。
+- 验收标准见提案"验收标准"节:三态控制条、300ms 补扫、1000ms 防抖、30 天缓存秒出、上游响应逐字节一致、CLI 历史零 `[译]`。
+- 改动透传/切段逻辑后必须重跑 proxy-selfcheck;改 inject.js 后重跑 orca-browser.js。

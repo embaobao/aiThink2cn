@@ -1,0 +1,4 @@
+# uv workspace root (virtual: no [project], members carry the deps).
+# `uv sync` here creates the root .venv with all member packages editable-installed.
+[tool.uv.workspace]
+members = ["packages/*"]
