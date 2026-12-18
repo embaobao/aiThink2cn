@@ -43,6 +43,7 @@ translator:
   cache_ttl_days: 30
   cache_path: cache-selfcheck.db
   max_concurrency: 4
+  free: false  # 本自检只测模型档;免登录档由 .work 的集成测试覆盖,不该打外网
   fallback:
     base_url: http://127.0.0.1:{MOCK_PORT}/translator/fallback
     model: mock-fallback
@@ -64,6 +65,7 @@ translator:
   cache_ttl_days: 30
   cache_path: cache-selfcheck.db
   max_concurrency: 4
+  free: false
   fallback:
     base_url: http://127.0.0.1:{MOCK_PORT}/translator/fallback
     model: mock-fallback
@@ -184,7 +186,7 @@ def run_kernel_checks() -> None:
             raise httpx.ConnectError("connection refused", request=request)
         return httpx.Response(200, json={"choices": [{"message": {"content": "回退译:Hello"}}]})
 
-    cfg = {"translator": {"base_url": "http://primary.invalid/primary/v1", "model": "m", "api_key": "", "timeout_s": 2, "cache_ttl_days": 30, "cache_path": str(SCRATCH / "cache-kernel.db"), "max_concurrency": 2, "fallback": {"base_url": "http://fallback.invalid/fallback/v1", "model": "fb", "api_key": ""}}}
+    cfg = {"translator": {"base_url": "http://primary.invalid/primary/v1", "model": "m", "api_key": "", "timeout_s": 2, "cache_ttl_days": 30, "cache_path": str(SCRATCH / "cache-kernel.db"), "max_concurrency": 2, "free": False, "fallback": {"base_url": "http://fallback.invalid/fallback/v1", "model": "fb", "api_key": ""}}}
 
     async def translate_once() -> tuple[str | None, bool]:
         tr = Translator(cfg, client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))

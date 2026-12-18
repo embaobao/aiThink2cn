@@ -6,7 +6,7 @@ Bilingual-Sidecar(aiThink2cn):零侵入中英双语外挂套件,monorepo 维护�
 
 - `packages/cli-sidecar-proxy`(bsc-proxy):omp / Hermes CLI 的 :18080 透明 SSE 旁路代理,OpenAI(`/v1/chat/completions`)+ Anthropic(`/v1/messages`)双协议;上游流原样透传,围栏外段落异步送翻译,译文旁路显示或按开关回注流。
 - `packages/orca-injector`:macOS Orca 桌面端;daemon 轮询 CDP :9222 发现 page target 并 WebSocket 注入 `inject.js`(DOM 旁路 + 三态悬浮条)。
-- `packages/translator-core`(bsc-translator):唯一翻译内核 —— `<source_text>` XML 防劫持提示词、输出侧守卫、SHA-256(model+text) 30 天 SQLite 缓存、4s 熔断;经代理 `POST /translate` 对 Node 侧暴露。
+- `packages/translator-core`(bsc-translator):唯一翻译内核 —— `<source_text>` XML 防劫持提示词、输出侧守卫、SHA-256(model+text) 30 天 SQLite 缓存、4s 熔断,外加免登录公共翻译(`free.py`,移植自 WhiteBr1ck/agy-powertools,MIT)作为最后一档,零配置可用;经代理 `POST /translate` 对 Node 侧暴露。
 - `packages/omp-bilingual`:omp 原生扩展(可行性验证)——不改 base_url,用 omp 的纯显示渲染器在正文/思考块下方显示译文;是否替换代理路线待定。
 
 零污染原则:不改发往上游的 Prompt/参数/工具定义;CLI 默认 `inject_quotes: false`(译文只打代理 stdout,不进客户端历史)。设计核实与优化提案见 `docs/reviews/2026-12-18-bilingual-sidecar-架构核实.md`、`docs/proposals/2026-12-18-bilingual-sidecar-优化提案.md`。
@@ -58,7 +58,8 @@ omp -e packages/omp-bilingual/index.ts       # 本机加载 omp 扩展(需翻译
 - Python:`src/` layout + hatchling;包名 `bsc_proxy` / `bsc_translator`;`httpx.AsyncClient` 模块级单连接池 `HTTP`;配置走 `load_config()`(DEFAULTS 浅合并,`fallback` 唯一二级子树特殊合并);异步优先,`asyncio.Event` 链保序。
 - 守卫模式:翻译输出一律过 `guard()`(拒答话术 / `source_text` 泄漏 / `{[`/JSON 形态 / ``` 包裹剥壳 / <2 字符或无汉字)→ `None` 即静默放行且不写缓存;新增校验只改 `guard`。
 - 拒答判定:`_REFUSALS` 开头一律拒;`_PREAMBLE`(`好的` / `以下是` / `下面是`)开头仅当首行提到「译」才拒,免得误杀「以下是修复方案。」这类正常译文。
-- 回退后端:主后端连接异常(`httpx.HTTPError`)/ 非 200 / 守卫拒绝都会试下一档;主 + 回退的总时长仍受 `timeout_s` 熔断。
+- 后端候选链(`Translator._translate`):`base_url` 配的模型 → `fallback` 配的回退模型 → 免登录翻译(`free`)。模型档连接异常(`httpx.HTTPError`)/ 非 200 / 守卫拒绝都试下一档,合计受 `timeout_s` 熔断;免登录档单独 `free_timeout_s`,不走 `guard()`(机翻没有拒答),完整性靠占位符审计。`base_url` 为空 = 不配模型,直接走后面几档。
+- 免登录翻译(`free.py`):遮罩(围栏代码、行内代码、URL、路径、文件名、参数、标识符 → `{{n}}`)→ 通道轮询(微软 Edge、Google GTX,都不要密钥;上次成功的 10 分钟内优先)→ 占位符审计 → 还原。只收免密钥通道;上游的 Google HTML 通道内嵌了作者的第三方 API 密钥,不移植。改遮罩正则要对照上游 `lib/translator.mjs`,上游 `tests/ai-assist.test.mjs:1289-1424` 是验收基准。
 - 请求/响应头都走 raw 逐条转发(同名重复头如 `anthropic-beta` / `Set-Cookie` 不折叠);响应头只做剔除(`_DROP_RESP_HEADERS`:hop-by-hop + `content-encoding` + `date`/`server`,键统一小写),不自造 `Connection`;请求头仅在配了 `upstream_api_key` 时替换 `authorization`。
 - 切段状态机在 `_Channel.feed`:≥3 个反引号开围栏并记下长度,≥ 该长度的串才关围栏(4 反引号围栏里的 3 反引号只是内容),开围栏前的文字先成段、关围栏丢弃代码;`flush()` 在围栏内不提交并复位状态。
 - 流收尾(`_Stream.run`):注入模式由 `seal(hold=True)` 等完在途译文再放行结束事件;旁路模式不取消在途任务——尾段译文在流结束后才到,要让它跑完打到 stdout。
@@ -70,7 +71,7 @@ omp -e packages/omp-bilingual/index.ts       # 本机加载 omp 扩展(需翻译
 
 ## Important Files
 
-- `config.yaml` — 双模块共享契约:`proxy.*`(port/upstream_url/inject_quotes)、`orca.*`(cdp_url/poll_interval_s)、`translator.*`(base_url/model/timeout_s/cache_ttl_days/cache_path/max_concurrency/fallback)、`server.log_level`。
+- `config.yaml` — 双模块共享契约:`proxy.*`(port/upstream_url/inject_quotes)、`orca.*`(cdp_url/poll_interval_s)、`translator.*`(base_url/model/timeout_s/cache_ttl_days/cache_path/max_concurrency/fallback/free/free_timeout_s;默认零配置:`base_url` 空、`free: true`)、`server.log_level`。
 - `start.sh` — 首跑自举 + `/healthz` 就绪等待 + 9222 端口探测(提案 #7)+ trap 优雅退出。
 - `pyproject.toml`(uv workspace 根,虚拟)、`package.json`(npm workspaces 根)。
 - `checks/config.yaml`、`checks/config-browser.yaml` — 自检用替代配置(mock 上游端口等)。
@@ -83,7 +84,9 @@ omp -e packages/omp-bilingual/index.ts       # 本机加载 omp 扩展(需翻译
 
 ## Testing & QA
 
-- 无 pytest;自检即测试:`checks/orca-mockcdp.js`(daemon)、`checks/orca-browser.js`(inject.js 真浏览器)、`checks/proxy-selfcheck.py`(透传保真/围栏免疫/Anthropic 时序/缓存防污染)。全部自带 mock,断言用 `assert`。
+- 无 pytest;自检即测试:`checks/orca-mockcdp.js`(daemon)、`checks/orca-browser.js`(inject.js 真浏览器)、`checks/proxy-selfcheck.py`(透传保真/围栏免疫/Anthropic 时序/缓存防污染)、`checks/free-port.py`(免登录翻译的遮罩/还原/should_skip,对照 `checks/fixtures/upstream-mask-expected.json`)。全部离线自带 mock,断言用 `assert`。
 - 验收标准见提案"验收标准"节:三态控制条、300ms 补扫、1000ms 防抖、30 天缓存秒出、上游响应逐字节一致、CLI 历史零 `[译]`。
 - 改动透传/切段逻辑后必须重跑 proxy-selfcheck;改 inject.js 后重跑 orca-browser.js。
+- `checks/` 下的自检必须离线:配置里写 `free: false`(免登录档会打外网),`checks/orca-browser.js` 默认用自带假译文;要验真实翻译,设 `BSC_TRANSLATE_URL` 让它转发到真内核(第 D 步会换成真实译文断言)。
+- 改 `free.py` 后跑 `AGY_POWERTOOLS_DIR=<上游克隆> .venv/bin/python checks/free-port.py`:用 node 实时跑上游函数做对照,并刷新 `checks/fixtures/upstream-mask-expected.json`;没上游时用固定期望值。`BSC_LIVE=1` 才打真实免登录通道。`checks/astcheck.py <file>` 查未定义全局名与占位标记(写长文件后必跑)。
 - omp 扩展目前靠手动演示验证(隔离配置目录 + 假上游 + 字典翻译后端 + tmux 抓屏,零模型成本),尚未提升为 `checks/` 脚本。

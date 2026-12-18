@@ -71,3 +71,7 @@ aiThink2cn/
 - daemon 只在轮询状态翻转时记日志(Orca 没开是常态,否则每天约 4 万行)。
 - 验收靠 `checks/` 下三个自带 mock 的自检脚本,命令见 README。
 - omp 侧另验证了原生扩展路线(`packages/omp-bilingual`):不改 base_url,译文纯显示、不进模型历史;是否替换代理路线待定。
+- 翻译后端改为零配置默认:移植 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)(MIT)的免登录翻译
+  (`packages/translator-core/src/bsc_translator/free.py`:技术片段遮罩、微软 Edge / Google GTX 两个免密钥通道、占位符完整性审计、通道粘性),
+  作为候选链最后一档(模型 → 回退模型 → 免登录)。不移植其 Google HTML 通道(内嵌上游作者的第三方 API 密钥)。
+  上游 `tests/ai-assist.test.mjs` 的相关用例与 58 个边界样例固定为 `checks/fixtures/upstream-mask-expected.json`,由 `checks/free-port.py` 对照。

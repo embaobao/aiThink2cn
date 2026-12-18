@@ -17,8 +17,10 @@ orca:
   poll_interval_s: 2
 
 translator:
-  base_url: http://127.0.0.1:8000/v1  # OpenAI 兼容翻译后端(oMLX / Index-Translate / Qwen)
-  model: qwen3-8b
+  # 不配置也能用:模型档失败(或下面留空)时,最后一档是免登录的公共翻译(微软 Edge / Google),
+  # 移植自 WhiteBr1ck/agy-powertools(MIT)。想用自己的模型换更好的译文,再填 base_url / model。
+  base_url: ""                         # OpenAI 兼容翻译后端(oMLX / Index-Translate / Qwen);空 = 不用模型
+  model: ""
   api_key: ""
   timeout_s: 4                        # 熔断:超时丢弃译文,不写缓存
   cache_ttl_days: 30
@@ -29,6 +31,8 @@ translator:
     base_url: ""
     model: ""
     api_key: ""
+  free: true                           # 免登录公共翻译(不需要任何配置);false = 关闭
+  free_timeout_s: 8                    # 免登录通道单独计时(实测单通道 2-3s,换通道重试要留余量)
 
 server:
   log_level: info

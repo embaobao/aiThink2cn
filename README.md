@@ -55,7 +55,7 @@ omp 原生路线(可行性验证通过,见 `packages/omp-bilingual`):omp 扩展�
 │   │   └── src/bsc_proxy/server.py
 │   ├── omp-bilingual/      # omp 扩展(单文件 TS):正文与思考块下方显示译文,纯显示
 │   ├── translator-core/   # bsc-translator:翻译内核(XML 防劫持、SHA-256 30d SQLite 缓存、4s 熔断、输出侧校验)
-│   │   └── src/bsc_translator/translator.py
+│   │   └── src/bsc_translator/{translator.py,free.py}   # free.py = 免登录翻译(移植自 agy-powertools)
 │   └── orca-injector/     # daemon.js(CDP 发现、注入、心跳重注、热重载)+ inject.js(页面脚本)
 ├── assets/omp-bilingual/  # omp 扩展效果截图
 ├── checks/                # 可重复运行的自检(自带 mock 上游/CDP,无需真实模型)
@@ -66,6 +66,10 @@ omp 原生路线(可行性验证通过,见 `packages/omp-bilingual`):omp 扩展�
 ```
 
 ## 安装与启动
+
+**不需要配置任何翻译模型。** 默认走免登录的公共翻译(微软 Edge / Google,移植自
+[WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools),MIT):装完即可出中文。
+想用自己的模型换更好的译文,再填 `translator.base_url` / `model`。
 
 ```bash
 ./start.sh                 # 首跑自动 uv sync + npm install;此后直接起
@@ -90,11 +94,13 @@ node packages/orca-injector/daemon.js
 | `proxy.inject_quotes` | `false` | `false`(默认) = 流原样透传、译文打印到代理 stdout(经 `start.sh` 启动即 `logs/proxy.log`;零污染,CLI 历史不含译文);`true` = 实验开关,`[译]` 引用块注入响应流(行内阅读,但译文会进入客户端对话历史) |
 | `orca.cdp_url` | `http://127.0.0.1:9222` | Orca `--remote-debugging-port` |
 | `orca.poll_interval_s` | `2` | CDP 轮询间隔 |
-| `translator.base_url` / `model` | `http://127.0.0.1:8000/v1` / `qwen3-8b` | OpenAI 兼容翻译后端(本地 oMLX / Index-Translate / Qwen 等) |
+| `translator.base_url` / `model` | 空 | OpenAI 兼容翻译后端(本地 oMLX / Index-Translate / Qwen 等);空 = 不用模型,直接走下面的免登录翻译 |
 | `translator.timeout_s` | `4` | 熔断:超时丢弃译文、不写缓存 |
 | `translator.cache_ttl_days` | `30` | 缓存有效期(SHA-256(model+text) 为键) |
 | `translator.max_concurrency` | `4` | 并发翻译上限(每个通道内按段落顺序发射) |
 | `translator.fallback.*` | 空 | 可选回退后端(OpenAI 兼容);`base_url` 空 = 禁用;主后端连接异常 / 超时 / 非 200 / 校验拒绝时启用 |
+| `translator.free` | `true` | 免登录公共翻译(微软 Edge / Google,不需要任何配置),作为最后一档;`false` = 关闭 |
+| `translator.free_timeout_s` | `8` | 免登录通道单独计时 |
 | `server.log_level` | `info` | uvicorn 日志级别 |
 
 环境变量 `BSC_CONFIG` 指向替代配置文件;相对 `cache_path` 相对该文件目录解析。
@@ -127,6 +133,11 @@ omp -e packages/omp-bilingual/index.ts                   # 或 omp plugin link p
 
 ## 翻译显示行为
 
+- **翻译后端的三档**(依次尝试,命中即止):`translator.base_url` 配的模型 → `translator.fallback` 配的回退模型 →
+  免登录公共翻译(`translator.free`)。前两档留空就是零配置。
+- **免登录翻译**(移植自 agy-powertools):翻译前先把代码块、行内代码、URL、路径、文件名、参数、标识符换成 `{{n}}`
+  占位符,译后还原;占位符没全部还原就判定这次翻译不完整,换下一个通道重试。两个通道(微软 Edge、Google GTX)
+  都不需要密钥;上次成功的通道 10 分钟内优先。
 - **防劫持**:译文请求以 `<source_text>` 标签包裹原文,系统提示词写死「无感情机器翻译引擎」;
   原文内闭合标签用零宽空格中和;输出侧再校验(拒答话术、围栏包裹、标签泄漏、JSON/tool 形态、过短或无汉字)后才写缓存。
 - **防污染**:仅 HTTP 200 + 非空 + 过校验(含目标文字/英文残留校验)才入缓存;超时/断流/拒答静默放行原文。
@@ -140,7 +151,8 @@ omp -e packages/omp-bilingual/index.ts                   # 或 omp plugin link p
 ## 排障
 
 - `curl -s http://127.0.0.1:18080/healthz` → `{"ok": true}` 即代理活。
-- 译文全空:翻译后端没起(看 `translator.base_url`)、超时(4s 熔断)、或输出被校验拒掉(看 `logs/proxy.log`)。
+- 译文全空:免登录通道连不上(需要能访问 `edge.microsoft.com` / `translate.googleapis.com`)、配了模型但没起
+  (看 `translator.base_url`)、超时(模型档 4s 熔断,免登录档 `free_timeout_s`)、或输出被校验拒掉(看 `logs/proxy.log`)。
 - Orca 无控制条:9222 没监听(`logs/daemon.log` 轮询无 target);或 Orca 不支持该启动参数。
 - 缓存库:`data/translate-cache.db`(30 天 TTL,读时校验,打开与每第 100 次写时清理过期行)。
 - 想让 `[译]` 不进入 CLI 对话历史:`proxy.inject_quotes: false`。
@@ -153,6 +165,7 @@ omp -e packages/omp-bilingual/index.ts                   # 或 omp plugin link p
 node checks/orca-mockcdp.js        # mock CDP:发现、注入表达式、心跳重注、优雅退出
 node checks/orca-browser.js        # headless Chrome 真页面:注入、过滤、补扫、防抖、三态(需本机 Chrome)
 .venv/bin/python checks/proxy-selfcheck.py   # mock 双协议上游:切段状态机/透传保真/围栏免疫/Anthropic 时序/缓存防污染/回退
+.venv/bin/python checks/free-port.py         # 免登录翻译:遮罩/还原/should_skip 对照上游 agy-powertools 的固定期望值
 ```
 
-三者自带 mock,不需要真实模型或 Orca;运行产物写 `.work/`。
+四者都离线自带 mock,不需要真实模型或 Orca;运行产物写 `.work/`。

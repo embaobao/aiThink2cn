@@ -38,6 +38,8 @@ const PAGE = `<!doctype html><html><head><title>bsc test</title></head><body><di
 </div></body></html>`;
 
 const requests = [];
+// BSC_TRANSLATE_URL:设了就把 /translate 转发给真实翻译内核(验证免登录引擎等),否则用下面的假译文
+const REAL_TRANSLATE_URL = process.env.BSC_TRANSLATE_URL;
 const server = http.createServer((req, res) => {
   if (req.method === "GET" && req.url === "/page.html") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -49,6 +51,15 @@ const server = http.createServer((req, res) => {
     return req.on("end", () => {
       const { text } = JSON.parse(body);
       requests.push(text);
+      if (REAL_TRANSLATE_URL) {
+        const reply = (status, payload) => {
+          res.writeHead(status, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(payload));
+        };
+        fetch(REAL_TRANSLATE_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }) })
+          .then(async (up) => reply(up.status, await up.json()), (err) => reply(502, { zh: null, error: String(err) }));
+        return;
+      }
       const count = requests.filter((t) => t === text).length;
       const zh = text.includes("FAILONCE") && count === 1 ? null : `译文<${text.slice(0, 12)}>`;
       res.writeHead(200, { "Content-Type": "application/json" });
@@ -61,6 +72,16 @@ const server = http.createServer((req, res) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function step(name) {
   console.log(`\n=== ${name} ===`);
+}
+// 等在途翻译落定:卡片数连续 3 秒不再变(真实译文 2-3s 才回;假译文模式不需要);ev 由 connect() 返回
+async function settleCards(ev) {
+  let last = -1;
+  for (let stable = 0, i = 0; i < 60 && stable < 3; i++) {
+    await sleep(1000);
+    const c = await ev(CARD_COUNT);
+    stable = c === last ? stable + 1 : 0;
+    last = c;
+  }
 }
 function waitFor(pred, label, timeoutMs = 10000) {
   const t0 = Date.now();
@@ -189,27 +210,47 @@ async function main() {
   await waitFor(() => ev(hasCard("cv")), "cv card after scroll", 15000);
 
   step("B. MutationObserver + 逐元素防抖:流式分片只发 1 次请求");
-  await ev(append("stream", "STREAM start"));
-  await ev(`(() => { const p = document.getElementById("stream"); let n = 0; const t = setInterval(() => { p.textContent += " chunk" + (++n); if (n >= 8) clearInterval(t); }, 200); return true; })()`);
+  // 真实翻译模式下分片要有可译的自然语言(纯标识符不会被翻译,卡片不会出现)
+  const STREAM_HEAD = REAL_TRANSLATE_URL ? "STREAM start the daemon keeps watching this paragraph while" : "STREAM start";
+  const STREAM_TAIL = REAL_TRANSLATE_URL ? " it grows longer " : " chunk";
+  await ev(append("stream", STREAM_HEAD));
+  await ev(`(() => { const p = document.getElementById("stream"); let n = 0; const t = setInterval(() => { p.textContent += "${STREAM_TAIL}" + (++n); if (n >= 8) clearInterval(t); }, 200); return true; })()`);
   await waitFor(async () => requests.some((t) => t.startsWith("STREAM start")), "stream translated", 15000);
-  await sleep(1500);
+  if (REAL_TRANSLATE_URL) {
+    await waitFor(() => ev(hasCard("stream")), "stream card inserted (real translation)", 20000); // 真实翻译 2-3s,不能按假译文固定等
+  } else {
+    await sleep(1500);
+  }
   assert.strictEqual(requests.filter((t) => t.startsWith("STREAM start")).length, 1, "translated exactly once, after text stopped changing");
   assert.ok(await ev(hasCard("stream")), "stream card inserted");
 
   step("C. 文本变化 -> 原地更新卡片");
   const beforeC = await ev(CARD_COUNT);
   await ev(`document.getElementById("en1").textContent = "Updated English sentence that is still long enough to be translated properly."; true`);
-  await waitFor(() => ev(`document.querySelector("#en1 + .bilingual-zh")?.textContent.includes("Updated Eng")`), "card text updated");
+  // 假译文含原文片段;真实译文只要求卡片换了内容且仍是译文(非空、含汉字)
+  await waitFor(
+    () => ev(REAL_TRANSLATE_URL
+      ? `(() => { const t = document.querySelector("#en1 + .bilingual-zh")?.textContent ?? ""; return /Updated English/.test(t) === false && /[\\u4e00-\\u9fff]/.test(t); })()`
+      : `document.querySelector("#en1 + .bilingual-zh")?.textContent.includes("Updated Eng")`),
+    "card text updated",
+  );
   assert.strictEqual(await ev(CARD_COUNT), beforeC, "no extra card");
 
-  step("D. zh 为空 -> 不插卡;下次 rescan(click)重试一次后成功");
-  await ev(append("fail", "FAILONCE paragraph that the mock translator rejects the very first time."));
-  await waitFor(() => requests.some((t) => t.startsWith("FAILONCE")), "first attempt");
-  await sleep(800);
-  assert.ok(!(await ev(hasCard("fail"))), "no card while zh is null");
-  await ev(`document.body.click(); true`);
-  await waitFor(() => ev(hasCard("fail")), "card after retry", 15000);
-  assert.strictEqual(requests.filter((t) => t.startsWith("FAILONCE")).length, 2, "exactly one retry");
+  if (REAL_TRANSLATE_URL) {
+    step("D. 新段落 -> 真实内核译文入卡");
+    await ev(append("fail", "The daemon reconnects on its own after the browser restarts the page."));
+    await waitFor(() => ev(hasCard("fail")), "card for the new paragraph", 20000);
+    assert.ok(await ev(`(() => { const t = document.querySelector("#fail + .bilingual-zh")?.textContent ?? ""; return !t.includes("daemon reconnects") && /[\\u4e00-\\u9fff]/.test(t); })()`), "card holds a real translation");
+  } else {
+    step("D. zh 为空 -> 不插卡;下次 rescan(click)重试一次后成功");
+    await ev(append("fail", "FAILONCE paragraph that the mock translator rejects the very first time."));
+    await waitFor(() => requests.some((t) => t.startsWith("FAILONCE")), "first attempt");
+    await sleep(800);
+    assert.ok(!(await ev(hasCard("fail"))), "no card while zh is null");
+    await ev(`document.body.click(); true`);
+    await waitFor(() => ev(hasCard("fail")), "card after retry", 15000);
+    assert.strictEqual(requests.filter((t) => t.startsWith("FAILONCE")).length, 2, "exactly one retry");
+  }
 
   step("E. 模式切换 zh / off / bi");
   await ev(`window.__BSC__.setMode("zh"); true`);
@@ -252,6 +293,7 @@ async function main() {
   assert.strictEqual(await ev(`[...document.querySelectorAll(".bilingual-zh")].filter((c) => !c.__bscTarget.isConnected).length`), 0);
 
   step("G. 页面重载 -> 心跳发现 __BSC__ 丢失并重注入;模式从 localStorage 恢复");
+  if (REAL_TRANSLATE_URL) await settleCards(ev);
   await ev(`window.__BSC__.setMode("zh"); true`);
   await ev(`setTimeout(() => location.reload(), 10); true`);
   await waitFor(() => ev("!window.__BSC__"), "page reloaded (__BSC__ gone)", 15000); // 先确认真的重载了
@@ -259,6 +301,7 @@ async function main() {
   assert.strictEqual(await ev("window.__BSC__.mode"), "zh", "mode persisted");
   // Chrome 会恢复滚动位置,#cv 可能已在视口内,所以只断言下限;折叠的 details 内容仍不翻
   await waitFor(async () => (await ev(CARD_COUNT)) >= 3, "cards after reload", 15000);
+  if (REAL_TRANSLATE_URL) await settleCards(ev); // 重载会重建页面(F 步删掉的元素也回来),不比数量,只等译文落定
   const after = await ev(`(() => ({ cards: ${CARD_COUNT}, hidden: [...document.querySelectorAll(".bilingual-zh")].filter((c) => c.__bscTarget.classList.contains("bsc-hidden-zh-src")).length, late: ${hasCard("late")} }))()`);
   assert.strictEqual(after.hidden, after.cards, "zh mode applied to every re-created card");
   assert.ok(!after.late, "closed details still skipped after reload");

@@ -17,6 +17,8 @@ import aiosqlite
 import httpx
 import yaml
 
+from . import free
+
 log = logging.getLogger("bsc.translator")
 
 # 抗劫持系统提示词(与方案约定逐字一致)
@@ -35,6 +37,8 @@ DEFAULTS: dict[str, Any] = {
         "cache_path": "data/translate-cache.db",
         "max_concurrency": 4,
         "fallback": {"base_url": "", "model": "", "api_key": ""},
+        "free": True,  # 最后一档:免登录公共翻译(不需要任何配置);false = 关闭
+        "free_timeout_s": 8,  # 免登录通道单独计时(实测单通道 2-3s,换通道重试要留余量)
     },
     "server": {"log_level": "info"},
 }
@@ -160,22 +164,33 @@ class Translator:
         """返回 (译文, 是否命中缓存)。"""
         if not text.strip():
             return None, False
+        budget = self.timeout + (float(self.cfg["free_timeout_s"]) if self.cfg.get("free", True) else 0)
         try:
-            return await asyncio.wait_for(self._translate(text), self.timeout)
+            return await asyncio.wait_for(self._translate(text), budget)
         except Exception as e:  # 熔断 / 网络 / 解析失败都只是"这一段没译出来"
             log.debug("translate failed (%s): %r", type(e).__name__, e)
             return None, False
 
     async def _translate(self, text: str) -> tuple[str | None, bool]:
         fb = self.cfg["fallback"]
-        backends = [(self.cfg, self.cfg["model"])]
+        backends = [(self.cfg, self.cfg["model"])] if self.cfg["base_url"] else []  # base_url 为空 = 不配模型,直接走后面几档
         if fb["base_url"]:
             backends.append((fb, fb["model"] or self.cfg["model"]))
+        if self.cfg.get("free", True):
+            backends.append((None, "free"))
         for backend, model in backends:
             key = cache_key(model, text)
             hit = await self.cache.get(key)
             if hit is not None:
                 return hit, True
+            if backend is None:  # 免登录档:不需要 base_url / model,也不走模型输出的守卫
+                zh = await free.translate_free(text, self.client, timeout_s=float(self.cfg["free_timeout_s"]))
+                # translate_free 在「已是目标语言」「占位符被吃掉」时会原样返回原文:那不是译文,
+                # 不能当译文缓存和展示;只接受确实变了且含汉字的结果
+                zh = zh if zh and zh.strip() != text.strip() and _HAN.search(zh) else None
+                if zh:
+                    await self.cache.put(key, model, zh)
+                return (zh, False) if zh else (None, False)
             try:
                 zh = await self._request(backend, model, text)
             except httpx.HTTPError as e:  # 连接被拒 / 握手失败 / 读超时:这一档失败就试下一档
