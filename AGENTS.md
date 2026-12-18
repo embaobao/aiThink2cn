@@ -7,6 +7,7 @@ Bilingual-Sidecar(aiThink2cn):零侵入中英双语外挂套件,monorepo 维护�
 - `packages/cli-sidecar-proxy`(bsc-proxy):omp / Hermes CLI 的 :18080 透明 SSE 旁路代理,OpenAI(`/v1/chat/completions`)+ Anthropic(`/v1/messages`)双协议;上游流原样透传,围栏外段落异步送翻译,译文旁路显示或按开关回注流。
 - `packages/orca-injector`:macOS Orca 桌面端;daemon 轮询 CDP :9222 发现 page target 并 WebSocket 注入 `inject.js`(DOM 旁路 + 三态悬浮条)。
 - `packages/translator-core`(bsc-translator):唯一翻译内核 —— `<source_text>` XML 防劫持提示词、输出侧守卫、SHA-256(model+text) 30 天 SQLite 缓存、4s 熔断;经代理 `POST /translate` 对 Node 侧暴露。
+- `packages/omp-bilingual`:omp 原生扩展(可行性验证)——不改 base_url,用 omp 的纯显示渲染器在正文/思考块下方显示译文;是否替换代理路线待定。
 
 零污染原则:不改发往上游的 Prompt/参数/工具定义;CLI 默认 `inject_quotes: false`(译文只打代理 stdout,不进客户端历史)。设计核实与优化提案见 `docs/reviews/2026-12-18-bilingual-sidecar-架构核实.md`、`docs/proposals/2026-12-18-bilingual-sidecar-优化提案.md`。
 
@@ -20,16 +21,19 @@ flowchart LR
   K --> C[(SQLite 30d)]
   D[daemon.js] -->|CDP ws :9222| O[Orca 页面]
   O -->|inject.js POST /translate| P
+  X[omp-bilingual 扩展] -->|POST /translate| P
 ```
 
 - CLI 流:`_Stream` 基类切段(围栏状态机 + tool_calls/tool_use 免疫)→ `Semaphore(4)` 并发翻译 → `asyncio.Event` 链保证每个通道内按段落顺序发射(通道间不保证);Anthropic 在 `content_block_stop`/`message_delta`/`message_stop` 前 hold 待译段落,保证 `message_stop` 最后,thinking 块的 `signature_delta` 也先等译文(它必须是该块最后一个 delta)。非流式响应纯透传。
 - Orca 流:daemon 心跳(~5s `Runtime.evaluate` 读 `window.__BSC__.v`)检测页面重载重注;`fs.watchFile` 热重载 inject.js/config.yaml;inject.js 内 MutationObserver + click/toggle 300ms 补扫、1000ms 流式防抖、模式存 `localStorage["bsc-mode"]`。
+- omp 扩展流:`registerAssistantTextRenderer`(返回要画的 markdown;受 `extensionRenderers.assistantText` 控制,扩展在用户未显式配置时用 `lookup(...).override` 在内存打开)与 `registerAssistantThinkingRenderer`(返回 rows 对象);译文缓存 `done` / 在途 `jobs` 两个 Map,译出后 `ctx.ui.rerenderMessage` / `requestRender()` 重画。
 
 ## Key Directories
 
 - `packages/cli-sidecar-proxy/src/bsc_proxy/server.py` — FastAPI 双协议透传 + `/translate` + `/healthz`;`main()` 为 console script `bsc-proxy` 入口。
 - `packages/translator-core/src/bsc_translator/translator.py` — 内核:`load_config` / `wrap_source` / `guard` / `cache_key` / `Cache` / `Translator`;`__init__.py` 再导出。
 - `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本(CommonJS / 浏览器 IIFE)。
+- `packages/omp-bilingual/index.ts` — omp 扩展(单文件 TS,零 npm 依赖;`package.json` 的 `omp.extensions` 供 `omp plugin link`)。
 - `checks/` — 可重复自检,自带 mock(无需真实模型或 Orca)。
 - `docs/proposals/`、`docs/reviews/` — 提案与核实报告;`config.yaml` 根级统一配置;`logs/`、`data/` 运行产物(gitignore)。
 
@@ -37,13 +41,14 @@ flowchart LR
 
 ```bash
 uv sync                          # 根 .venv;uv workspace 成员可编辑安装(勿用 pip)
-npm install                      # 根 node_modules(npm workspaces,仅 orca-injector)
+npm install                      # 根 node_modules(npm workspaces:orca-injector + omp-bilingual)
 ./start.sh                       # 一键:代理 + daemon;首跑自举依赖;Ctrl+C 优雅退出;日志 logs/
 .venv/bin/bsc-proxy              # 单起代理(或 .venv/bin/python -m bsc_proxy.server)
 node packages/orca-injector/daemon.js
 node checks/orca-mockcdp.js      # mock CDP 自检
 node checks/orca-browser.js      # headless Chrome 真页面自检(需本机 Chrome)
 .venv/bin/python checks/proxy-selfcheck.py   # mock 双协议上游集成自检
+omp -e packages/omp-bilingual/index.ts       # 本机加载 omp 扩展(需翻译内核在 :18080)
 ```
 
 配置:`config.yaml`(根);`BSC_CONFIG` 环境变量覆盖路径;相对 `cache_path` 相对该配置文件目录解析。
@@ -60,6 +65,7 @@ node checks/orca-browser.js      # headless Chrome 真页面自检(需本机 Chr
 - 缓存键:`sha256(model + "\x00" + text.strip())`;TTL 读时校验,开库与每第 100 次写时 prune。
 - JS:daemon CommonJS(`ws` + `js-yaml`,无其他依赖);inject.js 浏览器 IIFE、`window.__BSC__` 幂等守卫;常量(防抖 1000ms、补扫 300ms、汉字阈值 4、最短长度 24)集中在文件头。
 - daemon 的单次 CDP 调用有 5s 超时(`SEND_TIMEOUT_MS`),失败/超时都清 `pending`;热重载去抖累积窗口内所有变更原因,`inject.js` 与 `config.yaml` 同时改也会重注入。
+- omp 扩展由 omp 内置的 Bun 运行:扫描加载只认 `.ts` / `.js`,不用 JSX,显示内容用 rows 对象;Bun 的正则不支持 `East_Asian_Width`,宽字符按码位区间做数值比较(别手抄 `\u` 转义);后台定时器只用 `ctx.setTimeout`(裸定时器抛错会拖垮整个会话)。
 - 注释与文档用中文,标识符/命令/路径英文;非显然的"为什么"才注释。
 
 ## Important Files
@@ -72,7 +78,7 @@ node checks/orca-browser.js      # headless Chrome 真页面自检(需本机 Chr
 ## Runtime/Tooling Preferences
 
 - Python ≥3.10,包管理只用 `uv`(workspace 可编辑安装);`requirements.txt` 仅作 pip 回退镜像,改依赖时与 `pyproject.toml` 同步。
-- Node ≥18(全局 fetch);npm workspaces;orca-injector 依赖仅 `ws` + `js-yaml`。
+- Node ≥18(全局 fetch);npm workspaces;orca-injector 依赖仅 `ws` + `js-yaml`;omp-bilingual 零依赖。omp 扩展 API 以本机 omp 19.8 为准。
 - 代理端口 18080、CDP 9222(检查脚本另用 9333/18081 避开)。
 
 ## Testing & QA
@@ -80,3 +86,4 @@ node checks/orca-browser.js      # headless Chrome 真页面自检(需本机 Chr
 - 无 pytest;自检即测试:`checks/orca-mockcdp.js`(daemon)、`checks/orca-browser.js`(inject.js 真浏览器)、`checks/proxy-selfcheck.py`(透传保真/围栏免疫/Anthropic 时序/缓存防污染)。全部自带 mock,断言用 `assert`。
 - 验收标准见提案"验收标准"节:三态控制条、300ms 补扫、1000ms 防抖、30 天缓存秒出、上游响应逐字节一致、CLI 历史零 `[译]`。
 - 改动透传/切段逻辑后必须重跑 proxy-selfcheck;改 inject.js 后重跑 orca-browser.js。
+- omp 扩展目前靠手动演示验证(隔离配置目录 + 假上游 + 字典翻译后端 + tmux 抓屏,零模型成本),尚未提升为 `checks/` 脚本。

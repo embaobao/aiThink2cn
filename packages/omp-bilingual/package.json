@@ -1,0 +1,10 @@
+{
+  "name": "bsc-omp-bilingual",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bilingual-Sidecar omp extension: display-only Chinese translations under assistant text and thinking blocks",
+  "type": "module",
+  "omp": {
+    "extensions": ["./index.ts"]
+  }
+}

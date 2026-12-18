@@ -25,6 +25,7 @@ flowchart LR
   P -->|inject_quotes: 流内 [译] 引用块<br/>否则: 代理 stdout| U
   D[orca-injector daemon] -->|CDP ws :9222| O[Orca 页面]
   O -->|POST /translate| P
+  X[omp-bilingual 扩展] -->|POST /translate| P
 ```
 
 CLI 侧:代理把上游 SSE 逐行透传;代码围栏(``` ``` ```)内部与 `tool_calls` / `tool_use` 载荷不缓冲、不翻译;
@@ -36,6 +37,10 @@ Orca 侧:daemon 轮询 `http://127.0.0.1:9222/json`,对每个 page target 建 We
 页面内 MutationObserver + click/toggle 补扫(1000ms 流式防抖 / 300ms 补扫延迟),右下角三态悬浮条
 (双语对照 / 仅看译文 / 已关闭)。页面重载自动重注。
 
+omp 原生路线(可行性验证通过,见 `packages/omp-bilingual`):omp 扩展用 `registerAssistantTextRenderer` /
+`registerAssistantThinkingRenderer` 在正文段落和思考块下方显示译文。这是 omp 的纯显示契约——会话、`/export`、
+发给模型的上下文都保持原文,不需要把 base_url 指到代理;译文同样取自 `POST /translate`。
+
 ## 目录结构
 
 ```text
@@ -43,16 +48,19 @@ Orca 侧:daemon 轮询 `http://127.0.0.1:9222/json`,对每个 page target 建 We
 ├── config.yaml            # 统一配置(两模块共享;BSC_CONFIG 可覆盖路径)
 ├── start.sh               # 一键启动(venv/npm 首跑自举;Ctrl+C 优雅退出)
 ├── pyproject.toml         # uv workspace 根([tool.uv.workspace] members = packages/*)
-├── package.json           # npm workspaces 根(仅 orca-injector)
+├── package.json           # npm workspaces 根(orca-injector + omp-bilingual)
 ├── packages/
 │   ├── cli-sidecar-proxy/ # bsc-proxy:双协议 SSE 透传 + 旁路翻译 + /translate + /healthz
 │   │   ├── requirements.txt
 │   │   └── src/bsc_proxy/server.py
+│   ├── omp-bilingual/      # omp 扩展(单文件 TS):正文与思考块下方显示译文,纯显示
 │   ├── translator-core/   # bsc-translator:翻译内核(XML 防劫持、SHA-256 30d SQLite 缓存、4s 熔断、输出侧校验)
 │   │   └── src/bsc_translator/translator.py
 │   └── orca-injector/     # daemon.js(CDP 发现、注入、心跳重注、热重载)+ inject.js(页面脚本)
+├── assets/omp-bilingual/  # omp 扩展效果截图
 ├── checks/                # 可重复运行的自检(自带 mock 上游/CDP,无需真实模型)
 ├── docs/reviews/          # 架构核实报告
+├── docs/proposals/        # 优化提案与实施记录
 ├── logs/                  # 运行日志(gitignore)
 └── data/                  # SQLite 缓存库(gitignore)
 ```
@@ -105,6 +113,18 @@ node packages/orca-injector/daemon.js
    ```
    代码块与工具调用原速无损;英文思考与说明段落后跟出 `[译]` 中文行。
 
+omp 另有不改 base_url 的原生路线:
+
+```bash
+.venv/bin/bsc-proxy                                      # 或 ./start.sh:翻译内核要在跑
+omp -e packages/omp-bilingual/index.ts                   # 或 omp plugin link packages/omp-bilingual
+```
+
+内核地址可用 `BSC_TRANSLATE_URL` 改(默认 `http://127.0.0.1:18080/translate`)。效果(零成本演示:
+假上游 + 字典翻译后端,tmux 抓屏原样上色):
+
+![omp 扩展:正文段落与思考块下方的译文](assets/omp-bilingual/omp-tui-demo.png)
+
 ## 翻译显示行为
 
 - **防劫持**:译文请求以 `<source_text>` 标签包裹原文,系统提示词写死「无感情机器翻译引擎」;
@@ -114,6 +134,8 @@ node packages/orca-injector/daemon.js
   `pre / code / textarea / input / kbd / samp / contenteditable`、≥4 连续汉字节点、<24 字符节点;嵌套取最外层。
 - **三态**:`双语对照`(默认,原文下插入紫边灰卡 `.bilingual-zh`)/ `仅看译文`(隐藏原文)/ `已关闭`;
   模式存 `localStorage["bsc-mode"]`。
+- **omp 扩展**:正文按空行切段(代码围栏不译),每段下跟 `> [译]` 引用块;思考块下方追加 `│ 译` 行;
+  已是中文(≥4 连续汉字)或没有英文单词的段落不送翻译;流式中的最后一段等回复结束才译。
 
 ## 排障
 
@@ -123,6 +145,7 @@ node packages/orca-injector/daemon.js
 - 缓存库:`data/translate-cache.db`(30 天 TTL,读时校验,打开与每第 100 次写时清理过期行)。
 - 想让 `[译]` 不进入 CLI 对话历史:`proxy.inject_quotes: false`。
 - daemon 日志出现 `Runtime.evaluate timed out`:Orca 页面卡死或停在 DevTools 断点,恢复后自动续上。
+- omp 里看不到译文:扩展没加载(`omp -e packages/omp-bilingual/index.ts`),或翻译内核没起(`:18080/translate`)。
 
 ## 测试与验证
 

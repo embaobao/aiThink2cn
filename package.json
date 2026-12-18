@@ -3,7 +3,8 @@
   "private": true,
   "description": "Bilingual-Sidecar: zero-intrusion EN->CN bilingual translation sidecar suite (monorepo root)",
   "workspaces": [
-    "packages/orca-injector"
+    "packages/orca-injector",
+    "packages/omp-bilingual"
   ],
   "engines": {
     "node": ">=18"
