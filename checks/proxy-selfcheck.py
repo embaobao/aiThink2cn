@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 import httpx
-from bsc_proxy.server import _Channel
+from bsc_proxy.server import AnthropicStream, _Channel
 from bsc_translator import Translator, guard
 
 HERE = Path(__file__).resolve().parent
@@ -44,7 +44,7 @@ translator:
   base_url: http://127.0.0.1:{MOCK_PORT}/translator/v1
   model: mock-translator
   api_key: ""
-  timeout_s: 0.5
+  timeout_s: 1.5  # 熔断预算:0.5s 在 CI runner 上偶发不够(正常请求被误伤 → r1 为 null 而 r2 命中缓存);mock 的 HANG 是 2s,1.5s 仍能触发熔断
   cache_ttl_days: 30
   cache_path: cache-selfcheck.db
   max_concurrency: 4
@@ -66,7 +66,7 @@ translator:
   base_url: http://127.0.0.1:{MOCK_PORT}/translator/v1
   model: mock-translator
   api_key: ""
-  timeout_s: 0.5
+  timeout_s: 1.5  # 熔断预算:0.5s 在 CI runner 上偶发不够(正常请求被误伤 → r1 为 null 而 r2 命中缓存);mock 的 HANG 是 2s,1.5s 仍能触发熔断
   cache_ttl_days: 30
   cache_path: cache-selfcheck.db
   max_concurrency: 4
@@ -180,6 +180,84 @@ def run_segmenter_checks() -> None:
     check("fence state reset by flush", stub.subs[-1] == "Fed again after flush", str(stub.subs[-1:]))
 
 
+def run_dispatch_checks() -> None:
+    """不起服务:Anthropic 流在**各种分批形态**下译文都落在正确的块、且在 signature_delta 之前。
+
+    TCP 会把多行合成一批,CI 的 Linux 上尤其常见(本机 macOS 几乎每批一行,从不触发):
+    - delta 与 content_block_stop 同批:结束事件之前的 delta 没喂进 channel 就 seal → 译文落到下一个块
+    - signature_delta 是 content_block_delta 的一种:必须在它之前等译文(它是 thinking 块的最后一个 delta)
+    直接驱动 AnthropicStream.run(),确定性、不依赖时序。
+    """
+    import proxy_mocks as m
+
+    def sse(obj: dict) -> bytes:
+        return f"event: {obj['type']}\ndata: {json.dumps(obj)}\n\n".encode()
+
+    class FakeTranslator:
+        async def translate_rid(self, text: str, rid: str = "") -> tuple[str, bool]:
+            await asyncio.sleep(0.02)
+            return f"译:{text[:8]}", False
+
+    class Chunks(httpx.AsyncByteStream):
+        def __init__(self, chunks: list[bytes]) -> None:
+            self.chunks = chunks
+
+        def __aiter__(self):
+            async def gen():
+                for c in self.chunks:
+                    yield c
+
+            return gen()
+
+        async def aclose(self) -> None:
+            return None
+
+    ev = m.ANTHROPIC_EVENTS
+    n_think, n_text = len(m.ANTHROPIC_THINKING_PARAS), len(m.ANTHROPIC_TEXT_PARAS)
+    shapes = {
+        "每事件一批(本机形态)": [sse(e) for e in ev],
+        "thinking#2+signature+stop 同批": [sse(e) for e in ev[:3]] + [b"".join(sse(e) for e in ev[3:6])] + [sse(e) for e in ev[6:]],
+        "signature+stop+下一块 start 同批": [sse(e) for e in ev[:4]] + [b"".join(sse(e) for e in ev[4:7])] + [sse(e) for e in ev[7:]],
+        "text_delta+stop 同批": [sse(e) for e in ev[:7]] + [b"".join(sse(e) for e in ev[7:9])] + [sse(e) for e in ev[9:]],
+        "整个流一批": [b"".join(sse(e) for e in ev)],
+    }
+    for label, chunks in shapes.items():
+        resp = httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Chunks(chunks))
+        events = []
+
+        async def drive() -> None:
+            async for c in AnthropicStream(resp, FakeTranslator(), inject=True).run():  # type: ignore[arg-type]
+                for line in c.decode().splitlines():
+                    if line.startswith("data:"):
+                        events.append(json.loads(line[5:]))
+
+        asyncio.run(drive())
+        open_blocks, signed, quotes, kinds = set(), set(), [], []
+        for o in events:
+            t = o.get("type")
+            if t == "content_block_start":
+                open_blocks.add(o.get("index"))
+            elif t == "content_block_stop":
+                open_blocks.discard(o.get("index"))
+            elif t == "content_block_delta":
+                d = o.get("delta") or {}
+                if d.get("type") == "signature_delta":
+                    signed.add(o.get("index"))
+                body = d.get("text") or d.get("thinking") or ""
+                if "[译]" in body:
+                    quotes.append((o.get("index"), d.get("type"), o.get("index") in open_blocks, o.get("index") not in signed))
+            kinds.append(t)
+        think = [q for q in quotes if q[1] == "thinking_delta"]
+        text = [q for q in quotes if q[1] == "text_delta"]
+        ok = (
+            len(think) == n_think and len(text) == n_text
+            and all(q[0] == 0 for q in think) and all(q[0] == 1 for q in text)  # 落在自己的块里
+            and all(q[2] for q in quotes) and all(q[3] for q in quotes)  # 块还开着;在 signature 之前
+            and kinds and kinds[-1] == "message_stop"
+        )
+        check(f"anthropic dispatch[{label}]: 译文 {len(quotes)}/{n_think + n_text} 段落对块、在 signature 前、stop 最后", ok, f"{quotes}")
+
+
 def run_kernel_checks() -> None:
     """不起服务:守卫不误杀正常译文;主后端连不上(连接被拒)要走回退。"""
     check("guard keeps a translation starting with 以下是", guard("以下是修复方案。") == "以下是修复方案。")
@@ -244,6 +322,7 @@ def main() -> int:
     (SCRATCH / "cache-kernel.db").unlink(missing_ok=True)
     run_kernel_checks()
     run_segmenter_checks()
+    run_dispatch_checks()
     run_migration_check()
     mock = mocks.start(MOCK_PORT)
     log1, log2 = SCRATCH / "proxy-inject.log", SCRATCH / "proxy-bypass.log"

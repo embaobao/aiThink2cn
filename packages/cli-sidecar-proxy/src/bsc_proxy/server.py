@@ -268,12 +268,28 @@ class AnthropicStream(_Stream):
 
     async def pre(self, objs: list[dict], done: bool) -> None:
         # signature_delta 必须是 thinking 块的最后一个 delta:译文要先落进块里,它才放行
-        signed = any((obj.get("delta") or {}).get("type") == "signature_delta" for obj in objs)
-        if signed or done or any(obj.get("type") in self.HOLD for obj in objs):
-            await self.seal(hold=self.inject)  # 块/消息结束前等在途译文,译文才落在自己的块里
+        # 同一批里可能既有 delta 又有结束事件(TCP 把多行合在一起,CI 的 Linux 上常见):
+        # 结束事件**之前**的 delta 要先喂进 channel 再 seal,否则这段文字还没提交翻译就"块已关闭",译文落到下一个块
+        seen_hold = False
+        for obj in objs:
+            kind = obj.get("type")
+            is_signature = (obj.get("delta") or {}).get("type") == "signature_delta"
+            if is_signature:
+                await self.seal(hold=self.inject)  # 签名必须是 thinking 块的最后一个 delta:它之前先等译文
+            elif kind == "content_block_delta" and not seen_hold:
+                self.handle(obj)  # 本批先到的 delta:先喂进去,seal 时它才在 pending 里
+                obj["_bsc_fed"] = True
+            elif kind in self.HOLD and not seen_hold:
+                seen_hold = True
+                await self.seal(hold=self.inject)  # 块/消息结束前等在途译文,译文才落在自己的块里
+        if done:
+            await self.seal(hold=self.inject)
 
     def handle(self, obj: dict) -> None:
         kind, idx = obj.get("type"), obj.get("index")
+        if obj.get("_bsc_fed"):  # pre() 已经喂过的 delta:只清标记,不重复喂
+            obj["_bsc_fed"] = False
+            return
         if kind == "content_block_start":
             self.next_index = max(self.next_index, idx + 1)
             block = obj.get("content_block") or {}
