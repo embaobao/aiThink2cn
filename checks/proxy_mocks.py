@@ -99,7 +99,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _record(self, body: bytes) -> str:
         with LOCK:
-            RECORD["requests"].append({"path": self.path, "headers": dict(self.headers), "anthropic_beta": self.headers.get_all("anthropic-beta") or [], "body": body.decode("utf-8", "replace")})
+            # 头名统一小写:HTTP 头名不区分大小写,线上字节的大小写因平台 / 服务器而异(macOS 上是 X-Test-Header,
+            # Linux 的 uvicorn/h11 会规范化成 x-test-header)。断言按小写取,不依赖线上大小写
+            RECORD["requests"].append({"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()}, "anthropic_beta": self.headers.get_all("anthropic-beta") or [], "body": body.decode("utf-8", "replace")})
         return self.path
 
     def _send(self, status: int, data: bytes, ctype: str) -> None:

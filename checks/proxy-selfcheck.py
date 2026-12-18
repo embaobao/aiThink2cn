@@ -20,7 +20,7 @@ from bsc_translator import Translator, guard
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-PY = ROOT / ".venv/bin/python"
+PY = Path(os.environ.get("BSC_PY") or ROOT / ".venv/bin/python")  # BSC_PY:用别的解释器跑(复现 CI 的多版本矩阵)
 MOCK_PORT, PROXY_PORT, BYPASS_PORT, GATEWAY_PORT = 19091, 18083, 18084, 18082  # 18083:避开 orca-browser.js 自己起的 mock(18081)
 SCRATCH = ROOT / ".work" / "proxy-selfcheck"  # 临时配置 / 日志 / 缓存库,不进仓库
 SCRATCH.mkdir(parents=True, exist_ok=True)
@@ -355,11 +355,13 @@ def run_inject_checks(port: int) -> None:
     check("non-stream no translation", len(record()["translations"]) == before)
 
     # ---- 请求转发保真 ----
+    # 按内容定位请求(带 X-Test-Header 的那条),不靠它在记录里的位置:CI 上记录顺序与本机不同(曾因此假失败)
     reqs = record()["requests"]
-    up = reqs[0]
+    tagged = [q for q in reqs if q["path"].startswith("/v1/chat/completions") and q["headers"].get("x-test-header") == "fwd-me"]
+    check("forward custom header", bool(tagged), f"{len(reqs)} proxied requests, none carried X-Test-Header: {[q['path'][:40] for q in reqs][:6]}")
+    up = tagged[0] if tagged else {"path": "", "headers": {}, "body": "{}"}
     check("forward path+query", up["path"] == "/v1/chat/completions?api-version=2024-01-01", up["path"])
-    check("forward client auth", up["headers"].get("Authorization") == "Bearer client-key")
-    check("forward custom header", up["headers"].get("X-Test-Header") == "fwd-me")
+    check("forward client auth", up["headers"].get("authorization") == "Bearer client-key", str(sorted(up["headers"]))[:200])
     check("forward body unchanged", json.loads(up["body"])["messages"][0]["content"] == "hi")
     anth = next(q for q in reqs if q["path"].startswith("/v1/messages"))
     check("duplicate request headers forwarded one by one", anth["anthropic_beta"] == ["b1", "b2"], str(anth["anthropic_beta"]))
@@ -460,8 +462,8 @@ def run_bypass_checks(port: int, log: Path) -> None:
             break
         time.sleep(0.1)
     check("bypass slow trailing quote written after stream end", slow_seen)
-    proxied = [q for q in record()["requests"] if q["headers"].get("X-Test-Header") == "fwd-me"]
-    check("bypass upstream_api_key override", proxied and proxied[-1]["headers"].get("Authorization") == "Bearer sk-upstream-test", str(proxied[-1]["headers"].get("Authorization")) if proxied else "no proxied request")
+    proxied = [q for q in record()["requests"] if q["headers"].get("x-test-header") == "fwd-me"]
+    check("bypass upstream_api_key override", proxied and proxied[-1]["headers"].get("authorization") == "Bearer sk-upstream-test", str(proxied[-1]["headers"].get("authorization")) if proxied else "no proxied request")
     for _ in range(50):  # 旁路模式译文异步写文件,等它落盘
         if quotes.exists() and quotes.read_text(encoding="utf-8").count("[译]") >= len(mocks.OPENAI_PARAS) + len(mocks.OPENAI_REASONING_PARAS):
             break
