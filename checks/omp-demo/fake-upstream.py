@@ -5,13 +5,14 @@
 """
 
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-PORT = 19095
-REQUESTS_LOG = Path(__file__).resolve().parents[2] / ".work" / "omp-demo" / "requests.log"
+PORT = int(os.environ.get("BSC_FAKE_UPSTREAM_PORT") or 19095)  # omp-demo.sh 用默认;hermes-demo.sh 错开端口
+REQUESTS_LOG = Path(os.environ.get("BSC_REQUESTS_LOG") or Path(__file__).resolve().parents[2] / ".work" / "omp-demo" / "requests.log")
 
 # 英文段落:普通技术表述 + 一个以 "Below is" 开头的句子(内核守卫不该把它当拒答丢掉)
 PARAS = [

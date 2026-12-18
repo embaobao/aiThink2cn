@@ -7,6 +7,9 @@
 - 回调收关键字参数,必须带 **kwargs;
 - on_stream_end(final_text, finished, error, **kwargs) 是 observer 钩子,返回值被忽略,经后台线程派发;
 - 卡片 text 上限 2000 字符;post_card 不能在 gateway 事件循环线程上同步调用。
+- post_card 的目标:不传 session_key 时它读「当前上下文绑定的会话键」(contextvar)。on_stream_end 回调是在
+  Hermes 捕获的上下文里派发的(agent/plugin_stream_hooks.py:队列项带 contextvars.Context),键有值;
+  但我们自己起的翻译线程不继承它,所以必须在回调里先把键读出来,再显式传给 post_card(session_key=…)。
 """
 
 from __future__ import annotations
@@ -131,15 +134,25 @@ def register(ctx: Any) -> None:
 				log.info("bilingual.stream_end rid=none reason=error detail=%s", str(error)[:120])
 			return
 		rid = _rid()
+		# 趁上下文还在,读出这条流所属的会话键:翻译线程里读不到了(回合已结束,键已解绑)
+		try:
+			from gateway.session_context import bound_session_key
+
+			session_key = bound_session_key()
+		except Exception as e:  # 拿不到就退回「当前上下文」语义,由 post_card 自己报 no_conversation
+			log.warning("bilingual.session_key.unavailable rid=%s error=%s", rid, e)
+			session_key = ""
+		if not session_key:
+			log.warning("bilingual.session_key.missing rid=%s surface=%s session_id=%s", rid, kwargs.get("surface"), kwargs.get("session_id"))
 		# observer 钩子里不能做耗时的事:翻译放后台线程,译完再 post_card(可从任意线程调用)
-		worker = threading.Thread(target=_translate_and_post, args=(ctx, text, rid), name=f"bsc-bilingual-{rid}", daemon=True)
+		worker = threading.Thread(target=_translate_and_post, args=(ctx, text, rid, session_key), name=f"bsc-bilingual-{rid}", daemon=True)
 		worker.start()
 
 	ctx.register_hook("on_stream_start", on_stream_start)
 	ctx.register_hook("on_stream_end", on_stream_end)
 
 
-def _translate_and_post(ctx: Any, text: str, rid: str) -> None:
+def _translate_and_post(ctx: Any, text: str, rid: str, session_key: str = "") -> None:
 	try:
 		card = build_card(text, rid)
 	except Exception:  # 插件后台线程里的异常不能冒出去
@@ -148,6 +161,6 @@ def _translate_and_post(ctx: Any, text: str, rid: str) -> None:
 	if card is None:
 		log.info("bilingual.card.skipped rid=%s reason=nothing_to_translate", rid)
 		return
-	result = ctx.post_card({"id": f"bsc-{rid}", "text": card})
+	result = ctx.post_card({"id": f"bsc-{rid}", "text": card}, **({"session_key": session_key} if session_key else {}))
 	ok = isinstance(result, dict) and result.get("ok") is True
 	(ok and log.info or log.warning)("bilingual.card.posted rid=%s ok=%s%s", rid, ok, "" if ok else f" error={result.get('error') if isinstance(result, dict) else result}")

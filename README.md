@@ -135,6 +135,17 @@ tmux 抓屏后按颜色码重新渲染):
 
 ![omp 扩展:正文段落与思考块下方的译文](assets/omp-bilingual/omp-tui-demo.png)
 
+Hermes 同样有原生插件(`packages/hermes-bilingual`):每条回答结束后跟一张译文卡片。
+
+```bash
+./start.sh                                                   # 翻译内核要在跑
+cp -R packages/hermes-bilingual ~/.hermes/plugins/hermes-bilingual
+hermes plugins enable hermes-bilingual                       # 会列出申请的能力,确认授予
+```
+
+和 omp 的差别:译文是**回答之后的一张整卡**,不是逐段贴在每段下面;思考内容默认不翻译;只在整条回答结束后出现。
+详见 [packages/hermes-bilingual/README.md](packages/hermes-bilingual/README.md)。
+
 ## 日志
 
 所有组件写同构的 JSON 行(`ts` / `level` / `component` / `rid` / `msg` + 事件字段),按大小轮转:
@@ -206,6 +217,7 @@ node checks/orca-browser.js        # headless Chrome 真页面:注入、过滤�
 .venv/bin/python checks/proxy-selfcheck.py   # mock 双协议上游:切段状态机/透传保真/围栏免疫/Anthropic 时序/缓存防污染/回退
 .venv/bin/python checks/free-port.py         # 免登录翻译:遮罩/还原/should_skip 对照上游 agy-powertools 的固定期望值
 checks/omp-demo.sh                           # 真实 omp 界面:扩展把真实译文画在正文/思考下方,且译文不进模型历史(需 omp、tmux;联网)
+checks/hermes-demo.sh                        # 真实 Hermes TUI:回答后出现译文卡片(需 hermes、tmux;联网;首次在沙箱复制运行时约 1.4G)
 ```
 
-前四者都离线自带 mock,不需要真实模型或 Orca;`omp-demo.sh` 用隔离的 omp 配置目录(`checks/omp-demo/agent/`,不碰 `~/.omp`)+ 假上游,不消耗模型额度,但翻译走真实的免登录通道(联网)。运行产物写 `.work/`。
+前四者都离线自带 mock,不需要真实模型或 Orca;`omp-demo.sh` / `hermes-demo.sh` 用隔离的配置目录(不碰 `~/.omp`、`~/.hermes`)+ 假上游,不消耗模型额度,但翻译走真实的免登录通道(联网)。运行产物写 `.work/`。
