@@ -1,10 +1,11 @@
 {
   "name": "bsc-omp-bilingual",
-  "version": "0.1.0",
-  "private": true,
-  "description": "Bilingual-Sidecar omp extension: display-only Chinese translations under assistant text and thinking blocks",
+  "version": "0.2.0",
+  "description": "Bilingual-Sidecar: display-only Chinese translations under assistant text and thinking blocks in omp",
+  "license": "MIT",
   "type": "module",
-  "omp": {
+  "keywords": ["pi-package", "omp-extension", "translation", "bilingual"],
+  "pi": {
     "extensions": ["./index.ts"]
   }
 }

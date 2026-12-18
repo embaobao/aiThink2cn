@@ -1,16 +1,23 @@
 /**
- * Bilingual-Sidecar · omp 扩展(可行性验证)
+ * Bilingual-Sidecar · omp 插件
  *
  * 在助手正文与思考块下方显示中文译文。纯显示:会话、/export、模型上下文都保持原文
- * (omp 对这两个渲染器的契约)。译文来自共享内核:POST {BSC_TRANSLATE_URL} {text} → {zh, cached}。
+ * (omp 对这两个渲染器的契约)。译文来自共享内核:POST {translateUrl} {text} → {zh, cached}。
  *
- * 启用:omp -e packages/omp-bilingual/index.ts,或 omp plugin link packages/omp-bilingual。
+ * 安装(标准插件,link 形态,改源码即生效):omp install packages/omp-bilingual
+ * 配置:环境变量 BSC_TRANSLATE_URL(默认 http://127.0.0.1:18080/translate);
+ *       正文渲染器开关是 omp 自己的设置项 extensionRenderers.assistantText(Tools → Extensions)。
+ * 日志:走 omp 官方通道 pi.logger,消息统一带 "bsc." 前缀(落 ~/.omp/logs/omp.<日期>.<pid>.log)。
  */
 import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
 const TRANSLATE_URL = process.env.BSC_TRANSLATE_URL ?? "http://127.0.0.1:18080/translate";
 const TAIL_DEBOUNCE_MS = 1000; // 思考块没有「结束」信号:文本停稳这么久才译最后一段
+const REQUEST_TIMEOUT_MS = 8000;
+/** 请求 ID:每段原文一个,内核日志、omp 日志、失败原因靠它对上(前缀区分正文/思考)。 */
+let seq = 0;
+const rid = (kind: "text" | "think") => `omp-${kind}-${++seq}`;
 
 const HAN_RUN = /[\u4e00-\u9fff]{4,}/; // 已是中文的段落不送翻译
 const WORDS = /[A-Za-z]{3,}/; // 没有英文单词的段落(代码、符号、数字)不送翻译
@@ -51,23 +58,43 @@ function splitParas(text: string): Para[] {
 const done = new Map<string, string>();
 const jobs = new Map<string, Promise<string | null>>();
 let ctx: { ui: { rerenderMessage: (timestamp: unknown) => void }; setTimeout: (fn: () => void, ms: number) => unknown } | null = null;
+let log: ExtensionAPI["logger"] | undefined; // session_start 之前就能用:扩展加载时就赋值
+/** 带上下文的日志:统一前缀 bsc.,请求 ID 放进结构化字段,便于在 omp 日志里过滤。 */
+const L = {
+	info: (id: string, msg: string, data?: object) => log?.info(`bsc.${msg}`, { rid: id, ...data }),
+	warn: (id: string, msg: string, data?: object) => log?.warn(`bsc.${msg}`, { rid: id, ...data }),
+	error: (id: string, msg: string, data?: object) => log?.error(`bsc.${msg}`, { rid: id, ...data }),
+};
 
 /** 需要翻译就发起,返回已译出的结果或 null;译出的那一刻调 onDone 触发重画。 */
-function translation(src: string, onDone: () => void): string | null {
+function translation(src: string, onDone: () => void, kind: "text" | "think" = "text"): string | null {
 	const hit = done.get(src);
 	if (hit !== undefined) return hit;
 	if (HAN_RUN.test(src) || !WORDS.test(src)) return null;
 	let job = jobs.get(src);
 	if (!job) {
+		const id = rid(kind);
+		const started = Date.now();
+		L.info(id, "translate.request", { kind, chars: src.length, url: TRANSLATE_URL });
 		job = fetch(TRANSLATE_URL, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ text: src }),
-			signal: AbortSignal.timeout(8000),
+			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		})
-			.then(r => (r.ok ? r.json() : null))
-			.then((j: { zh?: unknown } | null) => (typeof j?.zh === "string" && j.zh ? j.zh : null))
-			.catch(() => null)
+			.then(r => {
+				if (!r.ok) L.warn(id, "translate.http_error", { status: r.status });
+				return r.ok ? r.json() : null;
+			})
+			.then((j: { zh?: unknown; cached?: unknown } | null) => {
+				const zh = typeof j?.zh === "string" && j.zh ? j.zh : null;
+				zh === null ? L.warn(id, "translate.empty", { ms: Date.now() - started }) : L.info(id, "translate.ok", { ms: Date.now() - started, cached: j?.cached === true });
+				return zh;
+			})
+			.catch((e: unknown) => {
+				L.error(id, "translate.failed", { ms: Date.now() - started, error: String(e instanceof Error ? e.message : e) });
+				return null;
+			})
 			.then(zh => {
 				if (zh !== null) done.set(src, zh);
 				return zh;
@@ -108,12 +135,16 @@ function wrap(line: string, width: number): string[] {
 }
 
 export default function bscBilingual(pi: ExtensionAPI): void {
+	log = pi.logger;
 	// 正文渲染器默认关(Tools → Extensions → Extension Reply Renderers):用户没显式配过就在内存里打开,不落盘
 	const gate = lookup("extensionRenderers.assistantText");
-	if (gate && !gate.isConfigured(pi.pi.settings)) gate.override(pi.pi.settings, true);
+	const gateWasConfigured = gate?.isConfigured(pi.pi.settings) ?? true;
+	if (gate && !gateWasConfigured) gate.override(pi.pi.settings, true);
+	L.info("init", "loaded", { translateUrl: TRANSLATE_URL, textRenderer: gateWasConfigured ? "user-setting" : "auto-enabled", logFile: pi.logger.currentLogFile?.() });
 
 	pi.on("session_start", (_event, handlerCtx) => {
 		ctx = handlerCtx;
+		L.info("session", "session_start", { model: handlerCtx.model ? `${handlerCtx.model.provider}/${handlerCtx.model.id}` : undefined });
 	});
 
 	pi.registerAssistantTextRenderer(({ message, contentIndex, text, streaming }) => {
@@ -123,7 +154,7 @@ export default function bscBilingual(pi: ExtensionAPI): void {
 		return paras
 			.map((p, i) => {
 				if (p.code || (streaming && i === last)) return p.text; // 流式中的最后一段还不完整,等 streaming:false
-				const zh = translation(p.text, redraw);
+				const zh = translation(p.text, redraw, "text");
 				return zh === null ? p.text : `${p.text}\n\n${quote(zh)}`;
 			})
 			.join("\n\n");
@@ -139,14 +170,14 @@ export default function bscBilingual(pi: ExtensionAPI): void {
 		latest.set(key, { text, requestRender });
 
 		const paras = splitParas(text);
-		paras.slice(0, -1).forEach(p => !p.code && translation(p.text, requestRender));
+		paras.slice(0, -1).forEach(p => !p.code && translation(p.text, requestRender, "think"));
 		const tail = paras[paras.length - 1];
 		if (tail && !tail.code) {
 			// 尾段可能还在流:停稳 TAIL_DEBOUNCE_MS 且文本没变才译
 			const expected = text;
 			ctx?.setTimeout(() => {
 				if (latest.get(key)?.text !== expected) return;
-				translation(tail.text, requestRender);
+				translation(tail.text, requestRender, "think");
 			}, TAIL_DEBOUNCE_MS);
 		}
 

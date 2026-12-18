@@ -3,6 +3,7 @@
 用法:.venv/bin/python checks/omp-demo/demo.py "wait:6,capture:0,type:hi,key:Enter,wait:14,capture:1"
 步骤:wait:<秒> / capture:<名> / type:<文本> / key:<tmux 键名>(如 Enter、C-o)
 环境:BSC_KERNEL_PORT 复用已起好的内核(不再自己起);BSC_OMP 指定 omp 可执行文件(默认 PATH 里的 omp)。
+      BSC_EXT 换成别的扩展文件(探 API 用);BSC_EXT_ENV 给扩展传额外环境变量(KEY=VAL,可重复,逗号分隔)。
 omp 用 checks/omp-demo/agent/ 这个隔离配置目录(含跳过首次向导的标记),不碰 ~/.omp。
 """
 
@@ -69,7 +70,11 @@ def main() -> int:
 		"BSC_TRANSLATE_URL": f"http://127.0.0.1:{KERNEL_PORT}/translate",
 		"TERM": "xterm-256color",
 	}
-	command = shlex.join(["env", *[f"{k}={v}" for k, v in omp_env.items()], omp_bin, "--model", "bsc-demo/mock", "--no-skills", "--no-extensions", "-e", str(ROOT / "packages/omp-bilingual/index.ts")])
+	for pair in filter(None, os.environ.get("BSC_EXT_ENV", "").split(",")):
+		k, _, v = pair.partition("=")
+		omp_env[k] = v
+	ext = os.environ.get("BSC_EXT") or str(ROOT / "packages/omp-bilingual/index.ts")
+	command = shlex.join(["env", *[f"{k}={v}" for k, v in omp_env.items()], omp_bin, "--model", "bsc-demo/mock", "--no-skills", "--no-extensions", "-e", ext])
 	# omp 的 stderr 落日志(写控制台会毁掉 TUI);它退出后窗格保留,方便看退出码
 	err_log = OUT / "omp.err"
 	err_log.unlink(missing_ok=True)
@@ -77,6 +82,21 @@ def main() -> int:
 	try:
 		subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True)
 		subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "-x", "116", "-y", "64", "-c", str(OUT / "cwd"), wrapped], check=True)
+		# omp 的日志文件名带 PID(omp.<日期>.<pid>.log):记下本次 omp 的 PID,断言据此找这一次的日志,不读用户自己会话的。
+		# 不按命令行文本匹配(窗格里还有一层 zsh -c 包装,命令行同样含 omp 和模型名):从 tmux 窗格进程出发,
+		# 找可执行名恰为 omp 的子进程
+		def find_omp_pid() -> str:
+			pane = subprocess.run(["tmux", "display", "-p", "-t", SESSION, "#{pane_pid}"], capture_output=True, text=True).stdout.strip()
+			for _ in range(40):
+				kids = subprocess.run(["pgrep", "-P", pane], capture_output=True, text=True).stdout.split() if pane else []
+				for kid in kids:
+					comm = subprocess.run(["ps", "-o", "comm=", "-p", kid], capture_output=True, text=True).stdout.strip()
+					if os.path.basename(comm) == os.path.basename(omp_bin):
+						return kid
+				time.sleep(0.25)
+			return ""
+
+		omp_pid = find_omp_pid()
 		for step in steps:
 			kind, _, arg = step.partition(":")
 			if kind == "wait":
@@ -93,6 +113,7 @@ def main() -> int:
 				subprocess.run(["tmux", "send-keys", "-t", SESSION, arg], check=True)
 			else:
 				raise SystemExit(f"unknown step {step!r}")
+		(OUT / "omp.pid").write_text(omp_pid, encoding="utf-8")
 		history = upstream_requests()
 		print(f"===== upstream saw {len(history)} chat requests =====", flush=True)
 		for i, req in enumerate(history):

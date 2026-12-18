@@ -36,15 +36,42 @@ cat "$OUT/run.log"
 
 # ---- 断言 ----
 fail=0
-check() { # check <描述> <条件 exit code>
-	if "$2" >/dev/null 2>&1; then echo "[PASS] $1"; else echo "[FAIL] $1"; fail=1; fi
+check() { # check <描述> <python 表达式文件路径>...:用 python 跑断言,按它的退出码判定
+	# 不能写 "$2":那只会按命令名解析出 PATH 上的外部命令(本机有 ~/.local/bin/q),断言形同虚设
+	local desc="$1" code="$2"
+	shift 2
+	if "$PY" -c "$code" "$@" >/dev/null 2>&1; then echo "[PASS] $desc"; else echo "[FAIL] $desc"; fail=1; fi
 }
-q() { "$PY" - "$@"; }
 # 正文译文是引用块(终端里显示为 ▏ [译] …);思考译文行是 │ 译 …
-check "正文段落下出现 [译] 译文" q -c 'import sys; t=open(sys.argv[1]).read(); sys.exit(not any("[译]" in l and any("\u4e00"<=c<="\u9fff" for c in l) for l in t.splitlines()))' "$OUT/capture-1.txt"
-check "思考块下出现思考译文" q -c 'import sys,re; t=open(sys.argv[1]).read(); sys.exit(not any(re.search(r"[│>] 译 ", l) and any("\u4e00"<=c<="\u9fff" for c in l) for l in t.splitlines()))' "$OUT/capture-1.txt"
-check "代码块原样(keep_me_intact 未被翻译)" q -c 'import sys; t=open(sys.argv[1]).read(); sys.exit("keep_me_intact" not in t)' "$OUT/capture-1.txt"
-check "译文未进入发给模型的历史(助手消息里无汉字)" q -c 'import json,sys; reqs=[json.loads(l) for l in open(sys.argv[1])]; han=sum(1 for r in reqs for m in r["messages"] if m["role"]=="assistant" and any("\u4e00"<=c<="\u9fff" for c in (m["content"] or ""))); sys.exit(not (len(reqs)>=2 and han==0))' "$OUT/requests.log"
-check "至少两轮对话都发了请求" q -c 'import json,sys; sys.exit(sum(1 for l in open(sys.argv[1]))<2)' "$OUT/requests.log"
-check "扩展加载无报错(omp stderr 无 Failed to load)" q -c 'import sys; t=open(sys.argv[1]).read() if __import__("os").path.exists(sys.argv[1]) else ""; sys.exit("Failed to load" in t or "error" in t.lower())' "$OUT/omp.err"
+check "正文段落下出现 [译] 译文" 'import sys; t=open(sys.argv[1]).read(); sys.exit(not any("[译]" in l and any("\u4e00"<=c<="\u9fff" for c in l) for l in t.splitlines()))' "$OUT/capture-1.txt"
+check "思考块下出现思考译文" 'import sys,re; t=open(sys.argv[1]).read(); sys.exit(not any(re.search(r"[│>] 译 ", l) and any("\u4e00"<=c<="\u9fff" for c in l) for l in t.splitlines()))' "$OUT/capture-1.txt"
+check "代码块原样(keep_me_intact 未被翻译)" 'import sys; t=open(sys.argv[1]).read(); sys.exit("keep_me_intact" not in t)' "$OUT/capture-1.txt"
+check "译文未进入发给模型的历史(助手消息里无汉字)" 'import json,sys; reqs=[json.loads(l) for l in open(sys.argv[1])]; han=sum(1 for r in reqs for m in r["messages"] if m["role"]=="assistant" and any("\u4e00"<=c<="\u9fff" for c in (m["content"] or ""))); sys.exit(not (len(reqs)>=2 and han==0))' "$OUT/requests.log"
+check "至少两轮对话都发了请求" 'import json,sys; sys.exit(sum(1 for l in open(sys.argv[1]))<2)' "$OUT/requests.log"
+check "扩展加载无报错(omp stderr 无 Failed to load)" 'import sys; t=open(sys.argv[1]).read() if __import__("os").path.exists(sys.argv[1]) else ""; sys.exit("Failed to load" in t or "error" in t.lower())' "$OUT/omp.err"
+# 日志:扩展走 omp 官方通道 pi.logger(JSON 行,~/.omp/logs/omp.<日期>.<pid>.log),消息带 bsc. 前缀
+OMP_LOG="$("$PY" -c '
+import glob, os, sys
+pids = open(sys.argv[1]).read().split()
+logs = [p for p in glob.glob(os.path.expanduser("~/.omp/logs/omp.*.log")) if any(p.endswith(f".{pid}.log") for pid in pids)]
+print(logs[0] if logs else "")' "$OUT/omp.pid")"
+if [ -z "$OMP_LOG" ]; then
+	echo "[FAIL] 找到本次 omp 的日志文件(omp.<日期>.<pid>.log)"
+	fail=1
+	exit $fail
+fi
+cp "$OMP_LOG" "$OUT/omp.log"
+check "扩展日志进了 omp 官方日志(bsc.* JSON 行)" 'import json,sys; rows=[json.loads(l) for l in open(sys.argv[1]) if l.startswith("{")]; sys.exit(not any(str(r.get("message","")).startswith("bsc.loaded") for r in rows))' "$OUT/omp.log"
+check "每条翻译请求都有配对结果(request ↔ ok/empty/failed,靠 rid)" '
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.startswith("{")]
+msg = lambda r: str(r.get("message", ""))
+reqs = {r.get("rid") for r in rows if msg(r) == "bsc.translate.request"}
+ends = {r.get("rid") for r in rows if msg(r).startswith("bsc.translate.") and msg(r) != "bsc.translate.request"}
+sys.exit(not (reqs and reqs <= ends))' "$OUT/omp.log"
+check "请求日志带 sessionId 与 rid(可与内核日志对账)" '
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1]) if l.startswith("{")]
+r = [x for x in rows if x.get("message") == "bsc.translate.request"]
+sys.exit(not (r and all(x.get("sessionId") and x.get("rid") for x in r)))' "$OUT/omp.log"
 exit $fail
