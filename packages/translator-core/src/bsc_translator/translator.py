@@ -26,7 +26,7 @@ SYSTEM_PROMPT = "你是一个无感情的机器翻译引擎。仅将 <source_tex
 
 # 翻译管线版本:遮罩规则 / 提示词 / 输出守卫的逻辑一变就升它。它进缓存键 —— 旧缓存自动失效,
 # 不用手动清库(否则修了遮罩,坏译文还会从缓存里直接返回 30 天)
-PIPELINE_VERSION = 3  # 3: 缓存开始存原文(src 列,检索要用),旧行没有 src,重新翻译补上
+PIPELINE_VERSION = 4  # 4: translate_code 时围栏按行遮罩(译注释);3: 缓存存原文;改遮罩 / 提示词 / 守卫必须升它
 
 DEFAULTS: dict[str, Any] = {
     # 翻译网关(微内核)自己的监听地址:与代理的 proxy 段无关,网关不依赖代理配置
@@ -247,6 +247,7 @@ class Translator:
         self.timeout = float(self.cfg["timeout_s"])
         # 直接构造 Translator(cfg) 的调用方未必走 load_config():策略缺键时用默认值,不能让内核在启动路径上崩
         self.policy = {**DEFAULTS["policy"], **(cfg.get("policy") or {})}
+        self.display = {**DEFAULTS["display"], **(cfg.get("display") or {})}  # translate_code 决定免登录档怎么遮罩围栏(译注释 vs 整块保护)
         self.cache = Cache(self.cfg["cache_path"], self.cfg["cache_ttl_days"])
         self.sem = asyncio.Semaphore(max(1, int(self.cfg["max_concurrency"])))
         self.client = client or HTTP
@@ -302,7 +303,7 @@ class Translator:
                 log.debug("translate.tier", extra={**x, "tier": model, "result": "cache_hit"})
                 return hit, True
             if backend is None:  # 免登录档:不需要 base_url / model,也不走模型输出的守卫
-                zh = await free.translate_free(text, self.client, timeout_s=float(self.cfg["free_timeout_s"]))
+                zh = await free.translate_free(text, self.client, timeout_s=float(self.cfg["free_timeout_s"]), translate_comments=bool(self.display.get("translate_code")))
                 # translate_free 在「已是目标语言」「占位符被吃掉」时会原样返回原文:那不是译文,
                 # 不能当译文缓存和展示;只接受确实变了且含汉字的结果
                 if zh and zh.strip() == text.strip():

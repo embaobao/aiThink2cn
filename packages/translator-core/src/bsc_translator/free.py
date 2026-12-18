@@ -92,6 +92,8 @@ def _js(pattern: str) -> re.Pattern[str]:
 
 _HR_LINE_RE = re.compile(r"^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})[ \t]*\r?$")
 _FENCE_OPEN_RE = re.compile(r"^([ \t]*)(`{3,}|~{3,})([^\n]*)$")
+# 围栏内的注释行:# / // / --(shell、python、yaml、js、ts、sql、lua 都是这些)。translate_code 开启时只有这些行的自然语言留着翻译
+_CODE_COMMENT_RE = re.compile(r"^[ \t]*(#|//|--)[ \t]?[^!\[=:]")
 _INLINE_CODE_RE = re.compile(r"(`+)([^\n]*?)\1")
 _URL_RE = _js(r'''https?://[^~s~<>"'`\])]+''')
 _WIN_PATH_RE = _js(r'''\b[A-Za-z]:\\(?:[^~s~"'`<>|*?]+\\)*[^~s~"'`<>|*?]+|\b[A-Za-z]:/(?:[^~s~"'`<>|*?]+/)+[^~s~"'`<>|*?]+''')
@@ -141,8 +143,13 @@ def _trim_url_trailing_punctuation(raw_url: str) -> tuple[str, str]:
     return url, suffix
 
 
-def _mask(text: str) -> tuple[str, list[tuple[int, str]], set[int]]:
-    """mask 的内核;额外返回第 5 遍(technical 类)产生的 token 序号,should_skip 要用。"""
+def _mask(text: str, translate_comments: bool = False) -> tuple[str, list[tuple[int, str]], set[int]]:
+    """mask 的内核;额外返回第 5 遍(technical 类)产生的 token 序号,should_skip 要用。
+
+    translate_comments=True(display.translate_code 开启时):围栏代码块不整块遮罩,改成逐行 —— 代码行各自
+    遮罩成占位符,注释行(# / // / --)里的自然语言留在外面送去翻译。整块遮罩会让通道只看到一个占位符,
+    注释也一起被"保护"掉,于是 translate_code 永远译不出任何东西。
+    """
     used = {int(m.group(1)) for m in re.finditer(r"\{\{\s*(\d+)\s*\}\}", text)}
     tokens: list[tuple[int, str]] = []
     next_idx = [0]
@@ -159,6 +166,23 @@ def _mask(text: str) -> tuple[str, list[tuple[int, str]], set[int]]:
     lines = text.split("\n")
     out_lines: list[str] = []
     i = 0
+
+    def mask_fence_block(block_lines: list[str]) -> None:
+        if not translate_comments:
+            out_lines.append(register("\n".join(block_lines)))
+            return
+        out_lines.append(register(block_lines[0]))  # 开围栏行
+        inner = block_lines[1:-1] if len(block_lines) > 1 else []
+        for inner_line in inner:
+            m = _CODE_COMMENT_RE.match(inner_line) if translate_comments else None
+            if m is None:
+                out_lines.append(register(inner_line))
+            else:
+                # 注释行:前缀(# / // / --)也遮罩 —— 机翻会把它当标点吃掉;只留注释里的自然语言
+                out_lines.append(register(inner_line[: m.end(1)]) + inner_line[m.end(1) :])
+        if len(block_lines) > 1:
+            out_lines.append(register(block_lines[-1]))  # 关围栏行
+
     while i < len(lines):
         line = lines[i]
         open_match = _FENCE_OPEN_RE.match(line)
@@ -173,7 +197,7 @@ def _mask(text: str) -> tuple[str, list[tuple[int, str]], set[int]]:
                     i += 1
                     break
                 i += 1
-            out_lines.append(register("\n".join(block_lines)))
+            mask_fence_block(block_lines)
             continue
         if _HR_LINE_RE.match(line):
             out_lines.append(register(line))
@@ -214,9 +238,9 @@ def _mask(text: str) -> tuple[str, list[tuple[int, str]], set[int]]:
     return masked, tokens, {index for index, _ in tokens[tech_from:]}
 
 
-def mask(text: str) -> tuple[str, list[tuple[int, str]]]:
+def mask(text: str, translate_comments: bool = False) -> tuple[str, list[tuple[int, str]]]:
     """遮罩 Markdown 结构与技术 token 为 {{0}}、{{1}}…(避开原文里已有的编号),返回 (遮罩文本, [(序号, 原文片段), ...])。"""
-    masked, tokens, _ = _mask(text)
+    masked, tokens, _ = _mask(text, translate_comments)
     return masked, tokens
 
 
@@ -320,11 +344,11 @@ def _is_target_language(unmasked_prose: str, target: str) -> bool:
 _SKIP_TARGETS = ("zh-CN", "zh-TW", "en", "ja", "ko")
 
 
-def should_skip(text: str, target: str = "zh-CN") -> bool:
+def should_skip(text: str, target: str = "zh-CN", translate_comments: bool = False) -> bool:
     """这段文本已是目标语言、或没有可译文字时返回 True(不必送翻译)。只支持 zh-CN / zh-TW / en / ja / ko,其余目标回落 zh-CN 判断。"""
     if not isinstance(text, str) or not text.strip():
         return True
-    masked, tokens, technical = _mask(text.strip())
+    masked, tokens, technical = _mask(text.strip(), translate_comments)
     unmasked_prose = _PLACEHOLDER_PLAIN_RE.sub(" ", masked)
     if not _ANY_LETTER_RE.search(unmasked_prose):
         return True
@@ -338,11 +362,14 @@ def should_skip(text: str, target: str = "zh-CN") -> bool:
     return _is_target_language(unmask(masked, technical_tokens)[0], key)
 
 
-def _no_translatable_text(text: str) -> bool:
-    """遮罩掉代码 / 路径 / 符号后一个字母都不剩(空串、纯代码围栏、纯 URL、纯数字)。"""
+def _no_translatable_text(text: str, translate_comments: bool = False) -> bool:
+    """遮罩掉代码 / 路径 / 符号后一个字母都不剩(空串、纯代码围栏、纯 URL、纯数字)。
+
+    translate_comments=True 时围栏按行遮罩,注释行的字母算"可译文字"—— 否则带注释的代码块会被当成纯代码直接放弃。
+    """
     if not isinstance(text, str) or not text.strip():
         return True
-    masked, _, _ = _mask(text.strip())
+    masked, _, _ = _mask(text.strip(), translate_comments)
     return not _ANY_LETTER_RE.search(_PLACEHOLDER_PLAIN_RE.sub(" ", masked))
 
 
@@ -429,17 +456,17 @@ async def _get_client() -> httpx.AsyncClient:
     return _client
 
 
-async def translate_free(text: str, client: httpx.AsyncClient | None = None, target: str = "zh-CN", timeout_s: float = 6.0) -> str | None:
+async def translate_free(text: str, client: httpx.AsyncClient | None = None, target: str = "zh-CN", timeout_s: float = 6.0, translate_comments: bool = False) -> str | None:
     """免登录翻译:遮罩 → 通道轮询(Microsoft Edge、Google GTX)→ 审计 → 还原。任何失败返回 None,绝不抛异常。
 
     上次成功的通道 10 分钟内优先;非末位通道用较短超时,给下一条通道留时间。
     """
     try:
-        if _no_translatable_text(text):
+        if _no_translatable_text(text, translate_comments):
             return None  # 空串 / 纯代码 / 纯符号:没有译文可言
-        if should_skip(text, target):
+        if should_skip(text, target, translate_comments=translate_comments):
             return text  # 已是目标语言:照抄上游,原文即译文
-        masked, tokens = mask(text)
+        masked, tokens = mask(text, translate_comments=translate_comments)
         edge_lang, google_lang = LANGS.get(target, LANGS["zh-CN"])
         http = client or await _get_client()
         candidates = _candidates(time.monotonic())

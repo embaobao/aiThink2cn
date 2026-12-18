@@ -98,7 +98,7 @@ policy:                 # 什么该译
 display:                # 怎么显示
   mode: bilingual       #   bilingual | zh_only | "off"(必须加引号)
   style: card           #   card | inline | compact
-  translate_code: false #   代码块是否也送译(只译注释与说明)
+  translate_code: false #   译代码块里独立的注释行(# / // / --);代码行逐字原样
   translate_thinking: true
   max_chars: 2000       #   单条译文的显示上限
 

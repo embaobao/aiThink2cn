@@ -14,7 +14,7 @@
 - 显示效果可配(`display`):
   - `mode`:`bilingual`(原文下跟译文)/ `zh_only`(只显示译文)/ `"off"`。
   - `style`:`card`(卡片)/ `inline`(紧贴原文)/ `compact`(单行)。
-  - `translate_code`:代码块是否也送译(代码本身由遮罩保护,只译注释与说明)。
+  - `translate_code`:译代码块里**独立的注释行**(`#` / `//` / `--` 开头);代码行与行尾注释逐字原样,没有注释的代码块不译。omp 里代码块只显示一次(译文版)。
   - `translate_thinking`:思考内容是否译。
   - `max_chars`:单条译文的显示上限。
   - 各宿主按能力实现:omp 全部支持;Hermes / Codex 支持 `mode` / `translate_code` / `max_chars`;Orca 的 `mode` 是「手选优先、配置是默认值」(工具条新增「自动」= 跟随配置)。
@@ -31,6 +31,7 @@
 - 修了翻译逻辑却被旧缓存挡住:缓存键现在含 `PIPELINE_VERSION`,遮罩 / 提示词 / 守卫一变旧缓存自动失效,不用手动清库。
 - `mode: off` 不加引号时被 YAML 读成布尔 `false` 而判为非法:网关与适配器都做了纠正。
 - Codex / Hermes 在 `translate_code: true` 时代码块仍未送译(切段时把围栏内容丢了)。
+- **`translate_code` 在整条链路上从未真正工作过**:宿主把代码块送来了,但内核把整个围栏遮罩成一个占位符,翻译通道只看到一个占位符 —— 注释也一起被"保护"掉,结果永远为空。现在开启时围栏按行遮罩(注释行留着译、注释前缀也保护),内核的三道判定(`_no_translatable_text` / `should_skip` / `mask`)都认这个开关。
 - omp 在 `mode: off` 时思考内容仍在翻译。
 - 端到端检查的若干假通过 / 假失败(断言执行了 PATH 上的外部命令、读了上一轮的日志、抓屏只抓可见区域、omp 连到了别的端口上的假上游)。
 - Codex 钩子改用共用的 `_bsc_kit.py` 后,README 与检查脚本只拷 `stop_hook.py`,钩子一启动就 `ModuleNotFoundError` 并被兜底静默接住(表现为「没有译文」)。现在两个文件一起部署,检查脚本开头有部署完整性守卫。

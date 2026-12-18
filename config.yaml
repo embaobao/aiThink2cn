@@ -19,7 +19,8 @@ policy:
 # 显示效果:改了保存即生效(网关热重载,各宿主下一条回答起按新设置显示)。各宿主按自己的能力实现,做不到的项自动忽略
 display:
   mode: bilingual        # bilingual(原文下跟译文)| zh_only(只显示译文)| "off"(必须加引号:YAML 把裸 off 读成布尔 false)
-  translate_code: false  # false:代码块原样不动;true:代码块也送译 —— 代码本身有遮罩保护,只译注释与说明文字
+  translate_code: false  # false:代码块原样不动。true:译代码块里**独立的注释行**(# / // / -- 开头),代码行与行尾注释
+                         # 逐字原样(遮罩保护)。只译注释行里的自然语言;没有注释的代码块不译
   translate_thinking: true
   style: card            # card(卡片,带左侧竖线)| inline(紧贴原文,无边框)| compact(单行,最省空间)
   max_chars: 2000        # 单条显示的译文上限(超出截断并加 …)

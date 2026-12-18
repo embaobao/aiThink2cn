@@ -274,6 +274,8 @@ export default function bscBilingual(pi: ExtensionAPI): void {
 				if (linked.used.length) L.info("display", "links.applied", { providers: linked.used });
 				const shown = clip(linked.text);
 				// zh_only:只显示译文(译文没出来之前先显示原文,免得流式过程中整段空白)
+				// 代码块:译文里代码与原文逐字相同,只有注释变了 —— 不重复贴第二份,直接显示译文版(译文出来前显示原文)
+				if (p.code) return shown;
 				return display.mode === "zh_only" ? layout(shown) : `${p.text}\n\n${layout(shown)}`;
 			})
 			.join("\n\n");

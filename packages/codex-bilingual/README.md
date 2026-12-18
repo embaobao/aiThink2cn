@@ -75,7 +75,7 @@ cp packages/codex-bilingual/stop_hook.py packages/codex-bilingual/_bsc_kit.py ~/
 | 配置项 | 在 Codex 里 |
 |---|---|
 | `mode` | `bilingual` / `zh_only`:显示 `↳ Hook · 译文`;`"off"`:不译 |
-| `translate_code` | 代码块是否也送译(代码本身有遮罩保护,只译注释与说明) |
+| `translate_code` | 译代码块里独立的注释行(`#` / `//` / `--`);代码行与行尾注释逐字原样 |
 | `max_chars` | 单次显示的译文上限,超出截断加 `…` |
 | `style` | **不适用**:`↳ Hook` 块的样式由 Codex 决定 |
 | `translate_thinking` | **不适用**:思考内容是加密的,拿不到 |

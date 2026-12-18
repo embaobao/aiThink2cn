@@ -134,6 +134,7 @@ def watch_config(path: Path, app: FastAPI) -> threading.Event:
             app.state.cfg["display"] = new["display"]
             app.state.cfg["links"] = new["links"]
             app.state.translator.policy = new["policy"]
+            app.state.translator.display = new["display"]  # translate_code 变了,免登录档的围栏遮罩方式跟着变
         log.info("config.reloaded", extra={"rid": "init", "version": COUNTER["config"], "policy": new["policy"], "display": new["display"]})
 
     def loop() -> None:

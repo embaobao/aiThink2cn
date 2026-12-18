@@ -189,6 +189,39 @@ async def main() -> None:
     check(boom is None, "失败不抛 #3: ConnectError stub → None")
     check(await free.translate_free("先检查代理设置。") == "先检查代理设置。", "已是目标语言:中文输入原样返回(不送网络、不是 None)")
 
+    # ===== 3b. translate_code:围栏按行遮罩(注释留着译,代码保护) =====
+    # 回归:translate_code 开启时整块遮罩会让通道只看到一个占位符,注释也被"保护"掉 —— 这个配置项曾在整条链路上
+    # 从没真正工作过(三道门:_no_translatable_text / should_skip / mask 都要认这个标志,少一道就静默返回 None)
+    blk = "```bash\n# Install all the dependencies before you run the test suite.\nnpm install\n```"
+    seen_payloads: list[str] = []
+
+    def echo_handler(request: httpx.Request) -> httpx.Response:
+        # 把请求体原文记下来:断言「通道看到了注释里的英文、没看到代码」
+        from urllib.parse import parse_qs, unquote_plus
+
+        raw = request.content.decode("utf-8", "replace")
+        # 请求体是表单编码(q=…):解码后比对,断言才不依赖编码细节
+        seen_payloads.append(unquote_plus(raw) if "q=" in raw else raw)
+        return httpx.Response(200, json=[[["译 {{0}}", None]]])
+
+    free._set_preferred("", 0.0)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(echo_handler)) as c:
+        off = await free.translate_free(blk, client=c)
+    check(off is None and not seen_payloads, f"translate_code 关:带注释的代码块整块保护,不打通道({off!r})")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(echo_handler)) as c:
+        await free.translate_free(blk, client=c, translate_comments=True)
+    sent = seen_payloads[-1] if seen_payloads else ""
+    check("Install all the dependencies" in sent, f"translate_code 开:通道看到了注释里的英文 → {sent[:90]!r}")
+    check("npm install" not in sent and "```" not in sent.replace("{{", ""), f"translate_code 开:代码行与围栏仍被遮罩,通道看不到 → {sent[:90]!r}")
+    gate = lambda text, tc: (free._no_translatable_text(text, tc), free.should_skip(text, "zh-CN", translate_comments=tc))  # noqa: E731
+    check(gate(blk, True) == (False, False), f"三道门一致:开启时带注释的代码块「有可译文字」→ {gate(blk, True)}")
+    check(gate(blk, False) == (True, True), f"三道门一致:关闭时「没有可译文字」→ {gate(blk, False)}")
+    check(gate("```bash\nnpm install\n```", True) == (True, True), "纯代码(没有注释):开启时也不译")
+    for style in ("# ", "// ", "-- "):
+        m, tok = free.mask(f"```x\n{style}Validate the payload first.\ncode()\n```", translate_comments=True)
+        back, ok = free.unmask(m, tok)
+        check(ok and back.startswith("```x\n" + style) and "Validate the payload" in m and "code()" not in m, f"注释前缀 {style.strip()!r} 被遮罩(机翻会把它当标点吃掉),注释文字留着译")
+
     # ===== 4. 粘性与占位符审计(MockTransport,不打网络) =====
     calls: list[str] = []
 

@@ -54,10 +54,16 @@ def case_card(tag: str, txt: str, ansi: str) -> list[tuple[str, bool, str]]:
 
 
 def case_compact(tag: str, txt: str, ansi: str) -> list[tuple[str, bool, str]]:
+	n_cmd = txt.count("bsc-proxy --selfcheck")  # 原文 + 译文版都显示的话会是 2
 	return [
 		("B compact: 译文是单行「译 …」", any(re.match(r"^\s*译 \S", l) and HAN.search(l) for l in txt.splitlines()), ""),
 		("B compact: 没有引用块译文", "[译]" not in txt, ""),
-		("B compact: 代码块仍原样(translate_code 不改代码本身)", "bsc-proxy --selfcheck   # keep_me_intact" in txt, ""),
+		# translate_code=true:独立注释行被译成中文,命令行(含行尾注释)逐字原样,代码块只出现一次(不重复贴译文版)
+		("B compact: translate_code 开 → 独立注释行被译(不再显示英文注释)", "# Verify the build before you commit anything." not in body_of(txt), ""),
+		("B compact: translate_code 开 → 注释行出现中文译文", any(l.strip().startswith("# ") and HAN.search(l) for l in body_of(txt)), str([l.strip()[:60] for l in body_of(txt) if l.strip().startswith("# ")][:4])),
+		("B compact: translate_code 开 → 命令行逐字原样(行尾注释仍算代码)", "bsc-proxy --selfcheck   # keep_me_intact" in txt, ""),
+		("B compact: translate_code 开 → 代码块只出现一次", n_cmd == 1, f"count={n_cmd}"),
+		("B compact: 没有注释的代码块不译(原样)", "npm run check" in txt, ""),
 		("B compact: links 关闭 → 没有 osc 8 链接", not OSC8.search(ansi), str(OSC8.findall(ansi)[:4])),
 	]
 

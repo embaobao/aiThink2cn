@@ -49,7 +49,7 @@ Hermes 只有一张卡片,所以能实现的项有限——做不到的项插件
 | 配置项 | 在 Hermes 里 |
 |---|---|
 | `mode` | `bilingual` / `zh_only`:发译文卡;`"off"`:不发卡 |
-| `translate_code` | 代码块是否也送译(代码本身有遮罩保护,只译注释与说明) |
+| `translate_code` | 译代码块里独立的注释行(`#` / `//` / `--`);代码行与行尾注释逐字原样 |
 | `max_chars` | 卡片文本上限(卡片硬上限 2000,取两者较小) |
 | `style` | **不适用**:卡片样式由 Hermes 决定 |
 | `translate_thinking` | **不适用**:取决于上面的 `stream_reasoning_deltas` |
