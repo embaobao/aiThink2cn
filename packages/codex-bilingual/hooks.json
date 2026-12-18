@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${BSC_CODEX_HOOK:-$HOME/.codex/bsc-bilingual/stop_hook.py}\"",
+            "timeout": 12,
+            "statusMessage": "翻译为中文"
+          }
+        ]
+      }
+    ]
+  }
+}

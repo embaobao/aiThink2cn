@@ -146,6 +146,27 @@ hermes plugins enable hermes-bilingual                       # 会列出申请�
 和 omp 的差别:译文是**回答之后的一张整卡**,不是逐段贴在每段下面;思考内容默认不翻译;只在整条回答结束后出现。
 详见 [packages/hermes-bilingual/README.md](packages/hermes-bilingual/README.md)。
 
+Codex 走 `Stop` 钩子(`packages/codex-bilingual`):整回合结束后显示 `↳ Hook · 译文`。
+
+```bash
+./start.sh                                                   # 翻译内核要在跑
+mkdir -p ~/.codex/bsc-bilingual && cp packages/codex-bilingual/stop_hook.py ~/.codex/bsc-bilingual/
+# 再把 packages/codex-bilingual/hooks.json 里的那一项并进 ~/.codex/hooks.json 的 hooks.Stop
+# 然后在 Codex 里 /hooks 信任它(未信任的钩子不运行)
+```
+
+限制更多:只在整回合结束时触发、只译最后一条回答;思考内容拿不到(本地是加密的);`codex exec` 不显示。
+详见 [packages/codex-bilingual/README.md](packages/codex-bilingual/README.md)。
+
+三个宿主的差别一览:
+
+| | omp | Hermes | Codex |
+|---|---|---|---|
+| 形态 | 原生插件 | 原生插件 | `Stop` 钩子 |
+| 译文位置 | 逐段贴在正文 / 思考块下方 | 回答后一张整卡 | 回答后一个 `↳ Hook` 块 |
+| 思考内容 | 译 | 默认不译 | 拿不到 |
+| 触发时机 | 流式中逐段 | 整条回答后 | 整回合后 |
+
 ## 日志
 
 所有组件写同构的 JSON 行(`ts` / `level` / `component` / `rid` / `msg` + 事件字段),按大小轮转:
@@ -218,6 +239,7 @@ node checks/orca-browser.js        # headless Chrome 真页面:注入、过滤�
 .venv/bin/python checks/free-port.py         # 免登录翻译:遮罩/还原/should_skip 对照上游 agy-powertools 的固定期望值
 checks/omp-demo.sh                           # 真实 omp 界面:扩展把真实译文画在正文/思考下方,且译文不进模型历史(需 omp、tmux;联网)
 checks/hermes-demo.sh                        # 真实 Hermes TUI:回答后出现译文卡片(需 hermes、tmux;联网;首次在沙箱复制运行时约 1.4G)
+checks/codex-demo.sh                         # 真实 Codex TUI:回答后出现「↳ Hook · 译文」,且译文不进模型历史与会话记录(需 codex、tmux;联网)
 ```
 
-前四者都离线自带 mock,不需要真实模型或 Orca;`omp-demo.sh` / `hermes-demo.sh` 用隔离的配置目录(不碰 `~/.omp`、`~/.hermes`)+ 假上游,不消耗模型额度,但翻译走真实的免登录通道(联网)。运行产物写 `.work/`。
+前四者都离线自带 mock,不需要真实模型或 Orca;`omp-demo.sh` / `hermes-demo.sh` / `codex-demo.sh` 用隔离的配置目录(不碰 `~/.omp`、`~/.hermes`、`~/.codex`)+ 假上游,不消耗模型额度,但翻译走真实的免登录通道(联网)。运行产物写 `.work/`。

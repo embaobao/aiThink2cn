@@ -24,7 +24,7 @@ flowchart LR
   X[omp-bilingual 扩展] -->|POST /translate| P
 ```
 
-- 四端各自的形态(摸底结论,依据各家官方文档与源码):**omp** 用原生插件——它有官方的消息渲染接口(`registerAssistantTextRenderer` / `registerAssistantThinkingRenderer`),译文能内联在正文 / 思考下方;**Orca** 的插件系统没有消息级 UI 落点(贡献点只有面板 / 编辑器 / 状态栏 / 命令 / 动作前后钩子,宿主 API 不暴露助手消息),所以 Orca 端保留 CDP 注入,这是唯一能把译文画在消息旁的途径;**Hermes** 原生插件用 `post_card` 把译文显示成回答后的一张整卡(不能内联,`packages/hermes-bilingual`,已验证);**Codex** 的 `Stop` 钩子 `systemMessage` 显示成 `↳ Hook · 译文`(仅整回合结束时),是否做待定。
+- 四端各自的形态(摸底结论,依据各家官方文档与源码;都已端到端验证):**omp** 原生插件——有官方的消息渲染接口(`registerAssistantTextRenderer` / `registerAssistantThinkingRenderer`),译文内联在正文 / 思考下方;**Hermes** 原生插件——`post_card` 显示成回答后的一张整卡;**Codex** `Stop` 钩子——`systemMessage` 显示成 `↳ Hook · 译文`(仅整回合结束时);**Orca** 的插件系统没有消息级 UI 落点(贡献点只有面板 / 编辑器 / 状态栏 / 命令 / 动作前后钩子,宿主 API 不暴露助手消息),所以 Orca 端保留 CDP 注入,这是唯一能把译文画在消息旁的途径。
 - 日志:所有组件写同构 JSON 行(`ts` / `level` / `component` / `rid` / `msg` + 事件字段),每条翻译请求一个请求 ID 贯穿宿主与内核(`omp-text-3` / `orca-7` / `proxy-12`),`./logs.sh rid <id>` 查全链路。
 - CLI 流:`_Stream` 基类切段(围栏状态机 + tool_calls/tool_use 免疫)→ `Semaphore(4)` 并发翻译 → `asyncio.Event` 链保证每个通道内按段落顺序发射(通道间不保证);Anthropic 在 `content_block_stop`/`message_delta`/`message_stop` 前 hold 待译段落,保证 `message_stop` 最后,thinking 块的 `signature_delta` 也先等译文(它必须是该块最后一个 delta)。非流式响应纯透传。
 - Orca 流:daemon 心跳(~5s `Runtime.evaluate` 读 `window.__BSC__.v`)检测页面重载重注;`fs.watchFile` 热重载 inject.js/config.yaml;inject.js 内 MutationObserver + click/toggle 300ms 补扫、1000ms 流式防抖、模式存 `localStorage["bsc-mode"]`。
@@ -38,6 +38,7 @@ flowchart LR
 - `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本(CommonJS / 浏览器 IIFE)。
 - `packages/omp-bilingual/` — omp 插件(`index.ts` 单文件 TS,零 npm 依赖;`package.json` 的 `pi.extensions` 是 omp 认的入口字段,`omp install packages/omp-bilingual` 以 link 形态登记);`README.md` 是它自己的安装 / 配置 / 日志说明。
 - `packages/hermes-bilingual/` — Hermes 插件(`plugin.yaml` + `__init__.py` 的 `register(ctx)` + `README.md`);零依赖,只用标准库。
+- `packages/codex-bilingual/` — Codex `Stop` 钩子(`stop_hook.py` + 登记样例 `hooks.json` + `README.md`);零依赖,只用标准库。
 - `checks/` — 可重复自检,自带 mock(无需真实模型或 Orca)。
 - `logs.sh` + `scripts/logs.py` — 日志统一入口(`tail` / `errors` / `omp` / `rid` / `files`);shell 里不内嵌 Python(引号规则易错),`logs.sh` 只做分发。
 - `docs/proposals/`、`docs/reviews/` — 提案与核实报告;`config.yaml` 根级统一配置;`logs/`、`data/` 运行产物(gitignore)。
@@ -55,9 +56,11 @@ node checks/orca-browser.js      # headless Chrome 真页面自检(需本机 Chr
 .venv/bin/python checks/proxy-selfcheck.py   # mock 双协议上游集成自检
 checks/omp-demo.sh                           # 真实 omp TUI + 真实翻译的端到端检查(联网,不花模型额度)
 checks/hermes-demo.sh                        # 真实 Hermes TUI 的端到端检查(联网;首次在 .work 的沙箱里复制运行时,约 1.4G)
+checks/codex-demo.sh                         # 真实 Codex TUI 的端到端检查(联网;隔离的 CODEX_HOME)
 ./logs.sh tail | errors | omp | rid <id>     # 日志统一入口
 omp install packages/omp-bilingual           # 标准安装 omp 插件(写 ~/.omp/plugins/,用户级变更,需用户同意或由用户执行)
 cp -R packages/hermes-bilingual ~/.hermes/plugins/ && hermes plugins enable hermes-bilingual   # 装 Hermes 插件(写 ~/.hermes,需用户执行;能力必须交互式授予)
+# Codex 钩子:把 packages/codex-bilingual/hooks.json 的那一项并进 ~/.codex/hooks.json,再在 Codex 里 /hooks 信任(用户动作)
 ```
 
 配置:`config.yaml`(根);`BSC_CONFIG` 环境变量覆盖路径;相对 `cache_path`、`log.dir` 相对该配置文件目录解析。
@@ -77,6 +80,7 @@ cp -R packages/hermes-bilingual ~/.hermes/plugins/ && hermes plugins enable herm
 - `omp install` 的登记位置固定在 `~/.omp/plugins/`(锁文件 `omp-plugins.lock.json` + `node_modules/` 下的符号链接),**`PI_CODING_AGENT_DIR` 隔离不了它**——那只影响会话与配置目录。所以任何"安装后生效"的验证都要么由用户执行,要么先 dry-run。
 - Hermes 插件:`on_stream_end` 是 observer 钩子,在 Hermes 捕获的上下文里派发(队列项带 `contextvars.Context`),回调里 `bound_session_key()` 有值;但自己起的翻译线程不继承它,所以必须在回调里先读出会话键,再 `post_card(..., session_key=键)`。不传就报 `no_conversation`。卡片 text 上限 2000。能力(`conversation.cards`)清单里只是声明,必须用户在交互式终端授予(非交互一律 fail closed)。
 - **`HERMES_HOME` 隔离不了 gateway 控制**:它隔离插件 / 配置 / 会话,但 `hermes gateway stop/restart` 看到的是用户真实的 gateway。沙箱 TUI 起的 gateway 要按它特有的命令行形态(`gateway run --quiet --idle-exit`)找进程清理,绝不跑 `hermes gateway stop`。
+- Codex `Stop` 钩子(`packages/codex-bilingual/stop_hook.py`):退出 0 时 stdout **必须是 JSON**(纯文本非法),只输出 `{"systemMessage": …}` 或 `{}`;**绝不返回 `decision: "block"`**(会让 Codex 继续跑并把 `reason` 当新提示);同步执行,靠 `BSC_HOOK_TOTAL_TIMEOUT_S` 控总时长;stderr 默认静默(非空会被 TUI 当钩子错误显示)。钩子未信任不运行;沙箱验证用 `codex --dangerously-bypass-hook-trust`(只作用于该次沙箱进程)。Codex 0.177+ 只讲 Responses API(`wire_api = "responses"`),假上游见 `checks/codex-demo/fake-responses.py`。
 - 缓存键:`sha256(model + "\x00" + text.strip())`;TTL 读时校验,开库与每第 100 次写时 prune。
 - JS:daemon CommonJS(`ws` + `js-yaml`,无其他依赖);inject.js 浏览器 IIFE、`window.__BSC__` 幂等守卫;常量(防抖 1000ms、补扫 300ms、汉字阈值 4、最短长度 24)集中在文件头。
 - daemon 的单次 CDP 调用有 5s 超时(`SEND_TIMEOUT_MS`),失败/超时都清 `pending`;热重载去抖累积窗口内所有变更原因,`inject.js` 与 `config.yaml` 同时改也会重注入。
@@ -106,3 +110,5 @@ cp -R packages/hermes-bilingual ~/.hermes/plugins/ && hermes plugins enable herm
 - 改 `free.py` 后跑 `AGY_POWERTOOLS_DIR=<上游克隆> .venv/bin/python checks/free-port.py`:用 node 实时跑上游函数做对照,并刷新 `checks/fixtures/upstream-mask-expected.json`;没上游时用固定期望值。`BSC_LIVE=1` 才打真实免登录通道。`checks/astcheck.py <file>` 查未定义全局名与占位标记(写长文件后必跑)。
 - omp 扩展由 `checks/omp-demo.sh` 端到端验证:真实 omp TUI(`checks/omp-demo/agent/` 隔离配置目录,不碰 `~/.omp`)+ 假上游出英文 + 真实内核(默认免登录,联网),tmux 抓屏后断言译文出现、代码块原样、发给模型的历史里无译文。改 `packages/omp-bilingual/index.ts` 后必须重跑。断言里的行前缀以扩展源码为准(正文 `▏ [译]`、思考 `│ 译`),改格式时一起改。
 - Hermes 插件由 `checks/hermes-demo.sh` 端到端验证(真实 TUI + 假上游 + 真实内核)。断言只读**本次运行新增**的日志行(沙箱 home 的 `agent.log` 跨运行累积,读全量会被上一轮的成功骗过);`cleanup` 里要清沙箱 gateway,否则下一次因「已有 gateway」拒绝启动。假上游与 `omp-demo.sh` 共用 `checks/omp-demo/fake-upstream.py`,用 `BSC_FAKE_UPSTREAM_PORT` / `BSC_REQUESTS_LOG` 错开。
+- Codex 钩子由 `checks/codex-demo.sh` 端到端验证(真实 TUI + 假 Responses API + 真实内核;断言在 `checks/codex-demo/assert.py`)。除译文上屏外,还断言译文**不在发给模型的历史里、不在落盘会话记录的任何一行、不在 `response_item` 里**。
+- 写检查脚本的教训:`set -euo pipefail` 下,`X=$(find <可能不存在的目录> … | wc -l)` 这种赋值会在全新环境里直接退出,且**没有任何输出**(pipefail 把 find 的非零退出带进整条管道;而 `cmd | grep -q … && {}` 在 `&&` 列表里是被豁免的,实测不会退出)。脚本静默退出时先用 `bash -x` 看轨迹,别凭印象猜是哪一行;可能不存在的路径先判存在。断言一律写成 Python 文件,不在 shell 里内嵌。
