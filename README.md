@@ -10,28 +10,31 @@
   ▏ [译] 详情请参见 https://github.com/embaobao/aiThink2cn/pull/7 ，       ← omp(正文,链接可点)
 ```
 
-## 四个宿主,一个翻译网关
+## 七个宿主,一个翻译网关
 
 | 宿主 | 形态 | 译文在哪 | 安装 |
 |---|---|---|---|
-| **omp** | 原生插件 | 正文 / 思考块正下方,逐段内联 | `omp install packages/omp-bilingual` |
-| **Hermes** | 原生插件 | 回答结束后一张译文卡片 | `cp -R … && hermes plugins enable hermes-bilingual` |
-| **Codex** | `Stop` 钩子 | 回合结束后 `↳ Hook · 译文` | 并进 `~/.codex/hooks.json`,`/hooks` 信任 |
-| **Orca**(macOS) | CDP 注入 | 页面消息下方译文卡片 | `./start.sh` + 带调试端口启动 Orca |
+| **omp** | 原生插件 | 正文 / 思考块正下方,逐段内联 | `python3 scripts/install.py omp` |
+| **Hermes** | 原生插件 | 回答结束后一张译文卡片 | `python3 scripts/install.py hermes` |
+| **Codex** | `Stop` 钩子 | 回合结束后 `↳ Hook · 译文` | `python3 scripts/install.py codex` |
+| **Claude Code** | 官方插件(`Stop` 钩子) | 回答之后紧跟译文 | `python3 scripts/install.py claude` |
+| **DeepSeek Harness**(dsh) | 官方 Web 插件 | 回合尾部译文卡,或每条回复一个「译」按钮 | `python3 scripts/install.py dsh` |
+| **Orca**(macOS) | CDP 注入 | 页面消息下方译文卡片 | 带调试端口启动 Orca(不用装) |
+| **WorkBuddy** | CDP 注入 | 页面消息下方译文卡片 | 带调试端口启动 WorkBuddy(不用装) |
 
 另外有一个可选的 **CLI 旁路代理**(`bsc-proxy`,:18081):给没有插件机制的 CLI 用,把 `OPENAI_BASE_URL` 指过去即可,OpenAI / Anthropic 双协议透明转发。
 
 ### 能力矩阵
 
-| | omp | Hermes | Codex | Orca |
-|---|---|---|---|---|
-| 正文 | ✅ 逐段 | ✅ 整卡 | ✅ 整回合 | ✅ 逐元素 |
-| 思考 | ✅ | 需开 `stream_reasoning_deltas` | 加密,拿不到 | ✅ |
-| 显示模式 / 样式 | ✅ 全部 | `mode` | `mode` | `mode`(手选优先) |
-| 代码块送译开关 | ✅ | ✅ | ✅ | 恒不译(宿主渲染代码) |
-| 链接可点 | ✅ URL / issue / 路径 | 原生 | 原生 | 卡片 ↔ 原文互跳 |
+| | omp | Hermes | Codex | Claude Code | dsh | Orca | WorkBuddy |
+|---|---|---|---|---|---|---|---|
+| 正文 | ✅ 逐段 | ✅ 整卡 | ✅ 整回合 | ✅ 整回合 | ✅ 整回合 | ✅ 逐元素 | ✅ 逐条 |
+| 思考 | ✅ | 需开 `stream_reasoning_deltas` | 加密,拿不到 | 未做 | ✅ | ✅ | 未核实 |
+| 显示模式 / 样式 | ✅ 全部 | `mode` | `mode` | `mode` | `dsh_form` | `mode`(手选优先) | `mode` |
+| 代码块送译开关 | ✅ | ✅ | ✅ | ✅ | ✅ | 恒不译(宿主渲染代码) | 恒不译 |
+| 链接可点 | ✅ URL / issue / 路径 | 原生 | 原生 | 原生 | 原生 | 卡片 ↔ 原文互跳 | 原生 |
 
-各宿主做不到的配置项会**静默忽略**,不会报错;细节见各适配器目录的 `README.md`。
+各宿主做不到的配置项会**静默忽略**,不会报错;细节见各适配器目录的 `README.md`。WorkBuddy 的页面选择器只对照应用包里的类名验证过,**还没在真实运行的 WorkBuddy 上核实**(没有则只出现工具条、没有译文卡,页面不会坏)。
 
 ## 架构
 
@@ -44,15 +47,19 @@ flowchart LR
     G["/config 下发策略 + 显示 + 链接"]
     T["/translate · /translate/batch"]
     K["内核:候选链 + 缓存 + 守卫"]
+    M["/ui 管理界面 · /status · /search"]
     T --> K
   end
   O[omp 插件] --> T
   H[Hermes 插件] -->|批量并发| T
   X[Codex Stop 钩子] -->|批量并发| T
-  D[daemon] -->|CDP 注入| P[Orca 页面]
+  L[Claude Code 插件] -->|批量并发| T
+  DS[dsh Web 插件] -->|批量并发| T
+  D[daemon] -->|CDP 注入| P[Orca / WorkBuddy 页面]
   P --> T
   S["bsc-proxy :18081(可选)"] --> K
   U[没有插件的 CLI] --> S
+  B[浏览器] --> M
 ```
 
 - **翻译候选链**:你配的模型 → 回退模型 → **免登录公共翻译**(微软 Edge / Google GTX,不需要密钥)。前两档留空就是零配置。
@@ -60,31 +67,38 @@ flowchart LR
 - **零污染**:端到端检查专门断言译文不在发给模型的历史里、不在落盘的会话记录里。
 - 统一日志 + 请求 ID:`./logs.sh rid <id>` 看一条翻译请求从宿主到内核的全链路。
 
-设计思路借鉴 [`WhiteBr1ck/agy-powertools`](https://github.com/WhiteBr1ck/agy-powertools)(XML `<source_text>` 防指令劫持、输出侧校验、防污染缓存;免登录翻译引擎移植自该项目,MIT,见 `NOTICE`)。四端插件化的摸底依据见 `docs/reviews/`。
+设计思路借鉴 [`WhiteBr1ck/agy-powertools`](https://github.com/WhiteBr1ck/agy-powertools)(XML `<source_text>` 防指令劫持、输出侧校验、防污染缓存;免登录翻译引擎移植自该项目,MIT,见 `NOTICE`)。各宿主插件化可行性的摸底依据见 `docs/reviews/`。
 
 ## 安装
 
-依赖:Python ≥3.10、Node ≥18、`uv`。
+依赖:Python ≥3.10、Node ≥18、`uv`。三步:
 
 ```bash
 git clone https://github.com/embaobao/aiThink2cn.git && cd aiThink2cn
 uv sync && npm install
-./start.sh                       # 翻译网关 :18080 + Orca daemon;Ctrl+C 优雅退出
-checks/all.sh                    # 全部离线自检(约 1 分钟)
+./start.sh                                          # 1. 翻译网关 :18080 + 页面注入 daemon
+python3 scripts/install.py                         # 2. 列出各助手的安装计划(还没动任何文件)
+python3 scripts/install.py --yes omp codex          #    确认后真的装(只装你用的)
 ```
 
-然后按上面的表装你要用的适配器。详细步骤:
+第 2 步的安装向导默认只打印计划,加 `--yes` 才写你的用户目录;改到的每个已有文件都先备份成 `.bsc-bak`,并且只增不删。`--uninstall` 卸载。
 
-- **omp**:[`packages/omp-bilingual/README.md`](packages/omp-bilingual/README.md)
-- **Hermes**:[`packages/hermes-bilingual/README.md`](packages/hermes-bilingual/README.md)
-- **Codex**:[`packages/codex-bilingual/README.md`](packages/codex-bilingual/README.md)
-- **Orca**:`./start.sh` 之后用 `open -a "Orca" --args --remote-debugging-port=9222` 冷启动 Orca,页面右下角出现工具条即生效(Orca 的插件系统没有消息级 UI 落点,所以这一端用 CDP 注入)。
+**管理界面**:网关跑起来后打开 <http://127.0.0.1:18080/ui> —— 看网关与各助手的安装状态、复制安装命令、调显示效果(右侧用真实译文实时预览)、检索译过的内容。不想开界面也行,所有设置都在 `config.yaml` 里。
+
+**页面注入型宿主**(Orca / WorkBuddy)不用装插件,带调试端口启动即可,译文自动注入页面:
+
+```bash
+open -a "Orca" --args --remote-debugging-port=9222
+WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy
+```
+
+各宿主的细节与限制:[omp](packages/omp-bilingual/README.md) · [Hermes](packages/hermes-bilingual/README.md) · [Codex](packages/codex-bilingual/README.md) · [Claude Code](packages/claude-bilingual/README.md) · [DeepSeek Harness](packages/dsh-bilingual/README.md) · [Orca / WorkBuddy](packages/orca-injector/README.md)
 
 免登录翻译需要能访问 `edge.microsoft.com` 和 `translate.googleapis.com`(实测 2–3 秒出译文)。想要更好的译文,在 `config.yaml` 的 `translator` 段填 `base_url` / `model`,会优先用你的模型。
 
 ## 配置(`config.yaml`)
 
-所有可配项都在根 `config.yaml`,**改了保存、下一回合生效**,不用重启任何东西(网关热重载;非法值退回默认,语法错误保留上一份可用配置)。omp / Hermes / Codex 适配器不读这个文件——它们只向网关要配置;Orca 的 daemon 只读自己的运行参数(网关地址、CDP 地址、轮询间隔、日志目录),翻译策略和显示设置同样向网关要。各宿主的刷新时机:omp 在回合开始、Hermes 在回合结束、Codex 每回合(钩子是新进程)、Orca 由 daemon 比对版本后重注入;正在进行中的那一回合不变。
+所有可配项都在根 `config.yaml`,**改了保存、下一回合生效**,不用重启任何东西(网关热重载;非法值退回默认,语法错误保留上一份可用配置)。omp / Hermes / Codex / Claude / dsh 适配器不读这个文件——它们只向网关要配置;页面注入的 daemon 只读自己的运行参数(网关地址、各宿主的 CDP 地址、轮询间隔、日志目录),翻译策略和显示设置同样向网关要。各宿主的刷新时机:omp 在回合开始、Hermes 在回合结束、Codex 与 Claude 每回合(钩子是新进程)、dsh 在页面加载时、Orca / WorkBuddy 由 daemon 比对版本后重注入;正在进行中的那一回合不变。管理界面里改的设置走的也是这条路:写回 `config.yaml`(保留你的注释),网关热重载。
 
 ```yaml
 gateway: {host: 127.0.0.1, port: 18080}   # 网关监听地址
@@ -130,14 +144,16 @@ translator:             # 翻译后端;默认零配置
 测试分三层,全部是仓库里的脚本(没有 pytest):
 
 ```bash
-checks/all.sh              # 离线:单元 / 契约 / 集成(8 个检查,CI 跑的就是它)
+checks/all.sh              # 离线:单元 / 契约 / 集成 / 安装向导(12 个检查,CI 跑的就是它)
 checks/omp-demo.sh         # 端到端:真实 omp TUI + 真实翻译(联网,不花模型额度)
 checks/omp-display.sh      # 端到端:六组显示 / 链接配置在真实 omp 里的渲染
 checks/hermes-demo.sh      # 端到端:真实 Hermes TUI(首次在 .work 的沙箱里复制运行时,约 1.4G)
 checks/codex-demo.sh       # 端到端:真实 Codex TUI(隔离的 CODEX_HOME)
+checks/dsh-demo.sh         # 端到端:真实 dsh Web + 假模型 + 真实翻译(隔离的 DSH_HOME)
+checks/ui-browser.js        # 端到端:管理界面在真实 Chrome 里的三个视图
 ```
 
-端到端检查用隔离的配置目录,**不碰你的 `~/.omp` / `~/.hermes`**;`omp install` 除外(它写 `~/.omp/plugins/`,所以那一步由你来做)。
+端到端检查用隔离的配置目录(`PI_CODING_AGENT_DIR`、`HERMES_HOME`、`CODEX_HOME`、`DSH_HOME`),**不碰你的 `~/.omp` / `~/.hermes` / `~/.codex` / `~/.dsh`**,也不调用任何真实模型(用本地假上游)。`omp install` 是例外:它的登记位置固定在 `~/.omp/plugins/`,所以那一步由你来做(`python3 scripts/install.py omp`)。
 
 架构、代码约定、宿主契约与排查纪律见 [`AGENTS.md`](AGENTS.md);提 PR 前请读 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
 

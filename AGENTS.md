@@ -4,9 +4,9 @@
 
 Bilingual-Sidecar(aiThink2cn):零侵入的中英双语外挂套件,把 AI 回答里的英文正文 / 思考 / 代码说明翻译成中文,显示在**宿主自己的界面里**。monorepo,**微内核 + 可插拔适配器**架构:一个翻译网关(内核)是所有适配器的唯一入口,适配器只向网关要配置、调翻译接口。
 
-- `packages/translate-gateway`(bsc-gateway,微内核):`:18080`,只做翻译——`POST /translate`、`POST /translate/batch`、`GET /config`(下发策略 / 显示 / 快速跳转配置,带版本号,支持 `If-None-Match` → 304)、`GET /search`(在译过的原文 / 译文里检索)、`GET /healthz`。`config.yaml` 改了保存即热重载(`policy` / `display` / `links` 三段),监听地址与缓存路径要重启。
+- `packages/translate-gateway`(bsc-gateway,微内核):`:18080`,只做翻译——`POST /translate`、`POST /translate/batch`、`GET /config`(下发策略 / 显示 / 快速跳转配置,带版本号,支持 `If-None-Match` → 304)、`GET /search`(在译过的原文 / 译文里检索)、`GET /healthz`;管理界面的后端 `GET /status`(各宿主安装状态,三态)、`PUT /config`(只允许改 `display` / `policy` / `links` 的已知键,**逐行改写保留注释**)、`DELETE /cache`;界面本身是同目录的单文件静态页 `ui.html` + `ui.js`,挂在 `/ui`。`config.yaml` 改了保存即热重载(`policy` / `display` / `links` 三段),监听地址与缓存路径要重启。
 - `packages/translator-core`(bsc-translator):内核实现——`<source_text>` XML 防劫持提示词、输出侧守卫、SQLite 缓存(键含 `PIPELINE_VERSION`)、熔断与候选链(模型 → 回退模型 → 免登录公共翻译)、统一日志。免登录翻译(`free.py`,移植自 WhiteBr1ck/agy-powertools,MIT,遮罩规则有本地扩展)让套件**零配置可用**。
-- 适配器(四个宿主,各自只认网关,不读 `config.yaml`):`packages/omp-bilingual`(omp 原生插件,译文内联在正文 / 思考下方)、`packages/hermes-bilingual`(Hermes 原生插件,回答后一张译文卡)、`packages/codex-bilingual`(Codex `Stop` 钩子,`↳ Hook · 译文`)、`packages/orca-injector`(macOS Orca,CDP 注入)。
+- 适配器(七个宿主,各自只认网关,不读 `config.yaml`):`packages/omp-bilingual`(omp 原生插件,译文内联在正文 / 思考下方)、`packages/hermes-bilingual`(Hermes 原生插件,回答后一张译文卡)、`packages/codex-bilingual`(Codex `Stop` 钩子,`↳ Hook · 译文`)、`packages/claude-bilingual`(Claude Code 官方插件,`Stop` 钩子把纯文本写 stdout;插件名不能带 `claude-` 等宿主保留前缀)、`packages/dsh-bilingual`(DeepSeek Harness 的 Web 插件:浏览器半用 `window.__ModuleLoader__.load` 包裹,**无需构建**;走两个 list 插槽 `turnTail` / `assistant-actions`,不替换官方渲染器)、`packages/orca-injector`(CDP 注入,同时服务 macOS Orca 与 WorkBuddy:按 `inject.hosts[]` 逐个端点轮询,`url_match` 认领页面)。
 - `packages/cli-sidecar-proxy`(bsc-proxy,可选适配器):OpenAI / Anthropic 双协议的 SSE 旁路代理,`:18081`,给没有原生插件机制的 CLI 用;自己**不暴露** `/translate`(不留第二个翻译入口),流式转发时在进程内调用内核。
 
 零污染原则:不改发往模型的 Prompt / 参数 / 工具定义;译文只进界面,不进对话历史。端到端检查专门断言「译文不在发给模型的历史里」。
@@ -26,25 +26,29 @@ flowchart LR
   O --> T
   H[Hermes 插件] --> T
   X[Codex Stop 钩子] -->|每回合新进程| T
+  L[Claude Code 插件] -->|每回合新进程| T
+  DS[dsh Web 插件] -->|index 注入表带网关地址| T
   D[daemon.js] -->|心跳带 ETag| G
-  D -->|CDP 注入 __BSCFG__| P[Orca 页面 inject.js]
+  D -->|CDP 注入 __BSCFG__ + host| P[Orca / WorkBuddy 页面 inject.js]
   P --> T
   S[bsc-proxy :18081 可选] -->|进程内调用| K
   U[CLI] --> S --> UP[上游网关]
+  B[浏览器 /ui] -->|status · PUT config · search| GW
 ```
 
 - **配置契约**:所有「什么该译、怎么显示、哪些链接可跳转」只在 `config.yaml` 定义一次,由网关经 `/config` 下发。适配器启动(或每回合 / 每次心跳)拉一次,带 `If-None-Match`,版本没变就是 304。适配器做不到的项(如 Codex 钩子没有样式可言)**静默忽略**,不报错。网关不在时适配器用内置的保守默认值继续工作(内核侧判定才是权威)。
-- **三段配置**:`policy`(该不该译:`min_chars` 只拦碎片、`min_words` 判是不是英文句子、`han_run` 已是中文、`word_run` 长单词、`element_min_chars` 仅 Orca 的 DOM 元素级)、`display`(`mode` bilingual / zh_only / "off"、`style` card / inline / compact、`translate_code`、`translate_thinking`、`max_chars`)、`links`(`enabled` + `providers` 列表,即可插拔的跳转扩展)。
-- **回答结束型适配器**(Hermes / Codex)一次把整篇的段落经 `/translate/batch` 并发送出(三段从串行 ~7.5s 降到 ~3.2s,实测);**流式型**(omp)逐段送,最后一段等流结束。
+- **三段配置**:`policy`(该不该译:`min_chars` 只拦碎片、`min_words` 判是不是英文句子、`han_run` 已是中文、`word_run` 长单词、`element_min_chars` 仅页面注入的 DOM 元素级)、`display`(`mode` bilingual / zh_only / "off"、`style` card / inline / compact、`translate_code`、`translate_thinking`、`max_chars`、`dsh_form` 仅 dsh)、`links`(`enabled` + `providers` 列表,即可插拔的跳转扩展)。**新增配置键时三处同步**:内核 `DEFAULTS` 与 `validate_*`、`config.yaml`、读它的适配器;`proxy-selfcheck.py` 里有一条配置漂移断言比对前两处。
+- **回答结束型适配器**(Hermes / Codex / Claude / dsh)一次把整篇的段落经 `/translate/batch` 并发送出(三段从串行 ~7.5s 降到 ~3.2s,实测);**流式型**(omp)逐段送,最后一段等流结束。
 - 日志:所有组件写同构 JSON 行(`ts` / `level` / `component` / `rid` / `msg` + 事件字段),每条翻译请求一个请求 ID 贯穿宿主与内核,`./logs.sh rid <id>` 查全链路。
 
 ## Key Directories
 
-- `packages/translate-gateway/src/bsc_gateway/server.py` — 网关(4 个端点 + `watch_config` 热重载线程);`main()` 为 console script `bsc-gateway` 入口。
+- `packages/translate-gateway/src/bsc_gateway/server.py` — 网关(翻译 / 配置 / 检索 + 管理端点 + `watch_config` 热重载线程);`status.py` — 各宿主安装状态(每个宿主一项,只读);`ui.html` / `ui.js` — 管理界面;`main()` 为 console script `bsc-gateway` 入口。
 - `packages/translator-core/src/bsc_translator/translator.py` — `DEFAULTS` / `load_config` / `validate_display` / `should_translate` / `guard` / `cache_key` / `Translator`(含 `translate_batch`)。`free.py` — 免登录翻译与遮罩。`logging_jsonl.py` — 统一日志。
-- `packages/hermes-bilingual/_bsc_kit.py` = `packages/codex-bilingual/_bsc_kit.py` — 回答结束型适配器**共用工具**(纯标准库:`fetch_config` / `split_paras` / `needs_translation` / `wants` / `translate_batch` / `clip`)。两个宿主都直接加载目录,运行环境里没有内核包,所以各自带一份**逐字节相同**的拷贝;`checks/kit-sync.py` 挡漂移。**改了一份必须 cp 到另一份**。部署时两个文件要一起拷(`stop_hook.py` `import` 同目录的 `_bsc_kit`):少一个文件时钩子被自己的兜底静默接住,表现为「没有译文」而不是报错——`checks/codex-demo.sh` 开头有部署完整性守卫。
+- `packages/hermes-bilingual/_bsc_kit.py` = `packages/codex-bilingual/_bsc_kit.py` = `packages/claude-bilingual/_bsc_kit.py` — 回答结束型适配器**共用工具**(纯标准库:`fetch_config` / `split_paras` / `needs_translation` / `wants` / `translate_batch` / `clip`)。三个宿主都直接加载目录,运行环境里没有内核包,所以各自带一份**逐字节相同**的拷贝;`checks/kit-sync.py` 挡漂移。**改了一份必须 cp 到另外两份**。网关请求用空 `ProxyHandler` 的 opener(不走代理:shell 设了 `http_proxy` 而没把 `127.0.0.1` 写进 `no_proxy` 时,译文会静默消失)。部署时两个文件要一起拷(`stop_hook.py` `import` 同目录的 `_bsc_kit`):少一个文件时钩子被自己的兜底静默接住,表现为「没有译文」而不是报错——`checks/codex-demo.sh` 开头有部署完整性守卫。
 - `packages/omp-bilingual/index.ts` — omp 插件(单文件 TS;`package.json` 的 `pi.extensions` 是 omp 认的入口字段);链接 provider 表 `LINK_PROVIDERS` 在这里,新增一种跳转 = 往表里加一项 + 在 `links.providers` 里列出。
-- `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本。daemon 把网关下发的配置经 `window.__BSCFG__` 塞进页面,心跳时带 ETag 问网关「配置变了没」,变了就重注入。
+- `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本(Orca + WorkBuddy)。daemon 把网关下发的配置经 `window.__BSCFG__`(含 `host`)塞进页面,心跳时带 ETag 问网关「配置变了没」,变了就重注入;按 `inject.hosts[]` 逐个端点轮询。WorkBuddy 的选择器只对照应用包里的类名验证过,未在真实运行的 WorkBuddy 上核实。
+- `scripts/install.py` — 安装向导(默认 dry-run,`--yes` 才写用户目录;改已有文件前备份 `.bsc-bak`;只增不删)。`scripts/hosts.py` — 给 `start.sh` 列出页面注入型宿主(YAML 解析不放在 shell 里:macOS 自带 bash 3.2)。
 - `checks/` — 可重复自检(见 Testing);`logs.sh` + `scripts/logs.py` — 日志入口(shell 只做分发,不内嵌 Python)。
 - `docs/` — 提案与核实报告。`config.yaml` 根级统一配置;`logs/`、`data/` 运行产物(gitignore)。
 
@@ -52,11 +56,13 @@ flowchart LR
 
 ```bash
 uv sync && npm install            # 根 .venv(uv workspace,成员显式列出)+ 根 node_modules
-./start.sh                        # 网关 :18080 + Orca daemon;--with-proxy 额外起 :18081 的 SSE 代理
+./start.sh                        # 网关 :18080 + 页面注入 daemon;--with-proxy 额外起 :18081 的 SSE 代理
 .venv/bin/bsc-gateway             # 单起网关
-checks/all.sh                     # 全部离线自检(8 个,约 1 分钟;CI 跑的就是它)。--fast 跳过需要 Chrome 的那个
-# 端到端(真实宿主 TUI + 真实翻译,联网,不花模型额度):
-checks/omp-demo.sh  checks/omp-display.sh  checks/hermes-demo.sh  checks/codex-demo.sh
+http://127.0.0.1:18080/ui          # 管理界面:状态 / 安装命令 / 显示效果(实时预览)/ 检索
+python3 scripts/install.py         # 安装向导(dry-run 列计划;--yes 才写用户目录;--uninstall 卸载)
+checks/all.sh                     # 全部离线自检(12 个,约 1.5 分钟;CI 跑的就是它)。--fast 跳过需要 Chrome 的三个
+# 端到端(真实宿主 + 真实翻译,联网,不花模型额度;各自用隔离的配置目录):
+checks/omp-demo.sh  checks/omp-display.sh  checks/hermes-demo.sh  checks/codex-demo.sh  checks/dsh-demo.sh  checks/ui-browser.js
 ./logs.sh tail | errors | omp | rid <id>
 ./logs.sh search <关键词>          # 在译过的原文 / 译文里检索(网关 GET /search;缓存里存着原文 ↔ 译文)
 ```
@@ -112,5 +118,10 @@ checks/omp-demo.sh  checks/omp-display.sh  checks/hermes-demo.sh  checks/codex-d
 - 每条端到端断言只读**本次运行新增**的产物(日志跨运行累积,读全量会被上一轮的成功骗过);抓屏要抓完整滚动缓冲区(`capture-pane -S -`),长回答会滚出可见区域。
 - 改了显示配置 / 遮罩后**先清缓存或升 `PIPELINE_VERSION`**——缓存命中 1–5ms 返回,会让「修好了」变成假象。怀疑缓存时看内核日志的 `ms` 字段。
 - 排查「配置没生效」的顺序:先确认**网关服务的值**(`curl /config`)→ 再确认**宿主拉到的值**(插件日志的 `config.loaded`)→ 最后看渲染。别从渲染往回猜。另外先看端口上是谁:`lsof -iTCP:<port>`——用 stdin 方式起的进程命令行里没有模块名,`pkill -f` 匹配不到,清理按端口找。
+- **shell 里不要内嵌 Python**(单行 `-c`、heredoc 里再嵌引号):在 macOS 自带的 bash 3.2 下反复出问题(`ambiguous redirect`、`unterminated s command`、f-string 里的转义)。逻辑放进 `scripts/*.py` 或 `checks/*/*.py`,shell 只做一次普通调用。同理,断言不要用 `check "…" '<命令串>'` 再 `"$2"` 执行——整串会被当成一个命令名,所有断言假失败;要么 `eval`,要么读一个脚本输出的 JSON 再比较。
+- **断言不能绑死一条发现路径**:daemon 发现页面重载有轮询和心跳两条路,谁先到不确定;只认其一的断言在 CI 上会假失败(两种方向都发生过)。同样,**恒真断言比没有更糟**(`check(…, True, "")`、拿纯中文输入测「汉字判定」),写完每条关键断言都做一次反向验证(把 bug 放回去,它必须变红)。
+- **默认 dry-run 的脚本绝不能以「完成」收尾**——用户会以为已经做了。`scripts/install.py` 犯过:卸载不带 `--yes` 时只打印,却报「完成」。
+- **检查用的端口不要和真实应用撞**:WorkBuddy 的调试端口默认 9333,`orca-browser.js` 原来也用 9333 —— 用户开着 WorkBuddy 时检查会把脚本注入真实应用。已改为 19333,并在 9333 被占用时拒绝运行。新增检查先 `grep` 一遍 `checks/` 里已用的端口。
+- **`gh` / `git push` 的认证失败就停下来报告**,不换令牌、不走别的通道;本地提交完好,等凭据恢复再推。
 - 任何拉起 Chrome 的脚本都必须在收尾清掉它带起来的 crashpad / `GoogleUpdater`(不随 Chrome 退出,每次泄漏约 5 个进程):运行前记下这些进程的 PID,结束后只结束新出现的(差集)。不要用 `Chrome --help` 探开关。
-- 验收标准见 `docs/proposals/2026-12-18-bilingual-sidecar-优化提案.md`;四端插件化的摸底依据见 `docs/reviews/`。
+- 验收标准见 `docs/proposals/2026-12-18-bilingual-sidecar-优化提案.md`;各宿主插件化可行性的摸底依据见 `docs/reviews/`。

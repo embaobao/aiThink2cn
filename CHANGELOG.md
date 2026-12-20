@@ -11,6 +11,19 @@
 
 ### 新增
 
+- **三个新宿主**(共七个):
+  - **Claude Code**:官方插件形态(`.claude-plugin/plugin.json` + `hooks/hooks.json`),`Stop` 钩子把最终回答译成中文、以纯文本写在回答之后(零污染)。
+  - **DeepSeek Harness(dsh)**:官方 Web 插件。回复下方一块译文卡(默认),或每条回复一个「译」按钮——`display.dsh_form`:`card` / `button` / `both` / `"off"`。正文与思考都译。dsh 的内建消息渲染器不对外导出,所以做不到在正文每段下面内联。
+  - **WorkBuddy**:与 Orca 同路径(页面注入)。用 `WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy` 启动即可。页面选择器只对照应用包里的类名验证过,还没在真实运行的 WorkBuddy 上核实。
+- **管理界面** `http://127.0.0.1:18080/ui`:
+  - 概览:网关是否在线、七个宿主各自装没装、开始引导条(装完即消失)、试译一句。
+  - 显示:六项显示设置,改动即保存;右侧用**真实译文**实时预览。
+  - 检索:在译过的原文和译文里找,中英文都行。
+- **安装向导** `python3 scripts/install.py`:一条命令列出各助手的安装计划,`--yes` 才动手,`--uninstall` 卸载。改到的已有文件先备份成 `.bsc-bak`,只增不删。
+- 网关新增 `GET /status`(各宿主安装状态)、`PUT /config`(写回 `config.yaml`,**保留你的注释**;只允许改显示 / 策略 / 链接,含密钥的段一律拒绝)、`DELETE /cache`(清空译文缓存)。
+- `display.dsh_form`:dsh 上译文的显示形态(见上)。
+- 页面注入器支持多个宿主:`config.yaml` 的 `inject.hosts[]`(每个宿主一个 CDP 端点 + 匹配页面的正则)。
+
 - 显示效果可配(`display`):
   - `mode`:`bilingual`(原文下跟译文)/ `zh_only`(只显示译文)/ `"off"`。
   - `style`:`card`(卡片)/ `inline`(紧贴原文)/ `compact`(单行)。
@@ -26,6 +39,13 @@
 - `checks/omp-links.py`:omp 插件「快速跳转」可插拔性的离线测试(providers 启停、各 provider 的目标、不重复包、三种排版、截断)。
 
 ### 修复
+
+- **设了 `http_proxy` 时译文静默消失**:shell 里有 `http_proxy` 但没把 `127.0.0.1` 写进 `no_proxy` 时,钩子发往本机网关的请求会被送进代理——网关收不到、译文不出现、不报任何错(Hermes / Codex / Claude 都受影响)。网关请求现在不走代理。
+- **`./start.sh` 起不来**:页面注入器的配置改成多宿主后,`start.sh` 还在读旧键(`orca.cdp_url`),启动即报错。现在按 `inject.hosts` 逐个检查调试端口,并给出各宿主自己的启动命令;在 macOS 自带的 bash 3.2 下可用。
+- **dsh 的显示形态无法配置**:`display.dsh_form` 只在插件里读,内核不认识、配置文件里也没有。
+- **检查脚本会注入真实的 WorkBuddy**:浏览器检查用的调试端口(9333)和 WorkBuddy 的默认端口相同,用户开着 WorkBuddy 时检查会把脚本注入真实应用。检查改用 19333,并在 9333 被占用时拒绝运行。
+- **安装向导**:重跑会重复登记 Codex 钩子、卸载删不掉(比对用了 `json.dumps` 的字符串,引号被转义后永远匹配不上);不带 `--yes` 的卸载只打印却以「完成」收尾。
+- **管理界面**:改设置后预览不更新(保存提示处的笔误让后续渲染没有执行);安装按钮里常驻着一行隐藏的「已复制」(读屏器会读到)。
 
 - **回复的正文不翻译**:`min_chars` 曾是 24,列表项、代码前的引导句、两词短句(`Looks good.`)全被跳过——整个列表一条都不译。现在 `min_chars` 只拦真正的碎片(默认 6),一句话是不是英文靠新增的 `min_words`(默认 2)判断。回归检查 `checks/body-coverage.py`。
 - 机翻破坏「可跳转」的技术标记:`#42` 被译成「第 42 期」、`路径:行号` 的冒号被换成全角。遮罩现在保护 `路径:行号`、`#L行号` 范围和 issue 引用。
