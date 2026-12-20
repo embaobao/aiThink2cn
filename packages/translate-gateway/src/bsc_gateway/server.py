@@ -18,6 +18,7 @@ from bsc_translator import logging_jsonl
 from bsc_translator.translator import set_config_value, validate_display
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
+from fastapi.responses import FileResponse
 from starlette.requests import Request
 
 log = logging.getLogger("bsc.gateway")
@@ -241,6 +242,20 @@ async def delete_cache(request: Request) -> JSONResponse:
     """清空译文缓存。换了翻译模型 / 改了遮罩规则后想强制重译时用。"""
     n = await request.app.state.translator.cache.clear()
     return JSONResponse({"ok": True, "cleared": n}, headers=CORS)
+
+
+_UI_DIR = Path(__file__).resolve().parent
+
+
+@app.get("/ui", include_in_schema=False)
+async def ui() -> FileResponse:
+    """管理界面(单文件静态页,数据层在 ui.js,全部走本网关的接口)。"""
+    return FileResponse(_UI_DIR / "ui.html", media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/ui.js", include_in_schema=False)
+async def ui_js() -> FileResponse:
+    return FileResponse(_UI_DIR / "ui.js", media_type="text/javascript; charset=utf-8", headers={"Cache-Control": "no-cache"})
 
 
 @app.options("/status")

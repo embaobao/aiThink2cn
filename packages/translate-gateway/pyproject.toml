@@ -1,7 +1,7 @@
 [project]
 name = "bsc-gateway"
 version = "0.1.0"
-description = "Bilingual-Sidecar translate gateway (micro-kernel): /translate, /translate/batch, /config, /healthz"
+description = "Bilingual-Sidecar translate gateway (micro-kernel): /translate, /translate/batch, /config, /status, /ui"
 requires-python = ">=3.10"
 dependencies = [
     "fastapi",
@@ -23,3 +23,5 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bsc_gateway"]
+# 管理界面是静态文件(hatch 默认只收 .py)
+artifacts = ["src/bsc_gateway/ui.html", "src/bsc_gateway/ui.js"]
