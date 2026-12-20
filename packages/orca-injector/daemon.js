@@ -163,8 +163,9 @@ async function loadPolicy() {
     const headers = {};
     if (version >= 0) headers["If-None-Match"] = `"${version}"`; // 没变就是 304:心跳里每次都调,不能每次都重拉
     const r = await fetch(`${gatewayBase()}/config`, { headers, signal: AbortSignal.timeout(3000) });
-    if (!r.ok) throw new Error(`http ${r.status}`);
+    // 304 必须在 ok 之前判:fetch 对 304 的 r.ok 是 false(ok = 200–299),否则每个心跳都会把它当成失败记一条假警告
     if (r.status === 304) return false;
+    if (!r.ok) throw new Error(`http ${r.status}`);
     const j = await r.json();
     remote = { policy: { ...FALLBACK_CONFIG.policy, ...(j.policy || {}) }, display: { ...FALLBACK_CONFIG.display, ...(j.display || {}) }, links: { ...FALLBACK_CONFIG.links, ...(j.links || {}) } };
     const changed = typeof j.version === "number" && j.version !== version;

@@ -42,7 +42,7 @@ hermes plugins validate ~/.hermes/plugins/hermes-bilingual   # 可选:用 Hermes
 | 网关地址 | 环境变量 `BSC_GATEWAY_URL`(启动 `hermes` 时带上;旧名 `BSC_TRANSLATE_URL` 仍兼容) | `http://127.0.0.1:18080` |
 | 思考内容的译文 | Hermes 配置 `plugins.stream_reasoning_deltas: true` | 关闭(思考内容不翻译) |
 
-### 显示效果(仓库根 `config.yaml` 的 `display` 段;改了保存后重启 Hermes 生效)
+### 显示效果(仓库根 `config.yaml` 的 `display` 段;改了保存后下一回合生效,不用重启 Hermes)
 
 Hermes 只有一张卡片,所以能实现的项有限——做不到的项插件会忽略:
 

@@ -15,8 +15,12 @@ const INJECT = path.join(ORCA, "inject.js");
 const WebSocket = require(path.join(ORCA, "node_modules", "ws"));
 const { WebSocketServer } = WebSocket;
 
-const HB_EXPR = "window.__BSC__ && window.__BSC__.v";
+// 心跳表达式必须与 daemon.js 里的 HEARTBEAT_EXPR 逐字一致:从源码里读出来,避免两边脱节
+// (脱节过一次:mock 一直按旧表达式比较,心跳「永远丢失」,步骤 2 的断言是靠这个假通过的)
+const HB_EXPR = /const HEARTBEAT_EXPR = "(.*)";\n/.exec(fs.readFileSync(path.join(ORCA, "daemon.js"), "utf8"))[1];
+assert.ok(HB_EXPR.includes("__BSC__"), `heartbeat expression read from daemon.js: ${HB_EXPR.slice(0, 40)}…`);
 const PORT = 19222;
+const GW_PORT = 19223; // 假网关:只应答 /config,版本号可变(5d 验证「网关配置版本变了 → daemon 重注入页面」)
 const CFG = path.join(__dirname, "config.yaml");
 const WS_URL = `ws://127.0.0.1:${PORT}/devtools/page/TEST`;
 
@@ -29,6 +33,20 @@ function writeConfig(port) {
   // 只写 daemon 自己要读的段:网关地址(gateway)+ CDP;翻译策略不写在这,daemon 向网关要
   fs.writeFileSync(CFG, `# self-check override\norca:\n  cdp_url: http://127.0.0.1:${PORT}\n  poll_interval_s: 0.3\ngateway:\n  port: ${port}\n`);
 }
+
+const gwState = { version: 1, display: { style: "card" }, gets: 0, notModified: 0 };
+const gw = http.createServer((req, res) => {
+  if (req.url !== "/config") return res.writeHead(404).end();
+  gwState.gets++;
+  const etag = `"${gwState.version}"`;
+  if (req.headers["if-none-match"] === etag) {
+    gwState.notModified++;
+    res.writeHead(304, { ETag: etag });
+    return res.end();
+  }
+  res.writeHead(200, { "Content-Type": "application/json", ETag: etag });
+  res.end(JSON.stringify({ policy: { min_chars: 6 }, display: gwState.display, links: { enabled: true, providers: ["path"] }, version: gwState.version }));
+});
 
 const server = http.createServer((req, res) => {
   if (req.url !== "/json") return res.writeHead(404).end();
@@ -57,7 +75,7 @@ wss.on("connection", (ws) => {
     if (msg.method === "Runtime.evaluate") {
       const { expression } = msg.params;
       state.exprs.push(expression);
-      const value = expression === HB_EXPR ? state.hbValue : undefined;
+      const value = expression === HB_EXPR ? { alive: !!state.hbValue, log: [] } : undefined; // 与真实页面的返回同形:{ alive, log }
       state.enables += expression === HB_EXPR ? 1 : 0;
       return ws.send(JSON.stringify({ id: msg.id, result: { result: { type: typeof value, value } } }));
     }
@@ -108,6 +126,7 @@ async function main() {
 
   step("1. 首次注入");
   await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
+  await new Promise((r) => gw.listen(GW_PORT, "127.0.0.1", r));
   const first = await waitFor(() => injections()[0], "initial injection");
   assert.ok(first.includes("window.__BSCFG__"), "expression has __BSCFG__ preamble");
   assert.strictEqual(pageCfg(first).translateUrl, "http://127.0.0.1:18081/translate", "translateUrl derived from gateway.port (not proxy.port)");
@@ -136,6 +155,11 @@ async function main() {
   state.hbValue = 1;
   assert.strictEqual(pageCfg(injections().at(-1)).reinject, true, "heartbeat re-inject flagged reinject");
   assert.strictEqual(state.connections, 1, "re-injection reused the socket (no reconnect)");
+  // 翻回健康之后:心跳必须「不再」触发注入(mock 修对之前这一步不可能成立 —— 心跳曾经永远丢失)
+  const healthy0 = injections().length;
+  const beats0 = state.enables;
+  await waitFor(() => state.enables >= beats0 + 2, "two healthy heartbeats", 20000);
+  assert.strictEqual(injections().length, healthy0, "healthy heartbeat does not re-inject");
   console.log(`  injection #2 ok (reinject: true), connections still ${state.connections}`);
 
   step("3. config 热重载:gateway.port 18081 -> 18082");
@@ -185,6 +209,41 @@ async function main() {
   state.hang = false;
   console.log("  heartbeat timed out and was logged; daemon alive");
 
+  step("5d. 网关配置版本变了 -> daemon 重注入页面(新 display 生效),版本没变走 304 不重注入");
+  writeConfig(GW_PORT); // daemon 自己的配置热重载后,会去问这个假网关
+  // config.loaded 是 debug 级(默认不输出),能等到的是版本变化那行 + 页面配置里出现 display
+  await waitFor(() => daemonLog.join("").includes("gateway config changed (version 1)") && pageCfg(injections().at(-1)).display?.style === "card", "daemon fetched config from the gateway", 20000);
+  // writeConfig 那一下会触发 reloadAll(首次拿到版本 → 重注入)和随后的轮询注入:等这些余波过去、注入数稳定了再取基线
+  let settled = injections().length;
+  await waitFor(() => {
+    const n = injections().length;
+    if (n !== settled) return ((settled = n), false);
+    return gwState.gets >= 2;
+  }, "injections settled after the config reload", 20000);
+  const n0 = injections().length;
+  const gets0 = gwState.gets;
+  const nm0 = gwState.notModified;
+  const log0 = daemonLog.length;
+  await waitFor(() => gwState.gets >= gets0 + 2, "two heartbeats hit the gateway", 20000);
+  assert.strictEqual(
+    injections().length,
+    n0,
+    `config unchanged: heartbeats do not re-inject (injections ${n0} -> ${injections().length}; reinject flags since baseline: ${injections()
+      .slice(n0)
+      .map((e) => pageCfg(e).reinject)
+      .join(",")}; gateway gets ${gets0} -> ${gwState.gets}; daemon log tail: ${daemonLog.slice(-14).map((l) => l.replace(/^.*?(INFO|WARNING)\s+\S+\s+/, "")).join(" | ")})`,
+  );
+  assert.ok(gwState.notModified >= nm0 + 1, "config unchanged: gateway answers 304 (If-None-Match)");
+  // daemon 必须把 304 当「没变」,而不是失败:fetch 对 304 的 r.ok 是 false,判错顺序会让每个心跳都记一条假警告
+  const falseWarnings = daemonLog.slice(log0).filter((l) => /config fetch failed/.test(l));
+  assert.deepStrictEqual(falseWarnings, [], "daemon treats 304 as unchanged (no false 'config fetch failed' warnings)");
+  gwState.version = 2;
+  gwState.display = { style: "compact" };
+  const re = await waitFor(() => injections().slice(n0).find((e) => pageCfg(e).display?.style === "compact"), "re-inject after gateway config changed", 20000);
+  assert.strictEqual(pageCfg(re).reinject, true, "config-change re-inject flagged reinject");
+  assert.ok(daemonLog.join("").includes("gateway config changed (version 2)"), "daemon logged the version change");
+  console.log(`  re-injected with display.style=compact after version 1 -> 2 (304s so far: ${gwState.notModified})`);
+
   step("6. Ctrl-C 优雅退出");
   daemon.kill("SIGINT");
   const { code, signal } = await exited;
@@ -204,4 +263,5 @@ main()
     for (const ws of state.sockets) ws.terminate();
     wss.close();
     server.close();
+    gw.close();
   });
