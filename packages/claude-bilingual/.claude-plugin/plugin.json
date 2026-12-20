@@ -1,0 +1,10 @@
+{
+  "name": "bilingual-sidecar-claude",
+  "version": "0.1.0",
+  "description": "Bilingual-Sidecar:回答结束后把 Claude 的最终回答译成中文,显示在该轮回复之后(Stop 钩子)",
+  "author": {
+    "name": "embaobao",
+    "url": "https://github.com/embaobao/aiThink2cn"
+  },
+  "hooks": "./hooks/hooks.json"
+}

@@ -27,12 +27,15 @@ run kit-sync       "$PY" checks/kit-sync.py
 run dsh-kit        node checks/dsh-demo/kit-test.js packages/dsh-bilingual/client.js
 run body-coverage  "$PY" checks/body-coverage.py
 run codex-hook     "$PY" checks/codex-hook.py
+run claude-hook    "$PY" checks/claude-hook.py
+run kit-selftest   "$PY" checks/kit-sync.py --selftest
 run hermes-plugin  "$PY" checks/hermes-plugin.py
 run free-port      "$PY" checks/free-port.py
 run proxy          "$PY" checks/proxy-selfcheck.py
 run omp-links      "$PY" checks/omp-links.py   # 需要 PATH 里有 bun(omp 的运行时);没有则跳过
 run orca-mockcdp   node checks/orca-mockcdp.js
 if [[ $FAST -eq 0 ]]; then
+	run inject-sel    "$PY" checks/inject-sel.py   # Orca + WorkBuddy 选择器(真实 Chrome,假页面)
 	if command -v google-chrome >/dev/null 2>&1 || command -v chromium >/dev/null 2>&1 || [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
 		run orca-browser  node checks/orca-browser.js
 	else

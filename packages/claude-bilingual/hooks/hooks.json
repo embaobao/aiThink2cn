@@ -1,0 +1,18 @@
+{
+  "description": "Bilingual-Sidecar:回答结束后把最终回答译成中文",
+  "hooks": {
+    "Stop": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/stop_hook.py"],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -2,8 +2,9 @@
 "use strict";
 
 // Bilingual-Sidecar / orca-injector daemon
-// 通过 CDP 发现 Orca 的 page target,注入 inject.js 并保活:
-// 轮询 /json 增删连接;心跳发现页面重载后在同一 socket 上重注入;watchFile 热重载脚本与配置。
+// 通过 CDP 发现各宿主(Orca / WorkBuddy)的 page target,注入 inject.js 并保活:
+// 逐个端点轮询 /json,按 url 认出宿主(带 host 注入);心跳发现页面重载后在同一 socket 上重注入;
+// watchFile 热重载脚本与配置。
 
 const fs = require("fs");
 const path = require("path");
@@ -21,6 +22,15 @@ const RELOAD_DEBOUNCE_MS = 300;
 // 与根 config.yaml 的缺省值一致;只取本模块用到的 section,按 section 浅合并
 const DEFAULTS = {
   orca: { cdp_url: "http://127.0.0.1:9222", poll_interval_s: 2 },
+  // CDP 端点清单:逐个轮询 /json,url 命中 url_match(正则)的 page target 注入并带上 host = name
+  // (WorkBuddy 的端口来自启动时的 WORKBUDDY_REMOTE_DEBUGGING_PORT)。inject.hosts 没配时用这份默认,
+  // 其中 orca 一项跟随旧的 orca.cdp_url:只配了 orca.cdp_url 的单目标配置照常可用
+  inject: {
+    hosts: [
+      { name: "orca", cdp_url: "http://127.0.0.1:9222", url_match: "." },
+      { name: "workbuddy", cdp_url: "http://127.0.0.1:9333", url_match: "." },
+    ],
+  },
   gateway: { host: "127.0.0.1", port: 18080 },
   log: { dir: "logs", level: "info", max_bytes: 2000000, backup_count: 5 },
 };
@@ -72,8 +82,8 @@ function rotateIfNeeded(file) {
   if (LOG.backupCount > 0 && fs.existsSync(oldest)) fs.unlinkSync(oldest);
 }
 
-function log(msg) {
-  logAt("info", msg);
+function log(msg, fields) {
+  logAt("info", msg, fields);
 }
 
 function loadConfig() {
@@ -95,8 +105,24 @@ function loadConfig() {
     process.stderr.write(`daemon: cannot create log dir ${LOG.dir}: ${err.message}\n`);
     LOG.dir = null;
   }
+  const orca = { ...DEFAULTS.orca, ...file.orca };
+  const listed = file.inject && Array.isArray(file.inject.hosts) && file.inject.hosts.length ? file.inject.hosts : DEFAULTS.inject.hosts.map((h) => (h.name === "orca" ? { ...h, cdp_url: orca.cdp_url } : h));
+  const hosts = [];
+  for (const h of listed) {
+    // 正则在加载时编译:留到轮询里才抛就是未处理的 rejection,整个 daemon 会退出
+    if (!h || !h.name || !h.cdp_url) {
+      logAt("warning", `inject.hosts: entry needs name and cdp_url, skipped: ${JSON.stringify(h)}`);
+      continue;
+    }
+    try {
+      hosts.push({ name: String(h.name), cdp_url: String(h.cdp_url), url_match: new RegExp(h.url_match ?? "."), down: false });
+    } catch (err) {
+      logAt("warning", `inject.hosts ${h.name}: bad url_match ${JSON.stringify(h.url_match)} (${err.message}), skipped`);
+    }
+  }
   return {
-    orca: { ...DEFAULTS.orca, ...file.orca },
+    orca,
+    hosts,
     gateway: { ...DEFAULTS.gateway, ...file.gateway },
     log: lc,
   };
@@ -120,9 +146,8 @@ let remote = structuredClone(FALLBACK_CONFIG); // 网关 /config 下发的部分
 let version = -1; // 网关的配置版本号:变了(用户改了 config.yaml)就重注入页面,新显示设置立即生效
 let pollTimer = null;
 let polling = false;
-let pollDown = false; // 上一轮轮询是否失败:只在状态翻转时记日志
 
-const targets = new Map(); // target id -> { id, url, wsUrl, ws, pending, dirty }
+const targets = new Map(); // target id -> { id, host, url, wsUrl, ws, pending, dirty }
 let msgId = 0;
 
 const SEND_TIMEOUT_MS = 5000; // 单次 CDP 调用上限:页面卡死 / 停在断点时,心跳不能挂住、pending 不能无界堆积
@@ -148,8 +173,8 @@ function send(t, method, params = {}) {
   });
 }
 
-function buildExpression(reinject) {
-  const pageCfg = { translateUrl, ...remote, reinject };
+function buildExpression(t, reinject) {
+  const pageCfg = { translateUrl, host: t.host, ...remote, reinject };
   const preamble = `window.__BSCFG__ = ${JSON.stringify(pageCfg)}; window.__BSC_REINJECT__ = ${reinject};`;
   // 每次注入都从磁盘读脚本:热重载后无需重启 daemon
   return `${preamble}\n${fs.readFileSync(INJECT_PATH, "utf8")}`;
@@ -180,11 +205,11 @@ async function loadPolicy() {
 }
 
 async function inject(t, reinject) {
-  const res = await send(t, "Runtime.evaluate", { expression: buildExpression(reinject), returnByValue: true });
+  const res = await send(t, "Runtime.evaluate", { expression: buildExpression(t, reinject), returnByValue: true });
   if (res.exceptionDetails) {
     throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
   }
-  log(`injected ${t.id}${reinject ? " (reinject)" : ""} -> ${translateUrl}`);
+  log(`injected ${t.id}${reinject ? " (reinject)" : ""} -> ${translateUrl}`, { host: t.host });
 }
 
 function connect(t) {
@@ -200,67 +225,77 @@ function connect(t) {
     else p.resolve(msg.result);
   });
   ws.on("open", async () => {
-    log(`connected ${t.id} ${t.url}`);
+    log(`connected ${t.id} ${t.url}`, { host: t.host });
     try {
       await send(t, "Runtime.enable");
       await inject(t, false);
     } catch (err) {
-      log(`inject failed ${t.id}: ${err.message}`);
+      log(`inject failed ${t.id}: ${err.message}`, { host: t.host });
     }
   });
-  ws.on("error", (err) => log(`socket error ${t.id}: ${err.message}`));
+  ws.on("error", (err) => log(`socket error ${t.id}: ${err.message}`, { host: t.host }));
   ws.on("close", () => {
     for (const p of t.pending.values()) p.reject(new Error("socket closed"));
     t.pending.clear();
     if (t.ws !== ws) return;
     t.ws = null;
     t.dirty = true; // 下一轮轮询重连
-    log(`disconnected ${t.id}, will reconnect`);
+    log(`disconnected ${t.id}, will reconnect`, { host: t.host });
   });
 }
 
 async function poll() {
   if (polling) return;
   polling = true;
-  let list;
   try {
-    const res = await fetch(`${cfg.orca.cdp_url}/json`, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    list = await res.json();
-    if (!Array.isArray(list)) throw new Error("/json returned non-array");
-  } catch (err) {
-    polling = false;
-    // Orca 没开是常态,每轮都记会把 daemon.log 刷爆(2s 一行 ≈ 每天 4 万行)
-    if (!pollDown) log(`poll failed: ${err.message} (will keep polling ${cfg.orca.cdp_url})`);
-    pollDown = true;
-    return;
-  }
-  polling = false;
-  if (pollDown) log(`CDP back at ${cfg.orca.cdp_url}`);
-  pollDown = false;
-
-  const pages = list.filter((tg) => tg.type === "page" && tg.webSocketDebuggerUrl);
-  const alive = new Set(pages.map((tg) => tg.id));
-  for (const info of pages) {
-    const t = targets.get(info.id);
-    if (!t) {
-      const fresh = { id: info.id, url: info.url, wsUrl: info.webSocketDebuggerUrl, ws: null, pending: new Map(), dirty: false };
-      targets.set(info.id, fresh);
-      log(`target ${info.id} ${info.url}`);
-      connect(fresh);
-    } else if (t.dirty) {
-      t.url = info.url;
-      t.wsUrl = info.webSocketDebuggerUrl;
-      connect(t);
+    const pages = [];
+    const down = new Set(); // 这一轮没应答的端点:它的 target 还在不在无从知道,不动
+    for (const h of cfg.hosts) {
+      let list;
+      try {
+        const res = await fetch(`${h.cdp_url}/json`, { signal: AbortSignal.timeout(POLL_TIMEOUT_MS) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        list = await res.json();
+        if (!Array.isArray(list)) throw new Error("/json returned non-array");
+      } catch (err) {
+        // 宿主没开是常态,每轮都记会把 daemon.log 刷爆(2s 一行 ≈ 每天 4 万行)
+        if (!h.down) log(`poll failed: ${err.message} (will keep polling ${h.cdp_url})`, { host: h.name });
+        h.down = true;
+        down.add(h.name);
+        continue;
+      }
+      if (h.down) log(`CDP back at ${h.cdp_url}`, { host: h.name });
+      h.down = false;
+      // 同一个端点配了多个宿主时按 hosts 顺序,先命中 url_match 的认领这个 target
+      for (const tg of list) {
+        if (tg.type === "page" && tg.webSocketDebuggerUrl && h.url_match.test(tg.url || "")) pages.push({ tg, host: h.name });
+      }
     }
-  }
-  for (const [id, t] of targets) {
-    if (alive.has(id)) continue;
-    const ws = t.ws;
-    t.ws = null; // close 回调据此判定是主动关闭,不算意外断线
-    if (ws) ws.close();
-    targets.delete(id);
-    log(`target gone ${id}`);
+
+    const alive = new Set(pages.map((p) => p.tg.id));
+    for (const { tg: info, host } of pages) {
+      const t = targets.get(info.id);
+      if (!t) {
+        const fresh = { id: info.id, host, url: info.url, wsUrl: info.webSocketDebuggerUrl, ws: null, pending: new Map(), dirty: false };
+        targets.set(info.id, fresh);
+        log(`target ${info.id} ${info.url}`, { host, title: info.title });
+        connect(fresh);
+      } else if (t.dirty) {
+        t.url = info.url;
+        t.wsUrl = info.webSocketDebuggerUrl;
+        connect(t);
+      }
+    }
+    for (const [id, t] of targets) {
+      if (alive.has(id) || down.has(t.host)) continue;
+      const ws = t.ws;
+      t.ws = null; // close 回调据此判定是主动关闭,不算意外断线
+      if (ws) ws.close();
+      targets.delete(id);
+      log(`target gone ${id}`, { host: t.host });
+    }
+  } finally {
+    polling = false;
   }
 }
 
@@ -269,7 +304,7 @@ async function heartbeat() {
   if (await loadPolicy()) {
     for (const t of targets.values()) {
       if (t.ws?.readyState !== WebSocket.OPEN) continue;
-      inject(t, true).catch((err) => log(`reinject (config changed) failed ${t.id}: ${err.message}`));
+      inject(t, true).catch((err) => log(`reinject (config changed) failed ${t.id}: ${err.message}`, { host: t.host }));
     }
   }
   for (const t of targets.values()) {
@@ -278,14 +313,14 @@ async function heartbeat() {
       const res = await send(t, "Runtime.evaluate", { expression: HEARTBEAT_EXPR, returnByValue: true });
       const beat = res.result?.value || {};
       for (const ev of beat.log || []) {
-        logAt(ev.level || "info", ev.msg || "page", { target: t.id, ...(ev.fields || {}) });
+        logAt(ev.level || "info", ev.msg || "page", { target: t.id, host: t.host, ...(ev.fields || {}) });
       }
       if (beat.alive) continue;
-      log(`heartbeat lost on ${t.id}`);
+      log(`heartbeat lost on ${t.id}`, { host: t.host });
       await inject(t, true);
     } catch (err) {
       // 导航中会报 context destroyed:不动,下一次心跳再补
-      logAt("warning", `heartbeat failed ${t.id}`, { error: err.message });
+      logAt("warning", `heartbeat failed ${t.id}`, { host: t.host, error: err.message });
     }
   }
 }
@@ -298,12 +333,12 @@ function reloadAll(reason) {
   clearInterval(pollTimer);
   pollTimer = setInterval(poll, pollMs());
   loadPolicy().then(() => {
-    log(`reloaded ${reason}: translateUrl ${translateUrl}, poll every ${pollMs() / 1000}s`);
+    log(`reloaded ${reason}: translateUrl ${translateUrl}, poll every ${pollMs() / 1000}s, hosts ${cfg.hosts.map((h) => h.name).join(",")}`);
     // 只改了与本模块无关的配置项时不必重注入,免得页面闪一下
     if (!reason.includes("inject.js") && translateUrl === prevUrl && JSON.stringify(remote) === prevRemote) return;
     for (const t of targets.values()) {
       if (t.ws?.readyState !== WebSocket.OPEN) continue;
-      inject(t, true).catch((err) => log(`reinject failed ${t.id}: ${err.message}`));
+      inject(t, true).catch((err) => log(`reinject failed ${t.id}: ${err.message}`, { host: t.host }));
     }
   });
 }
@@ -334,7 +369,7 @@ function shutdown() {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
-log(`start: cdp ${cfg.orca.cdp_url}, gateway ${gatewayBase()}, config ${CONFIG_PATH}`);
+log(`start: cdp ${cfg.hosts.map((h) => `${h.name}=${h.cdp_url}`).join(" ")}, gateway ${gatewayBase()}, config ${CONFIG_PATH}`);
 loadPolicy();
 poll();
 pollTimer = setInterval(poll, pollMs());

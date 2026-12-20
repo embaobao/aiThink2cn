@@ -1,6 +1,6 @@
 "use strict";
 
-// 真实 Chromium 端到端自检:headless Chrome(独立 profile,--remote-debugging-port=9333)加载测试页,
+// 真实 Chromium 端到端自检:headless Chrome(独立 profile,--remote-debugging-port=19333)加载测试页,
 // daemon 注入 inject.js,本脚本作为第二个 CDP 客户端断言页面内行为。
 // 运行:node checks/orca-browser.js(需本机 Chrome)
 // Chrome 一启动就会拉起 crashpad 处理器与 GoogleUpdater 常驻服务,它们不随 Chrome 退出(--disable-crash-reporter
@@ -19,7 +19,10 @@ const INJECT = path.join(ORCA, "inject.js");
 const WebSocket = require(path.join(ORCA, "node_modules", "ws"));
 // CHROME 环境变量可指定浏览器可执行文件(CI 上是 /usr/bin/google-chrome);默认本机 Chrome
 const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-const CDP_PORT = 9333;
+// 19333:不是 9333 —— 9333 是 WorkBuddy 的默认调试端口(daemon 的默认 hosts 清单会去连它)。
+// 检查若也用 9333,用户开着带调试端口的 WorkBuddy 时 daemon 会把测试脚本注入真实的 WorkBuddy。
+const CDP_PORT = 19333;
+const WORKBUDDY_PORT = 9333;
 const PORT = 18081;
 const CFG = path.join(__dirname, "config-browser.yaml");
 const PROFILE = path.resolve(__dirname, "..", ".work", "orca-browser-profile"); // 运行产物不进 checks/
@@ -43,6 +46,13 @@ const PAGE = `<!doctype html><html><head><title>bsc test</title></head><body><di
 </div></body></html>`;
 
 const requests = [];
+// 9333 上有监听 = 用户可能开着真实 WorkBuddy 的调试端口。本检查不起那个端口的 Chrome,但仍拒绝运行:
+// 避免任何配置疏漏把测试脚本送进用户的真实应用。
+try {
+  execFileSync("bash", ["-c", `lsof -nP -iTCP:${WORKBUDDY_PORT} -sTCP:LISTEN -t >/dev/null 2>&1`]);
+  console.error(`REFUSING TO RUN: port ${WORKBUDDY_PORT} is in use (a real WorkBuddy debug port?). Stop it or set CDP_PORT.`);
+  process.exit(3);
+} catch { /* 没有监听:lsof 非零退出,正常继续 */ }
 // BSC_TRANSLATE_URL:设了就把 /translate 转发给真实翻译内核(验证免登录引擎等),否则用下面的假译文
 const REAL_TRANSLATE_URL = process.env.BSC_TRANSLATE_URL;
 const server = http.createServer((req, res) => {

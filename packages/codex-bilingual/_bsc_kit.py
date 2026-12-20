@@ -25,6 +25,9 @@ DEFAULT_DISPLAY = {"mode": "zh_only", "translate_code": False, "max_chars": 2000
 FENCE = ("```", "~~~")
 _etag = ""  # 上次 /config 的 ETag;网关配置未变时回 304,常驻进程每次回答重拉几乎零成本
 _cached: dict[str, Any] | None = None
+# 网关请求不走代理:shell 里设了 http_proxy 而没把 127.0.0.1 写进 no_proxy 时,urllib 默认会把发往本机
+# 网关的请求送进代理 —— 网关收不到、译文静默消失、不报任何错。显式给空的 ProxyHandler,urllib 就不读代理环境变量。
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def gateway_url() -> str:
@@ -49,7 +52,7 @@ def fetch_config(timeout_s: float = 2.0) -> dict[str, Any] | None:
 		req = urllib.request.Request(f"{gateway_url()}/config")
 		if _etag:
 			req.add_header("If-None-Match", _etag)
-		with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+		with _OPENER.open(req, timeout=timeout_s) as resp:
 			_etag = resp.headers.get("ETag") or ""
 			cfg = json.loads(resp.read().decode("utf-8"))
 	except urllib.error.HTTPError as e:
@@ -139,7 +142,7 @@ def translate_batch(texts: list[str], rids: list[str], timeout_s: float) -> list
 	body = json.dumps({"texts": texts, "rids": rids}).encode("utf-8")
 	req = urllib.request.Request(f"{gateway_url()}/translate/batch", data=body, headers={"Content-Type": "application/json"}, method="POST")
 	try:
-		with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+		with _OPENER.open(req, timeout=timeout_s) as resp:
 			data = json.loads(resp.read().decode("utf-8"))
 	except (urllib.error.URLError, OSError, ValueError):
 		return None

@@ -4,18 +4,37 @@
   // 幂等:已注入且非强制重注入(热重载 / 心跳丢失)时直接返回,避免重复 observer 与卡片
   if (window.__BSC__ && window.__BSC__.v && !window.__BSC_REINJECT__) return;
 
-  // Orca 真实 DOM 锚点(2026-12-18 从 app.asar 1.4.312 renderer bundle 挖出,见 docs/reviews 提案 #5):
-  // 消息容器 [data-native-chat-message-id],正文容器 .markdown,推理块 class 含 group/reasoning;
-  // 代码块 [data-native-chat-code-content],输入区 [data-native-chat-composer-scope] / -tray-stack。
-  // 白名单容器而非泛化 p/li:避免翻到用户输入、侧栏等不该翻的节点;嵌套时外层优先去重。
-  // 块级而非 .markdown 整块当 target:汉字门是逐 target 的,整块会把中英混排消息一刀切跳过。
-  const TARGET_SEL = [
-    '[data-native-chat-message-id] p',
-    '[data-native-chat-message-id] li',
-    '[data-native-chat-message-id] summary',
-    '[class*="group/reasoning"]',
-  ].join(', ');
-  const SKIP_SEL = '.bilingual-zh, .bsc-bar, script, style, [contenteditable], textarea, input, pre, code, kbd, samp, [data-native-chat-code-content], [data-native-chat-composer-scope], [data-native-chat-composer-tray-stack]';
+  // DOM 锚点按宿主切换:daemon 在注入前导里下发 __BSCFG__.host(config.yaml 的 inject.hosts[].name),
+  // 拿不到(手动在控制台粘贴执行)或名字不认识时按 orca。
+  // 白名单容器而非泛化 p/li:避免翻到用户输入、侧栏等不该翻的节点;嵌套时外层优先去重(pickText)。
+  const COMMON_SKIP = ['.bilingual-zh', '.bsc-bar', 'script', 'style', '[contenteditable]', 'textarea', 'input', 'pre', 'code', 'kbd', 'samp'];
+  const HOSTS = {
+    // Orca 真实 DOM 锚点(2026-12-18 从 app.asar 1.4.312 renderer bundle 挖出,见 docs/reviews 提案 #5):
+    // 消息容器 [data-native-chat-message-id],正文容器 .markdown,推理块 class 含 group/reasoning;
+    // 代码块 [data-native-chat-code-content],输入区 [data-native-chat-composer-scope] / -tray-stack。
+    // 块级而非 .markdown 整块当 target:汉字门是逐 target 的,整块会把中英混排消息一刀切跳过。
+    orca: {
+      target: [
+        '[data-native-chat-message-id] p',
+        '[data-native-chat-message-id] li',
+        '[data-native-chat-message-id] summary',
+        '[class*="group/reasoning"]',
+      ],
+      skip: [...COMMON_SKIP, '[data-native-chat-code-content]', '[data-native-chat-composer-scope]', '[data-native-chat-composer-tray-stack]'],
+    },
+    // WorkBuddy 5.13.2 —— 未在真实页面核实:类名是从 app.asar 里读出来的静态证据,没在跑着的页面上验证过。
+    // 类名是 CSS Module 哈希(_<键>_<模块哈希>_<序号>,升版本就变),所以按片段匹配:
+    //   外层容器 className = `${assistantMessage} cb-assistant-message`(_assistantMessage_ttf8p_178),
+    //   骨架屏 _skeletonAssistantMessage_1rwwx_44(大写 A);真实的用户消息是小写 _userMessage_ttf8p_137 /
+    //   _userMessageBubble_h5v4w_8,输入区 wb-home-composer。
+    // 与真实 DOM 不符时的表现是「右下角工具条在,但没有译文卡」:在 WorkBuddy 的 DevTools 里查消息容器的 class,再改这张表。
+    // target 是整条消息的外层容器:正文 / 思考 / 工具调用作为一个整体送译,译文卡插在整条回答后面
+    // (嵌套的 assistantMessageContent 不重复翻)。核实后应收窄到正文块(_assistantTextContent_*)。
+    workbuddy: {
+      target: ['[class*="AssistantMessage"]', '[class*="assistantMessage"]'],
+      skip: [...COMMON_SKIP, '[class*="UserMessage"]', '[class*="userMessage"]', '[class*="UserBubble"]', '[class*="Composer"]', '[class*="composer"]'],
+    },
+  };
   const TRANSLATE_DELAY_MS = 1000; // 元素文本停止变化这么久后才翻译:流式输出期间不白发请求
   const RESCAN_DELAY_MS = 300; // click / toggle 后的全量补扫防抖
   const MODES = ["bi", "zh", "off"];
@@ -71,6 +90,9 @@
 
   // daemon 没给配置时(比如手动在控制台粘贴执行)回退到默认网关地址与默认策略
   const fg = window.__BSCFG__ || { translateUrl: "http://127.0.0.1:18080/translate", policy: {} };
+  const host = Object.hasOwn(HOSTS, fg.host) ? fg.host : "orca";
+  const TARGET_SEL = HOSTS[host].target.join(', ');
+  const SKIP_SEL = HOSTS[host].skip.join(', ');
   // 翻译策略由网关 /config 下发(daemon 经 __BSCFG__ 带进来):判定规则只在内核定义一次。
   // 这里按 DOM 元素送译,所以用元素级阈值 element_min_chars(按钮 / 标签 / 面包屑也是短文本)
   const P = (fg.policy && typeof fg.policy === "object") ? fg.policy : {};
@@ -103,16 +125,17 @@
   const cards = new WeakMap(); // 原文元素 -> 译文卡片
   let rescanTimer = null;
   let destroyed = false;
-  let ridSeq = 0; // 请求 ID:orca-<序号>,回传内核,内核日志与 daemon 日志靠它对账
+  let ridSeq = 0; // 请求 ID:<宿主>-<序号>,回传内核,内核日志与 daemon 日志靠它对账
   // 页面没有文件系统:事件推进这个队列,daemon 在心跳时取走并落盘(inject.js 的日志通道)
   if (!Array.isArray(window.__BSC_LOG__)) window.__BSC_LOG__ = [];
   const pageLog = (level, msg, fields) => {
     if (window.__BSC_LOG__.length < 200) window.__BSC_LOG__.push({ level, msg, fields }); // daemon 不在时也不能无限涨
   };
-  pageLog("info", "page.injected", { url: location.href.slice(0, 120) });
+  if (fg.host && host !== fg.host) pageLog("warning", "page.host.unknown", { host: fg.host, fallback: "orca" });
+  pageLog("info", "page.injected", { host, url: location.href.slice(0, 120) });
 
   async function translate(text) {
-    const rid = `orca-${++ridSeq}`;
+    const rid = `${host}-${++ridSeq}`;
     const started = Date.now();
     try {
       const res = await fetch(fg.translateUrl, {

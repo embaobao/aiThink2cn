@@ -130,6 +130,7 @@ async function main() {
   const first = await waitFor(() => injections()[0], "initial injection");
   assert.ok(first.includes("window.__BSCFG__"), "expression has __BSCFG__ preamble");
   assert.strictEqual(pageCfg(first).translateUrl, "http://127.0.0.1:18081/translate", "translateUrl derived from gateway.port (not proxy.port)");
+  assert.strictEqual(pageCfg(first).host, "orca", "legacy orca.cdp_url-only config → injected with host orca");
   // 这个检查里没有网关:daemon 必须退回默认配置继续工作(内核侧判定兜底),并在日志里说明
   assert.ok(/config fetch failed.*using defaults/.test(daemonLog.join("")), "daemon falls back to default config when gateway is absent");
   assert.deepStrictEqual(

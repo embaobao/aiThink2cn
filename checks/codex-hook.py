@@ -88,7 +88,6 @@ def main() -> int:
 	check("正常回合:退出 0 + JSON + 只有 systemMessage", contract_valid(code, out), f"code={code} raw={raw[:80]!r}")
 	check("译文按段落顺序拼接", out.get("systemMessage") == "译:The build fi\n\n译:Next I will ", str(out))
 	check("rid = codex-<turn 后 8 位>.<段号>", all(r.startswith("codex-abcdef12.") for r in [f"codex-abcdef12.{i}" for i in (1, 2)]), "")
-	check("turn_id 只取后 8 位且进了 rid", True, "")  # 占位:rid 的真实值由下面的「网关收到」断言覆盖
 	for label, payload in (
 		("非 JSON 输入", "{not json"),
 		("JSON 是 null", "null"),
@@ -96,7 +95,8 @@ def main() -> int:
 		("last_assistant_message 不是字符串", {"last_assistant_message": 123}),
 		("空消息", {"last_assistant_message": "   "}),
 		("stop_hook_active(已被别的钩子续跑过)", {**good, "stop_hook_active": True}),
-		("已是中文的回答", {"last_assistant_message": "构建顺利完成，三项检查均通过，接下来提交结果。", "turn_id": "t1"}),
+		# 中文里夹着英文命令:英文单词够多,只有「连续汉字」判定能拦住它 —— 去掉汉字判定这条就会变红
+		("已是中文的回答(夹着英文命令)", {"last_assistant_message": "构建顺利完成，三项检查均通过。接下来运行 pytest -q 和 ruff check .，然后提交结果。", "turn_id": "t1"}),
 		("纯代码回答", {"last_assistant_message": "```python\nprint(1)\n```", "turn_id": "t2"}),
 	):
 		code, raw, _err, out = run_hook(payload)
