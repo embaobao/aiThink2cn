@@ -44,6 +44,8 @@ def report(copies: list[Path]) -> int:
 
 def selftest() -> int:
 	"""在临时目录里复制一份工具包、故意改坏一个字节:检查必须报失败。不动仓库里的文件。"""
+	# .work/ 被 gitignore:全新克隆里没有它(本机一直有,所以本地模拟 CI 发现不了)—— 先建
+	(ROOT / ".work").mkdir(exist_ok=True)
 	with tempfile.TemporaryDirectory(dir=str(ROOT / ".work")) as tmp:
 		copies = []
 		for i, src in enumerate(COPIES):

@@ -120,6 +120,7 @@ checks/omp-demo.sh  checks/omp-display.sh  checks/hermes-demo.sh  checks/codex-d
 - 排查「配置没生效」的顺序:先确认**网关服务的值**(`curl /config`)→ 再确认**宿主拉到的值**(插件日志的 `config.loaded`)→ 最后看渲染。别从渲染往回猜。另外先看端口上是谁:`lsof -iTCP:<port>`——用 stdin 方式起的进程命令行里没有模块名,`pkill -f` 匹配不到,清理按端口找。
 - **shell 里不要内嵌 Python**(单行 `-c`、heredoc 里再嵌引号):在 macOS 自带的 bash 3.2 下反复出问题(`ambiguous redirect`、`unterminated s command`、f-string 里的转义)。逻辑放进 `scripts/*.py` 或 `checks/*/*.py`,shell 只做一次普通调用。同理,断言不要用 `check "…" '<命令串>'` 再 `"$2"` 执行——整串会被当成一个命令名,所有断言假失败;要么 `eval`,要么读一个脚本输出的 JSON 再比较。
 - **断言不能绑死一条发现路径**:daemon 发现页面重载有轮询和心跳两条路,谁先到不确定;只认其一的断言在 CI 上会假失败(两种方向都发生过)。同样,**恒真断言比没有更糟**(`check(…, True, "")`、拿纯中文输入测「汉字判定」),写完每条关键断言都做一次反向验证(把 bug 放回去,它必须变红)。
+- **模拟 CI 要在全新克隆里跑**:`git clone <本仓库> .work/fresh-clone && 在里面按工作流的顺序逐条跑`。本机的目录里有 `.work/`、缓存和各种残留,会掩盖"全新克隆里没有某个目录"这类问题(`kit-sync --selftest` 曾因假设 `.work/` 存在而在 CI 的三个作业上全红,本机怎么跑都是绿的)。
 - **沙箱变量只给单条命令,绝不 `export`**:验证安装向导时 `export HOME=<沙箱>` 之后忘了清,后面三个端到端检查全红(Chrome 的 profile、dsh 的 profile、假上游的端口全走错地方),`git push` 还报「无法读取用户名」—— 看起来像凭据失效,其实是 gh 和 git 在沙箱 HOME 里找不到凭据。沙箱变量一律写成 `VAR=… command`(只对那一条命令生效)。大面积失败时先 `echo $HOME` 等几个关键变量,再怀疑代码。
 - **等「就绪」而不是等固定秒数**:端到端检查里的 `sleep 3` / `sleep 1.5` 在机器忙时不够,后面的步骤读到 `null` 或空结果,表现为一串"译文没出现"的误导性失败(dsh-demo、ui-browser、omp-demo 三个都犯过,本机快的时候看不出来)。要轮询一个确定的状态:页面里插件挂上的标志、输入框出现、假上游的 `/v1/models` 应答。就绪检查的结果必须能**停住流程**——只打印 `ready: False` 然后继续,等于没有检查。Chrome 的 CDP 页面同理:`/json` 里有 page 不代表页面渲染完。
 - **默认 dry-run 的脚本绝不能以「完成」收尾**——用户会以为已经做了。`scripts/install.py` 犯过:卸载不带 `--yes` 时只打印,却报「完成」。
