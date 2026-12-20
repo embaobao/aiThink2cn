@@ -41,15 +41,23 @@ def _rid() -> str:
 		return f"hermes-text-{_seq}"
 
 
-def load_policy() -> None:
-	"""向网关要策略与显示配置;失败只记一条 warning,继续用默认值。"""
-	global POLICY, DISPLAY
-	cfg = kit.fetch_config(timeout_s=3.0)
+def load_policy(timeout_s: float = 3.0) -> None:
+	"""向网关要策略与显示配置;失败只记一条 warning,继续用上一次的值。
+
+	原地更新 POLICY / DISPLAY(不重新绑定):build_card / on_stream_end 通过模块全局名读它们。
+	插件是常驻进程,所以每次回答结束都重拉一次(fetch_config 带 ETag,配置未变时是 304 的本地往返),
+	网关热重载后不必重启 Hermes 就能用上新配置。
+	timeout_s:在 observer 钩子里调用时必须很短(钩子里不能阻塞;正常是一次 304 的本地往返,几毫秒)。
+	"""
+	cfg = kit.fetch_config(timeout_s=timeout_s)
 	if cfg is None:
 		log.warning("bilingual.config.load_failed gateway=%s fallback=%s", kit.gateway_url(), {"policy": POLICY, "display": DISPLAY})
 		return
-	POLICY, DISPLAY = cfg["policy"], cfg["display"]
-	log.info("bilingual.config.loaded gateway=%s policy=%s display=%s", kit.gateway_url(), POLICY, DISPLAY)
+	changed = POLICY != cfg["policy"] or DISPLAY != cfg["display"]
+	POLICY.update(cfg["policy"])
+	DISPLAY.update(cfg["display"])
+	if changed:  # 只在真的变了时记一条:每次回答都重拉,未变时不刷日志
+		log.info("bilingual.config.loaded gateway=%s policy=%s display=%s", kit.gateway_url(), POLICY, DISPLAY)
 
 
 def build_card(final_text: str, rid: str) -> str | None:
@@ -87,6 +95,7 @@ def register(ctx: Any) -> None:
 			if error:
 				log.info("bilingual.stream_end rid=none reason=error detail=%s", str(error)[:120])
 			return
+		load_policy(timeout_s=0.5)  # 每次回答重拉:网关热重载的配置这一回合就生效(未变时是 304);钩子里不能阻塞,所以上限很短
 		if DISPLAY["mode"] == "off":
 			return
 		rid = _rid()

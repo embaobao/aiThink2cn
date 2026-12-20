@@ -25,7 +25,7 @@ PKG = ROOT / "packages/hermes-bilingual"
 PORT = 18098
 REPLY = "The build finished without errors, and all three checks passed.\n\n```bash\nbsc-proxy --selfcheck   # keep_me_intact\n```\n\nNext I will run the browser check on a real page, then commit the result."
 RESULTS: list[tuple[str, bool, str]] = []
-STATE = {"config": {}, "seen": [], "session_key": ""}
+STATE = {"config": {}, "seen": [], "session_key": "", "version": 0, "gets": 0, "not_modified": 0}
 
 
 class _MemHandler(logging.Handler):
@@ -51,16 +51,27 @@ class FakeGateway(BaseHTTPRequestHandler):
 	def log_message(self, *_: object) -> None:
 		return
 
-	def _send(self, code: int, obj: object) -> None:
+	def _send(self, code: int, obj: object, etag: str | None = None) -> None:
 		body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
 		self.send_response(code)
 		self.send_header("Content-Type", "application/json")
 		self.send_header("Content-Length", str(len(body)))
+		if etag:
+			self.send_header("ETag", etag)
 		self.end_headers()
 		self.wfile.write(body)
 
 	def do_GET(self) -> None:  # noqa: N802
-		self._send(200, {"policy": STATE["config"].get("policy", {}), "display": STATE["config"].get("display", {}), "links": {}, "version": 0})
+		body = {"policy": STATE["config"].get("policy", {}), "display": STATE["config"].get("display", {}), "links": {}, "version": STATE["version"]}
+		etag = f'"v{STATE["version"]}"'
+		STATE["gets"] += 1
+		if self.headers.get("If-None-Match") == etag:  # 和真网关一样:配置未变回 304
+			STATE["not_modified"] += 1
+			self.send_response(304)
+			self.send_header("ETag", etag)
+			self.end_headers()
+			return
+		self._send(200, body, etag=etag)
 
 	def do_POST(self) -> None:  # noqa: N802
 		req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))) or b"{}")
@@ -170,7 +181,9 @@ def main() -> int:
 	STATE["session_key"] = "sess-abc123"
 
 	print("\n=== 显示配置 ===")
-	def fresh(display: dict) -> tuple[SimpleNamespace, FakeCtx]:
+	def fresh(display: dict, expect: int = 1) -> tuple[SimpleNamespace, FakeCtx]:
+		"""expect = 期望发几张卡。期望 0 张时不能等「卡出现」(那会等满超时),改等一个短宽限期:
+		真发了卡的话 0.5s 内一定看得到,断言仍然会红。"""
 		STATE["config"] = {"display": display}
 		STATE["seen"].clear()
 		p = load_plugin()
@@ -178,10 +191,13 @@ def main() -> int:
 		c = FakeCtx()
 		p.register(c)
 		fire(c, **good)
-		wait_cards(c, timeout=6)
+		if expect:
+			wait_cards(c, n=expect)
+		else:
+			time.sleep(0.5)
 		return p, c
 
-	p, c = fresh({"mode": "off", "translate_code": False, "max_chars": 2000})
+	p, c = fresh({"mode": "off", "translate_code": False, "max_chars": 2000}, expect=0)
 	check("mode=off:不发卡也不打网关", not c.cards and STATE["seen"] == [], f"cards={len(c.cards)} seen={STATE['seen']}")
 
 	p, c = fresh({"mode": "zh_only", "translate_code": False, "max_chars": 2000})
@@ -194,13 +210,47 @@ def main() -> int:
 	p, c = fresh({"mode": "zh_only", "translate_code": False, "max_chars": 20})
 	check("max_chars=20:卡片截断到 20 字并以 … 结尾", c.cards and len(c.cards[0]["text"]) == 20 and c.cards[0]["text"].endswith("…"), str(c.cards[:1]))
 
-	p, c = fresh({"mode": False, "translate_code": False, "max_chars": 2000})
+	p, c = fresh({"mode": False, "translate_code": False, "max_chars": 2000}, expect=0)
 	check("mode=false(YAML 把裸 off 读成布尔):按用户本意当成 off", not c.cards and STATE["seen"] == [], f"cards={len(c.cards)}")
 
 	p, c = fresh({"mode": "weird", "translate_code": "yes", "max_chars": -5})
 	check("非法枚举 / 怪值:按默认值工作,不崩", bool(c.cards) and p.DISPLAY["mode"] == "zh_only" and p.DISPLAY["max_chars"] == 2000, f"{p.DISPLAY}")
 
+	print("\n=== 热重载(插件是常驻进程:不重新加载,配置变了下一回合就生效) ===")
+	# fresh() 会重新加载插件,所以它只用来建基线;之后的所有 fire() 都用同一个已加载的 p —— 这才是「常驻进程」
+	STATE["config"] = {"display": {"mode": "zh_only", "translate_code": False, "max_chars": 2000}}
+	STATE["version"] = 1
+	STATE["seen"].clear()
+	p, c = fresh(STATE["config"]["display"])
+	n_cards = len(c.cards)
+	check("基线:已加载的插件发过卡", n_cards == 1, f"cards={n_cards}")
+
+	nm0 = STATE["not_modified"]
+	fire(c, **good)
+	wait_cards(c, n=n_cards + 1)
+	check("配置未变:每次回答都重拉,且走 304(不重传配置)", STATE["not_modified"] == nm0 + 1, f"304s={STATE['not_modified'] - nm0}")
+
+	STATE["config"] = {"display": {"mode": "off", "translate_code": False, "max_chars": 2000}}
+	STATE["version"] = 2  # 模拟网关热重载
+	fire(c, **good)
+	time.sleep(0.4)
+	check("网关改成 mode=off:不重新加载,这一回合就不发卡", len(c.cards) == n_cards + 1, f"cards={len(c.cards)} (期望保持 {n_cards + 1})")
+	check("插件内的 DISPLAY 跟着变了", p.DISPLAY["mode"] == "off", f"{p.DISPLAY}")
+
+	STATE["config"] = {"display": {"mode": "zh_only", "translate_code": True, "max_chars": 30}}
+	STATE["version"] = 3
+	fire(c, **good)
+	wait_cards(c, n=n_cards + 2)
+	cards = c.cards
+	check("网关改回 zh_only + translate_code + max_chars=30:下一回合全部生效", len(cards) == n_cards + 2 and cards[-1]["text"].endswith("…") and len(cards[-1]["text"]) <= 30 and "keep_me_intact" in STATE["seen"][-1][1], f"cards={len(cards)} last={cards[-1]['text']!r}" if cards else "no card")
+	_plugin_log.setLevel(logging.ERROR)  # 下一步必然产生一条 load_failed warning,是预期行为:静音,免得离线套件里看着像故障
 	server.shutdown()
+	server.server_close()  # 真正释放端口:只 shutdown 的话端口还在 LISTEN,连接会被接受但没人应答
+	n_cards = len(c.cards)
+	ms = fire(c, **good)
+	check("网关不在:重拉失败也照常用上一次的配置(不崩、不清空)", p.DISPLAY["mode"] == "zh_only" and p.DISPLAY["max_chars"] == 30, f"{p.DISPLAY}")
+	check("网关不在:on_stream_end 仍然立刻返回(钩子里不能阻塞)", ms < 50, f"{ms:.0f}ms")
+
 	failed = [n for n, ok, _ in RESULTS if not ok]
 	print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
 	return 1 if failed else 0

@@ -23,6 +23,8 @@ DEFAULT_POLICY = {"min_chars": 6, "min_words": 2, "han_run": 4, "word_run": 3, "
 # 回答结束型宿主只有一块显示区域:能实现的项是 mode / translate_code / max_chars;style / translate_thinking 由宿主决定
 DEFAULT_DISPLAY = {"mode": "zh_only", "translate_code": False, "max_chars": 2000}
 FENCE = ("```", "~~~")
+_etag = ""  # 上次 /config 的 ETag;网关配置未变时回 304,常驻进程每次回答重拉几乎零成本
+_cached: dict[str, Any] | None = None
 
 
 def gateway_url() -> str:
@@ -37,10 +39,23 @@ def gateway_url() -> str:
 
 
 def fetch_config(timeout_s: float = 2.0) -> dict[str, Any] | None:
-	"""GET /config → {policy, display}(都已是校验过的数值);网关不在 / 返回异常时返回 None。"""
+	"""GET /config → {policy, display}(都已是校验过的数值);网关不在 / 返回异常时返回 None。
+
+	带 If-None-Match:配置未变(304)时复用上次结果。常驻进程(Hermes 插件)因此可以在每次回答时重拉,
+	网关热重载后不必重启宿主就能用上新配置。
+	"""
+	global _etag, _cached
 	try:
-		with urllib.request.urlopen(f"{gateway_url()}/config", timeout=timeout_s) as resp:
+		req = urllib.request.Request(f"{gateway_url()}/config")
+		if _etag:
+			req.add_header("If-None-Match", _etag)
+		with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+			_etag = resp.headers.get("ETag") or ""
 			cfg = json.loads(resp.read().decode("utf-8"))
+	except urllib.error.HTTPError as e:
+		if e.code == 304 and _cached is not None:
+			return _cached  # 配置未变
+		return None
 	except (urllib.error.URLError, OSError, ValueError):
 		return None
 	if not isinstance(cfg, dict):
@@ -59,7 +74,8 @@ def fetch_config(timeout_s: float = 2.0) -> dict[str, Any] | None:
 	display["translate_code"] = d.get("translate_code") is True
 	if isinstance(d.get("max_chars"), (int, float)) and not isinstance(d.get("max_chars"), bool) and d["max_chars"] > 0:
 		display["max_chars"] = int(d["max_chars"])
-	return {"policy": policy, "display": display}
+	_cached = {"policy": policy, "display": display}
+	return _cached
 
 
 def split_paras(text: str, keep_code: bool = False) -> list[str]:
