@@ -371,6 +371,7 @@ async function main() {
   step("G. 页面重载 -> 心跳发现 __BSC__ 丢失并重注入;模式从 localStorage 恢复");
   if (REAL_TRANSLATE_URL) await settleCards(ev);
   await ev(`window.__BSC__.setMode("zh"); true`);
+  const logBeforeReload = daemonLog.length; // 只看重载之后新增的日志,早先的 injected 不算
   await ev(`setTimeout(() => location.reload(), 10); true`);
   await waitFor(() => ev("!window.__BSC__"), "page reloaded (__BSC__ gone)", 15000); // 先确认真的重载了
   await waitFor(() => ev("!!(window.__BSC__ && window.__BSC__.v)"), "re-injected after reload", 15000);
@@ -381,7 +382,11 @@ async function main() {
   const after = await ev(`(() => ({ cards: ${CARD_COUNT}, hidden: [...document.querySelectorAll(".bilingual-zh")].filter((c) => c.__bscTarget.classList.contains("bsc-hidden-zh-src")).length, late: ${hasCard("late")} }))()`);
   assert.strictEqual(after.hidden, after.cards, "zh mode applied to every re-created card");
   assert.ok(!after.late, "closed details still skipped after reload");
-  assert.ok(daemonLog.join("").includes("heartbeat lost"), "daemon logged heartbeat loss");
+  // 恢复有两条发现路径:轮询(每 poll_interval_s 一次)和心跳(每 5s)。页面重载后谁先到不确定 ——
+  // 断言不能绑死任何一条:心跳路径记 "(reinject)",轮询路径记 "target gone" 之后的 "injected"。
+  // 只认其一,另一条先到时就假失败(CI 上两种都发生过)。这里要求重载后出现过重注入,路径不限。
+  const tail = daemonLog.slice(logBeforeReload).join("\n");
+  assert.ok(/injected .*\((reinject)\)|target gone[\s\S]*injected /.test(tail), "daemon re-injected after reload (poll or heartbeat)");
   await ev(`window.__BSC__.setMode("bi"); true`);
 
   step("H. 热重载 inject.js -> 重注入,不重复卡片 / 样式 / 工具条");
