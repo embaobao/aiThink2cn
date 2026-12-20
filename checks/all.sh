@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# 全部离线自检(一条命令;本地与 CI 共用)。不联网、不需要真实宿主;orca-browser.js 需要本机有 Chrome,omp-links.py 需要 bun(没有则跳过)。
+# 全部离线自检(一条命令;本地与 CI 共用)。不联网、不需要真实宿主;orca-browser.js 需要本机有 Chrome,omp-links.py 需要 bun(没有则跳过),
+# dsh-kit 需要 node ≥22。
 # 用法:checks/all.sh          跑全部
 #       checks/all.sh --fast  只跑不需要 Chrome 的
-# 端到端检查(真实 omp / Hermes / Codex TUI,联网)不在其中:checks/*-demo.sh、checks/omp-display.sh
+# 端到端检查(真实 omp / Hermes / Codex / dsh,联网)不在其中:checks/*-demo.sh、checks/omp-display.sh
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -10,17 +11,20 @@ PY="$ROOT/.venv/bin/python"
 command -v "$PY" >/dev/null 2>&1 || { echo "missing $PY: run uv sync"; exit 2; }
 FAST=0; [[ "${1:-}" == "--fast" ]] && FAST=1
 fail=0
+SCRATCH="$ROOT/.work/checks"; mkdir -p "$SCRATCH"   # 临时日志放仓库内(不碰 /tmp)
+LOG="$SCRATCH/all-$$.log"
 
 run() { # run <名称> <命令...>
 	local name="$1"; shift
-	if "$@" >/tmp/bsc-check-$$.log 2>&1; then
-		printf '[PASS] %-28s %s\n' "$name" "$(grep -E 'checks passed|passed$|OK$|SELFCHECK OK|BROWSER-CHECK OK' /tmp/bsc-check-$$.log | tail -1)"
+	if "$@" >"$LOG" 2>&1; then
+		printf '[PASS] %-28s %s\n' "$name" "$(grep -E 'checks passed|passed$|OK$|SELFCHECK OK|BROWSER-CHECK OK' "$LOG" | tail -1)"
 	else
-		fail=1; printf '[FAIL] %s\n' "$name"; tail -15 /tmp/bsc-check-$$.log | sed 's/^/       /'
+		fail=1; printf '[FAIL] %s\n' "$name"; tail -15 "$LOG" | sed 's/^/       /'
 	fi
 }
 
 run kit-sync       "$PY" checks/kit-sync.py
+run dsh-kit        node checks/dsh-demo/kit-test.js packages/dsh-bilingual/client.js
 run body-coverage  "$PY" checks/body-coverage.py
 run codex-hook     "$PY" checks/codex-hook.py
 run hermes-plugin  "$PY" checks/hermes-plugin.py
@@ -35,6 +39,6 @@ if [[ $FAST -eq 0 ]]; then
 		echo "[SKIP] orca-browser               (no Chrome found; set CHROME to a binary to enable)"
 	fi
 fi
-rm -f /tmp/bsc-check-$$.log
+rm -f "$LOG"
 if [[ $fail -eq 0 ]]; then echo "ALL CHECKS PASSED"; else echo "SOME CHECKS FAILED"; fi
 exit $fail

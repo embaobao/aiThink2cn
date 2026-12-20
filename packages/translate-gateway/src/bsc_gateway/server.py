@@ -21,7 +21,14 @@ from starlette.requests import Request
 log = logging.getLogger("bsc.gateway")
 COUNTER = {"config": 0}  # 配置版本号:每次热重载 +1,宿主比对后决定要不要重拉
 _LOCK = threading.Lock()
-CORS = {"Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, OPTIONS", "Access-Control-Allow-Headers": "Content-Type"}
+# 浏览器侧适配器(dsh 插件、管理界面)跨源调用:If-None-Match 是"非简单头",不列进来预检就被拒;
+# ETag 要显式暴露,fetch 才读得到版本号。PUT / DELETE 留给管理界面写配置、清缓存。
+CORS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, If-None-Match",
+    "Access-Control-Expose-Headers": "ETag",
+}
 
 _RID = [0]  # 没带 rid 时的序号(单元素列表:避免 global)
 

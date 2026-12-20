@@ -1,0 +1,18 @@
+{
+  "name": "bsc-dsh-bilingual",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bilingual-Sidecar for DeepSeek Harness: Chinese translation cards under assistant replies (display only).",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": ["@deepseek-ai/dsh-client-ui-chat"]
+    }
+  }
+}

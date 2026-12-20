@@ -1,0 +1,27 @@
+// 离线验证 client.js 的纯函数段:在 Node 里提供一个最小的 window,执行文件,再调 window.__BSC_DSH_TEST__
+const fs = require("fs"), vm = require("vm");
+const src = fs.readFileSync(process.argv[2], "utf8");
+const win = { __ModuleLoader__: { load() {} } };
+win.window = win;
+vm.createContext(win);
+vm.runInContext(src, win);
+const U = win.__BSC_DSH_TEST__;
+let n = 0, bad = 0;
+const ok = (c, m) => { n++; if (!c) { bad++; console.log("  FAIL " + m); } };
+const paras = (t, k) => U.splitParas(t, k);
+const md = "First paragraph here with enough words.\n\n```bash\n# a comment line\nrun me --now\n```\n\nSecond paragraph with words too.\n";
+ok(JSON.stringify(paras(md, false)) === JSON.stringify(["First paragraph here with enough words.", "Second paragraph with words too."]), "code=false: 代码块被跳过,两个正文段保留");
+ok(paras(md, true).length === 3 && /^```bash/.test(paras(md, true)[1]), "code=true: 代码块作为一段保留");
+ok(paras("```js\nlet a = 1", true).length === 1, "code=true: 没闭合的围栏也保留");
+ok(paras("```js\nlet a = 1", false).length === 0, "code=false: 没闭合的围栏丢弃");
+ok(paras("a\n\n\n\nb", false).length === 2, "连续空行不产生空段");
+ok(paras("", false).length === 0 && paras(null, false).length === 0, "空输入安全");
+const skip = U.applyPolicy(U.DEFAULTS.policy);
+ok(!skip("The build finished without errors, and all three checks passed."), "长英文句:要译");
+ok(!skip("- verify the first item in the checklist"), "44 字符列表项:要译(曾经被 min_chars=24 误杀的那类)");
+ok(skip("OK"), "单词碎片:不译");
+ok(skip("构建顺利完成，三项检查均通过。"), "中文:不译");
+ok(skip("```bash\nnpm install\n```"), "纯代码:不译");
+ok(U.clip("abcdef", 3) === "ab…" && U.clip("abc", 3) === "abc", "clip 截断带省略号");
+console.log("  " + (n - bad) + "/" + n + " passed");
+process.exit(bad ? 1 : 0);
