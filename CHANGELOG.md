@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-21
+
+首个公开版本。
+
 ### 变更(架构)
 
 - **微内核 + 可插拔适配器**:翻译网关独立成 `packages/translate-gateway`(`bsc-gateway`,:18080),是所有适配器的唯一入口;只做翻译,不含任何 LLM 流转发。代理 `bsc-proxy` 降级为可选适配器(:18081,`./start.sh --with-proxy` 才启动),自己不再暴露 `/translate`。
@@ -60,15 +64,11 @@
 - 端到端检查的若干假通过 / 假失败(断言执行了 PATH 上的外部命令、读了上一轮的日志、抓屏只抓可见区域、omp 连到了别的端口上的假上游)。
 - Codex 钩子改用共用的 `_bsc_kit.py` 后,README 与检查脚本只拷 `stop_hook.py`,钩子一启动就 `ModuleNotFoundError` 并被兜底静默接住(表现为「没有译文」)。现在两个文件一起部署,检查脚本开头有部署完整性守卫。
 
-## [0.1.0] - 2026-12-18
-
-首个可用版本。
-
 ### 新增
 
 - 翻译内核 `bsc-translator`:`<source_text>` XML 防劫持提示词、输出侧守卫、SQLite 30 天缓存、熔断与候选链(模型 → 回退模型 → 免登录公共翻译)。
 - 免登录公共翻译(移植自 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools),MIT):技术片段遮罩 + 微软 Edge / Google GTX 通道轮询 + 占位符完整性审计。**不配置任何模型也能用。**
-- 四个宿主的适配器:
+- 宿主适配器(首个公开版本共七个,见上「三个新宿主」):
   - **omp** 原生插件:译文内联在正文 / 思考块下方(`omp install packages/omp-bilingual`)。
   - **Hermes** 原生插件:回答结束后一张译文卡片。
   - **Codex** `Stop` 钩子:`↳ Hook · 译文`。
