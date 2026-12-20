@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### 变更
+
+- 检查脚本读取网关地址的环境变量统一为 `BSC_GATEWAY_URL`(网关根地址);`checks/orca-browser.js` 是最后一个还在读旧名的,现在两个名字都认(旧名 `BSC_TRANSLATE_URL` 指完整的 `/translate` 地址,仍可用)。
+
 ## [0.1.0] - 2026-12-21
 
 首个公开版本。

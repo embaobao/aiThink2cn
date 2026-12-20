@@ -105,9 +105,9 @@ checks/omp-demo.sh  checks/omp-display.sh  checks/hermes-demo.sh  checks/codex-d
 
 自检即测试(无 pytest),分三层:
 
-- **离线单元 / 契约**(秒级,改了对应模块必跑):`checks/body-coverage.py`(`should_translate` 各类正文段落 + 内核端到端,假后端;守住「列表项 / 引导句 / 两词短句被跳过」的回归)、`checks/codex-hook.py`(钩子契约 + 显示配置 + YAML 陷阱 + 网关缺席,假网关)、`checks/hermes-plugin.py`(钩子契约 + 会话键 + 显示配置,假网关 + 假 ctx)、`checks/kit-sync.py`(两份 `_bsc_kit.py` 逐字节一致)、`checks/free-port.py`(遮罩 / 还原 / `should_skip`;`AGY_POWERTOOLS_DIR=<上游克隆>` 时实时对照上游并刷新 `checks/fixtures/upstream-mask-expected.json`;`BSC_LIVE=1` 才打外网)、`checks/proxy-selfcheck.py`(网关契约 + 透传保真 + 切段 + 缓存防污染,80 项)。
-- **离线集成**:`checks/orca-mockcdp.js`(daemon 10 步,含「网关不在 → 退回默认配置」)、`checks/orca-browser.js`(inject.js 真实 headless Chrome,12 步,含「自动」模式;默认假译文,设 `BSC_TRANSLATE_URL` 走真实内核)。
-- **端到端**(真实宿主 TUI,联网):`checks/omp-demo.sh`(译文 / 零污染 / 日志)、`checks/omp-display.sh`(六组 display / links 配置的真实渲染;断言在 `checks/omp-display-assert.py`)、`checks/hermes-demo.sh`、`checks/codex-demo.sh`(另断言译文不在模型历史 / 落盘会话 / `response_item`)。
+- **离线单元 / 契约**(秒级,改了对应模块必跑):`checks/body-coverage.py`(`should_translate` 各类正文段落 + 内核端到端,假后端;守住「列表项 / 引导句 / 两词短句被跳过」的回归)、`checks/codex-hook.py` 与 `checks/claude-hook.py`(钩子契约 + 显示配置 + YAML 陷阱 + 网关缺席 + 代理环境变量,假网关)、`checks/hermes-plugin.py`(钩子契约 + 会话键 + 显示配置 + 热重载,假网关 + 假 ctx)、`checks/kit-sync.py`(三份 `_bsc_kit.py` 逐字节一致;`--selftest` 自检)、`checks/free-port.py`(遮罩 / 还原 / `should_skip` / `translate_code` 按行遮罩;`AGY_POWERTOOLS_DIR=<上游克隆>` 时实时对照上游并刷新 `checks/fixtures/upstream-mask-expected.json`;`BSC_LIVE=1` 才打外网)、`checks/omp-links.py`(链接 provider 可插拔 + 排版,需 bun)、`checks/dsh-demo/kit-test.js`(dsh 纯函数)、`checks/install-wizard.py`(安装向导:装 / 幂等 / 卸载,沙箱 HOME)、`checks/proxy-selfcheck.py`(网关契约 + 管理端点 + 透传保真 + 切段 + 缓存防污染)。
+- **离线集成**:`checks/orca-mockcdp.js`(daemon,含「网关不在 → 退回默认配置」与 5d「网关版本变了 → 重注入」)、`checks/orca-browser.js`(inject.js 真实 headless Chrome,含「自动」模式与卡片 ↔ 原文互跳;默认假译文,设 `BSC_GATEWAY_URL`(网关根地址)走真实网关)。
+- **端到端**(真实宿主界面,联网):`checks/omp-demo.sh`(译文 / 零污染 / 日志)、`checks/omp-display.sh`(六组 display / links 配置的真实渲染;断言在 `checks/omp-display-assert.py`)、`checks/hermes-demo.sh`、`checks/codex-demo.sh`(另断言译文不在模型历史 / 落盘会话 / `response_item`)、`checks/dsh-demo.sh`(真实 dsh web,隔离 `DSH_HOME`)、`checks/ui-browser.js`(管理界面三个视图,真实点击)。依赖本机的宿主,CI 不跑;`checks/all.sh` 只跑离线集。
 
 写检查的纪律:
 

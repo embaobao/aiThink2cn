@@ -53,8 +53,10 @@ try {
   console.error(`REFUSING TO RUN: port ${WORKBUDDY_PORT} is in use (a real WorkBuddy debug port?). Stop it or set CDP_PORT.`);
   process.exit(3);
 } catch { /* 没有监听:lsof 非零退出,正常继续 */ }
-// BSC_TRANSLATE_URL:设了就把 /translate 转发给真实翻译内核(验证免登录引擎等),否则用下面的假译文
-const REAL_TRANSLATE_URL = process.env.BSC_TRANSLATE_URL;
+// BSC_GATEWAY_URL:设了(网关根地址)就把 /translate 转发给真实翻译网关(验证免登录引擎等),
+// 否则用下面的假译文。旧名 BSC_TRANSLATE_URL(完整 /translate 地址)仍兼容。
+const GATEWAY_URL = process.env.BSC_GATEWAY_URL?.replace(/\/$/, "");
+const REAL_TRANSLATE_URL = GATEWAY_URL ? `${GATEWAY_URL}/translate` : process.env.BSC_TRANSLATE_URL;
 const server = http.createServer((req, res) => {
   if (req.method === "GET" && req.url === "/page.html") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
