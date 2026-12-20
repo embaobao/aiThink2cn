@@ -329,12 +329,26 @@ async function main() {
   const jumped = await ev(`(async () => {
     const card = [...document.querySelectorAll(".bilingual-zh")].find((c) => c.__bscTarget.id === "en1");
     const target = card.__bscTarget;
-    card.querySelector(".bsc-card-tools button").click();
+    card.querySelector(".bsc-card-tools button").click(); // 第 1 次点击:zh 模式下原文 display:none(getBoundingClientRect 全 0),先让它可见
     await new Promise((r) => setTimeout(r, 120));
-    return { hiddenNow: target.classList.contains("bsc-hidden-zh-src"), flashing: target.classList.contains("bsc-flash") };
+    const spacer = document.createElement("div"); // 测试页不够高:临时撑高,才能把原文滚出视野(否则「跳回去」无从验证)
+    spacer.id = "bsc-e3-spacer";
+    spacer.style.cssText = "height:160vh";
+    document.body.prepend(spacer);
+    window.scrollTo(0, 0);
+    await new Promise((r) => setTimeout(r, 80));
+    const before = target.getBoundingClientRect().top;
+    card.querySelector(".bsc-card-tools button").click(); // 第 2 次点击:原文在上方视野外,这次才是真正的「跳回去」
+    const inView = () => { const q = target.getBoundingClientRect(); return q.top >= 0 && q.bottom <= window.innerHeight; };
+    for (let i = 0; i < 80 && !inView(); i++) await new Promise((r) => setTimeout(r, 50)); // scrollIntoView 是 smooth(异步动画):等到它真正滚进视口,而不是猜一个时长
+    const r = target.getBoundingClientRect();
+    spacer.remove();
+    return { hiddenNow: target.classList.contains("bsc-hidden-zh-src"), flashing: target.classList.contains("bsc-flash"), before, inView: r.top >= 0 && r.bottom <= window.innerHeight, vh: window.innerHeight };
   })()`);
+  assert.ok(jumped.before >= jumped.vh, `source was out of view before the jump (top=${jumped.before}, viewport ${jumped.vh})`);
   assert.strictEqual(jumped.hiddenNow, false, "source made visible when jumping to it in zh mode");
   assert.strictEqual(jumped.flashing, true, "source flashed");
+  assert.strictEqual(jumped.inView, true, "jump scrolled the source back into the viewport");
   await ev(`window.__BSC__.setMode("auto"); true`);
   await waitFor(() => ev(`!document.getElementById("en1").classList.contains("bsc-flash")`), "flash class stays on until re-jump is fine", 10).catch(() => {});
 

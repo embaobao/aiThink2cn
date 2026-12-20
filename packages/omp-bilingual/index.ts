@@ -28,8 +28,6 @@ const display: Display = { mode: "bilingual", translateCode: false, translateThi
 const links = { enabled: true, providers: [] as string[] };
 let configVersion = -1; // 网关的配置版本号(ETag):每次回合开始带它查一次,没变就是 304
 let skip: (s: string) => boolean = () => false;
-let rendered = 0; // 译文行号:给「译文 ↔ 原文互相跳转」用(见 anchors)
-const anchors = new Map<string, { zh: string; n: number }>(); // 原文 → 译文与它的序号
 
 /** 按策略重建预筛:与内核 should_translate 同一语义(内核才是权威;这里只是省掉必然被拒的往返)。 */
 function applyPolicy(p: Policy): void {
