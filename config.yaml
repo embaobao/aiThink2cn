@@ -24,6 +24,7 @@ display:
   translate_thinking: true
   style: card            # card(卡片,带左侧竖线)| inline(紧贴原文,无边框)| compact(单行,最省空间)
   max_chars: 2000        # 单条显示的译文上限(超出截断并加 …)
+  dsh_form: card         # 仅 dsh:card(回合完成后一块译文卡)| button(每条回复一个「译」按钮,点了才展开)| both | "off"
 
 # 快速跳转(可插拔扩展):把译文 / 原文里的路径、命令、链接变成可点 / 可跳转的目标。providers 里列出的才启用
 links:
@@ -47,9 +48,14 @@ proxy:
   #         对话历史,见 docs/reviews/2026-12-18-bilingual-sidecar-架构核实.md 缺陷 1)
   inject_quotes: false
 
+# 页面注入器(Orca / WorkBuddy):逐个轮询下面每个 CDP 端点,把页面脚本注入 url 命中 url_match(正则)的页面。
+# WorkBuddy 需用环境变量启动:WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy
+inject:
+  hosts:
+    - { name: orca, cdp_url: "http://127.0.0.1:9222", url_match: "." }
+    - { name: workbuddy, cdp_url: "http://127.0.0.1:9333", url_match: "." }
 orca:
-  cdp_url: http://127.0.0.1:9222   # Orca 的 --remote-debugging-port
-  poll_interval_s: 2
+  poll_interval_s: 2              # 轮询间隔(秒);cdp_url 已移到上面的 inject.hosts
 
 translator:
   # 不配置也能用:模型档失败(或下面留空)时,最后一档是免登录的公共翻译(微软 Edge / Google),

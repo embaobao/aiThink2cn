@@ -57,26 +57,42 @@ if ! curl -sf "http://127.0.0.1:$GPORT/healthz" >/dev/null 2>&1; then
   exit 1
 fi
 
-# --- 提案 #7:确认 Orca CDP 端口真的开放(Electron 可主动屏蔽该参数)---
-CDP_URL="$(read_cfg '["orca"]["cdp_url"]')"
-CDP_OK=
-for _ in $(seq 1 30); do
-  curl -sf -m 1 "$CDP_URL/json" >/dev/null 2>&1 && { CDP_OK=1; break; }
-  sleep 0.5
-done
-if [[ -z "$CDP_OK" ]]; then
-  echo "[start] 警告:$CDP_URL 未开放(15s 内无响应)。Orca 可能未带调试参数启动," >&2
-  echo "[start]       或屏蔽了该参数。请完全退出 Orca 后冷启动:" >&2
-  echo "[start]       open -a \"Orca\" --args --remote-debugging-port=9222" >&2
-  echo "[start]       (daemon 会持续轮询,Orca 起来后自动注入。)" >&2
-fi
+# 页面注入型宿主(Orca / WorkBuddy)要开调试端口:逐个确认端口真的开放(Electron 可主动屏蔽该参数),
+# 没开的给出它自己的启动命令。清单来自 config.yaml 的 inject.hosts(与 daemon 读同一处)。
+# bash 3.2(macOS 自带)没有关联数组:用 case 给出各宿主的启动命令
+launch_cmd() {
+  case "$1" in
+    orca) echo 'open -a "Orca" --args --remote-debugging-port=9222' ;;
+    workbuddy) echo 'WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy' ;;
+    *) echo '见 packages/orca-injector/README.md' ;;
+  esac
+}
+# 端口清单一次取回(每行 "name<TAB>url"),再逐行处理。解析 YAML 在 scripts/hosts.py 里做:
+# shell 里嵌 Python 的引号在 macOS 自带的 bash 3.2 下反复出问题;这里只有一次普通调用。
+HOSTS="$("$ROOT/.venv/bin/python" "$ROOT/scripts/hosts.py")"
+while IFS=$'\t' read -r NAME URL; do
+  [[ -z "$NAME" ]] && continue
+  CDP_OK=
+  for _ in 1 2 3 4 5 6 7 8 9 10; do   # 5s:daemon 自己会持续轮询,这里只是尽早提示;没装的宿主不该让人干等
+    curl -sf -m 1 "$URL/json" >/dev/null 2>&1 && { CDP_OK=1; break; }
+    sleep 0.5
+  done
+  if [[ -z "$CDP_OK" ]]; then
+    echo "[start] 警告:$NAME 的调试端口未开放(5s 内无响应):$URL" >&2
+    echo "[start]       请完全退出 $NAME 后带调试参数冷启动:$(launch_cmd "$NAME")" >&2
+    echo "[start]       (daemon 会持续轮询,应用起来后自动注入)" >&2
+  fi
+done <<< "$HOSTS"
 
 echo "[start] gateway :$GPORT 就绪(适配器只需知道这个地址)"
 echo "[start] logs    : ./logs.sh tail(全部)/ ./logs.sh errors(只看警告以上)/ ./logs.sh rid <id>(全链路)/ ./logs.sh omp"
 echo "[start] orca    : open -a \"Orca\" --args --remote-debugging-port=9222"
+echo "[start] workbuddy: WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy"
 echo "[start] omp     : omp install packages/omp-bilingual(一次),之后直接 omp"
 echo "[start] hermes  : packages/hermes-bilingual/README.md"
 echo "[start] codex   : packages/codex-bilingual/README.md"
+echo "[start] claude  : packages/claude-bilingual/README.md"
+echo "[start] dsh     : dsh plugin --profile <name> add packages/dsh-bilingual(详见 packages/dsh-bilingual/README.md)"
 if [[ "$WITH_PROXY" == 1 ]]; then
   PPORT="$(read_cfg '["proxy"]["port"]')"
   echo "[start] proxy   : :$PPORT(SSE 旁路,OPENAI_BASE_URL=http://127.0.0.1:$PPORT omp)"

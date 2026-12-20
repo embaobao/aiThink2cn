@@ -61,6 +61,7 @@ DEFAULTS: dict[str, Any] = {
         "translate_thinking": True,
         "style": "card",  # card(卡片)| inline(紧贴原文,无边框)| compact(单行)
         "max_chars": 2000,  # 单条显示的译文上限(超出截断),按宿主的硬上限兜底
+        "dsh_form": "card",  # 仅 dsh:card(回合尾部译文卡)| button(每条回复一个「译」按钮)| both | off
     },
     # 快速跳转(可插拔):把译文 / 原文里的路径、命令、链接变成可点 / 可跳转的目标。providers 列表即启用的扩展
     "links": {"enabled": True, "providers": ["path", "url", "issue", "jump"]},  # 与 config.yaml 一致;每种 provider 在哪个宿主生效见 config.yaml 注释
@@ -114,6 +115,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
 
 DISPLAY_MODES = ("bilingual", "zh_only", "off")
 DISPLAY_STYLES = ("card", "inline", "compact")
+DSH_FORMS = ("card", "button", "both", "off")
 
 
 def validate_display(d: dict[str, Any]) -> dict[str, Any]:
@@ -129,6 +131,11 @@ def validate_display(d: dict[str, Any]) -> dict[str, Any]:
     if out["style"] not in DISPLAY_STYLES:
         log.warning("config.display.style invalid", extra={"rid": "init", "value": out["style"], "fallback": "card"})
         out["style"] = "card"
+    if out["dsh_form"] is False:  # YAML 1.1:裸的 off 读成 False
+        out["dsh_form"] = "off"
+    if out["dsh_form"] not in DSH_FORMS:
+        log.warning("config.display.dsh_form invalid", extra={"rid": "init", "value": out["dsh_form"], "fallback": "card"})
+        out["dsh_form"] = "card"
     for key in ("translate_code", "translate_thinking"):
         out[key] = bool(out[key])
     out["max_chars"] = max(1, int(out["max_chars"]))
