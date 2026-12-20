@@ -36,12 +36,15 @@ jobs:
       - name: Offline checks
         run: |
           .venv/bin/python checks/kit-sync.py
+          .venv/bin/python checks/kit-sync.py --selftest
           .venv/bin/python checks/omp-links.py
           .venv/bin/python checks/body-coverage.py
           .venv/bin/python checks/codex-hook.py
+          .venv/bin/python checks/claude-hook.py
           .venv/bin/python checks/hermes-plugin.py
           .venv/bin/python checks/free-port.py
           .venv/bin/python checks/proxy-selfcheck.py
+          .venv/bin/python checks/install-wizard.py
 
   node:
     name: node ${{ matrix.node-version }}
@@ -66,6 +69,11 @@ jobs:
         run: |
           node --check packages/orca-injector/daemon.js
           node --check packages/orca-injector/inject.js
+          node --check packages/dsh-bilingual/index.js
+          node --check packages/dsh-bilingual/client.js
+          node --check packages/translate-gateway/src/bsc_gateway/ui.js
+      - name: dsh plugin pure functions
+        run: node checks/dsh-demo/kit-test.js packages/dsh-bilingual/client.js
       - name: daemon check (mock CDP)
         run: node checks/orca-mockcdp.js
       - name: page script in a real browser
@@ -74,3 +82,7 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q google-chrome-stable
           node checks/orca-browser.js
+      - name: host selectors in a real browser (Orca + WorkBuddy)
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: .venv/bin/python checks/inject-sel.py
