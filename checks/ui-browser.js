@@ -29,7 +29,7 @@ function cdp(ws) {
   const send = (method, params = {}) => new Promise((res, rej) => { const id = ++seq; pending.set(id, { res, rej }); ws.send(JSON.stringify({ id, method, params })); });
   const ev = async (expression) => { const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error("page exception: " + (r.exceptionDetails.exception?.description || r.exceptionDetails.text)); return r.result.value; };
   const clickText = async (text) => {
-    const box = await ev(`(() => { const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 8 && r.height > 8 && r.y >= 0 && r.y < innerHeight; }; const hit = [...document.querySelectorAll('button, a, [role="button"]')].filter((e) => vis(e) && (e.innerText || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(text)})[0]; if (!hit) return null; const r = hit.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    const box = await ev(`(() => { const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 8 && r.height > 8 && r.y >= 0 && r.y < innerHeight; }; const hit = [...document.querySelectorAll('button, a, [role="button"]')].find((e) => (e.innerText || '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(text)}) || [...document.querySelectorAll('button, a, [role="button"]')].find((e) => (e.innerText || '').replace(/\\s+/g, ' ').trim().startsWith(${JSON.stringify(text + ' ')})); if (!hit) return null; hit.scrollIntoView({ block: 'center' }); const r = hit.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
     if (!box) throw new Error("no visible element with text: " + text);
     await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: box.x, y: box.y });
     await send("Input.dispatchMouseEvent", { type: "mousePressed", x: box.x, y: box.y, button: "left", clickCount: 1 });
@@ -67,12 +67,14 @@ async function main() {
     ws = new WebSocket(wsUrl);
     await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("ws")); });
     const { ev, clickText, typeInto } = cdp(ws);
-    await sleep(1500);
+    // 等页面真正渲染出来再读:机器忙时 1.5s 不够,#gw-text 还是 null,第一句就读 .innerText 会抛异常
+    for (let i = 0; i < 80; i++) { if (await ev(`!!document.querySelector('#gw-text')`)) break; await sleep(250); }
+    check("界面加载出网关状态行", await ev(`!!document.querySelector('#gw-text')`));
     // 页面里收集 JS 异常:任何未捕获错误都算失败
     await ev(`(() => { window.__bscErrs = []; addEventListener('error', (e) => __bscErrs.push(String(e.message))); addEventListener('unhandledrejection', (e) => __bscErrs.push('rej: ' + String(e.reason && e.reason.message || e.reason))); return 1; })()`);
 
     // ---------- 概览 ----------
-    for (let i = 0; i < 40; i++) { if (await ev(`document.querySelector('#gw-text').innerText`) !== "连接中…") break; await sleep(250); }
+    for (let i = 0; i < 40; i++) { if (await ev(`(document.querySelector('#gw-text') || {}).innerText`) !== "连接中…") break; await sleep(250); }
     const ov = await ev(`(() => ({ gw: document.querySelector('#gw-text').innerText, dot: document.querySelector('#gw-dot').className, rows: document.querySelectorAll('table.hosts tbody tr').length, start: document.querySelectorAll('.start a').length, todo: document.querySelector('#nav-todo').innerText, cache: document.querySelector('#k-cache').innerText, banner: document.querySelector('.err-banner') ? document.querySelector('.err-banner').innerText : null, h1: document.querySelector('.view.active h1').innerText }))()`);
     check("概览:网关在线(唯一的色相给状态点)", ov.gw === "网关在线" && ov.dot === "dot on", JSON.stringify(ov));
     check("概览:列出全部 7 个宿主", ov.rows === 7, String(ov.rows));

@@ -63,8 +63,18 @@ def main() -> int:
 	kernel = None
 	if not KERNEL_PORT:
 		raise SystemExit("set BSC_KERNEL_PORT=<port>: this check needs a running kernel (see checks/omp-demo.sh)")
-	print("kernel ready:", wait_ready(f"http://127.0.0.1:{KERNEL_PORT}/healthz"), flush=True)
-	print("upstream ready:", wait_ready("http://127.0.0.1:19095/v1/models"), flush=True)
+	# 就绪检查必须能停下流程:以前只把结果打印出来,假上游没起来也照常启动 omp,
+	# 结果是 omp 对着没人监听的端口重试 11 次,再给出一串"译文没出现"的误导性失败。
+	if not wait_ready(f"http://127.0.0.1:{KERNEL_PORT}/healthz"):
+		raise SystemExit(f"kernel on :{KERNEL_PORT} did not become ready")
+	print("kernel ready: True", flush=True)
+	if not wait_ready("http://127.0.0.1:19095/v1/models"):
+		upstream.terminate()
+		upstream.wait(timeout=5)
+		logs.close()
+		detail = (OUT / "procs.log").read_text(errors="replace").strip().splitlines()[-6:]
+		raise SystemExit("fake upstream on :19095 did not become ready (port already in use?). procs.log tail: " + " | ".join(detail))
+	print("upstream ready: True", flush=True)
 	(OUT / "cwd").mkdir(exist_ok=True)
 	omp_env = {
 		"PI_CODING_AGENT_DIR": str(HERE / "agent"),

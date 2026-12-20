@@ -61,9 +61,21 @@ if [ ! -f "$H/profiles/demo/cordis.yml" ]; then
 EOF
   printf 'packages:\n  - .\n\nnodeLinker: hoisted\nautoInstallPeers: false\n' > "$H/profiles/demo/pnpm-workspace.yaml"
 fi
-grep -q 'bsc-dsh-bilingual' "$H/profiles/demo/package.json" 2>/dev/null || \
-  DSH_HOME="$H" timeout 150 dsh plugin --profile demo add "$ROOT/packages/dsh-bilingual" > "$OUT/pnpm.log" 2>&1
-check "插件已装进隔离 profile(link)" 'grep -q "bsc-dsh-bilingual" "$H/profiles/demo/package.json"'
+# 幂等:profile 的 dependencies 里已经有本插件就不重装。用 jq 看 dependencies,不用 grep ——
+# grep 在"文件里提到名字但依赖为空"时也会通过(pnpm 失败后 package.json 可能被改了一半)。
+if ! jq -e '.dependencies["bsc-dsh-bilingual"]' "$H/profiles/demo/package.json" >/dev/null 2>&1; then
+  # 残留的 node_modules 可能是用另一个 pnpm store 装的,pnpm 会拒绝(ERR_PNPM_UNEXPECTED_STORE):删掉重装。
+  # 这是隔离沙箱里的目录,不是用户的东西。
+  # 不强删:挪到 .work 的垃圾堆里(万一判断错了还能找回来)
+  [ -d "$H/profiles/demo/node_modules" ] && mv "$H/profiles/demo/node_modules" "$OUT/stale-node_modules.$$.dir"
+  if ! DSH_HOME="$H" timeout 180 dsh plugin --profile demo add "$ROOT/packages/dsh-bilingual" > "$OUT/pnpm.log" 2>&1; then
+    log "插件装不进隔离 profile,pnpm 的诊断:"
+    grep -v '^\s*$' "$OUT/pnpm.log" | tail -12 | sed 's/^/    /'
+    log "(产物: $OUT)"
+    exit 2
+  fi
+fi
+check "插件已装进隔离 profile(link)" 'jq -e ".dependencies[\"bsc-dsh-bilingual\"]" "$H/profiles/demo/package.json" >/dev/null'
 cat > "$H/profiles/demo/cordis.patch.yml" <<EOF
 - id: ui-settings-general
   name: "@deepseek-ai/dsh-client-ui-settings-general"
@@ -120,7 +132,13 @@ WS=$(node "$ROOT/checks/dsh-demo/cdp-wait.js" "$CDP" 25000 2>/dev/null)
 EV="$ROOT/checks/dsh-demo/cdp-eval.js"; CK="$ROOT/checks/dsh-demo/cdp-click.js"; SD="$ROOT/checks/dsh-demo/cdp-send.js"
 for f in "$EV" "$CK" "$SD"; do [ -f "$f" ] || { log "缺 CDP 辅助脚本 $f"; exit 1; }; done
 ev() { node "$EV" "$WS" "$1"; }
-sleep 3
+# 等页面真正就绪再发消息:固定 sleep 在机器忙时不够,消息会在插件加载前发出,回合空转、卡片永远不来。
+if ! node "$ROOT/checks/dsh-demo/wait-ready.js" "$WS" 60000 > "$OUT/ready.log" 2>&1; then
+  log "dsh 页面在 60s 内没有就绪(插件未执行或输入框未出现):"
+  cat "$OUT/ready.log" | sed 's/^/    /'
+  exit 3
+fi
+check "页面就绪:插件已在页面里执行,输入框存在" 'grep -q "^ready after" "$OUT/ready.log"'
 node "$SD" "$WS" '[contenteditable="true"]' 'say hi' >/dev/null 2>&1
 # 等回合完成 + 译文回来(真实免登录翻译 2–5s/段,批量)。等待逻辑在 Node 里,shell 不内嵌 JS。
 node "$ROOT/checks/dsh-demo/wait-cards.js" "$WS" 50000 > "$OUT/wait.log" 2>&1
