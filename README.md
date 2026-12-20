@@ -149,6 +149,10 @@ checks/codex-demo.sh       # 端到端:真实 Codex TUI(隔离的 CODEX_HOME)
 - Orca 端依赖 CDP 注入:Orca 要带 `--remote-debugging-port=9222` 冷启动,且页面结构变了可能要调整选择器。
 - 免登录翻译依赖公共接口的可用性;接口不通时自动尝试下一个通道,都失败就静默不显示译文(不缓存失败结果)。
 
+## 社区
+
+参与前请读 [行为准则](CODE_OF_CONDUCT.md)(Contributor Covenant 2.1);安全问题请走[私密报告通道](SECURITY.md),不要开公开 issue。
+
 ## License
 
 [MIT](LICENSE)。免登录翻译引擎移植自 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)(MIT),归属见 [NOTICE](NOTICE)。

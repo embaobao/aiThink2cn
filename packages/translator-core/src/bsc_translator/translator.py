@@ -63,7 +63,7 @@ DEFAULTS: dict[str, Any] = {
         "max_chars": 2000,  # 单条显示的译文上限(超出截断),按宿主的硬上限兜底
     },
     # 快速跳转(可插拔):把译文 / 原文里的路径、命令、链接变成可点 / 可跳转的目标。providers 列表即启用的扩展
-    "links": {"enabled": True, "providers": ["path", "url", "command", "issue"]},
+    "links": {"enabled": True, "providers": ["path", "url", "issue", "jump"]},  # 与 config.yaml 一致;每种 provider 在哪个宿主生效见 config.yaml 注释
     # 日志统一在 log 段(格式 / 轮转见 logging_jsonl.py);server.log_level 是旧键,只为兼容保留
     "log": {"dir": "logs", "level": "info"},
     "server": {},

@@ -283,6 +283,37 @@ def run_kernel_checks() -> None:
     check("fallback used when the primary connection fails", zh == "回退译:Hello" and cached is False, f"{zh!r} cached={cached}")
 
 
+def run_defaults_check() -> None:
+    """仓库自己的 config.yaml 必须与内核 DEFAULTS 一致(AGENTS.md 的硬约定,之前只靠人记:links.providers 曾各说各话)。
+
+    只比 config.yaml 里写了的键;用户改自己的配置文件是另一回事。热重载下发的 /config 直接来自这两者的合并,
+    两边不一致 = 「没有 config.yaml」和「有 config.yaml」两种部署行为不同。
+    """
+    import yaml
+
+    from bsc_translator.translator import DEFAULTS
+
+    cfg = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8")) or {}
+
+
+    flat_defaults = {}
+    for section, values in DEFAULTS.items():
+        if isinstance(values, dict):
+            for k, v in values.items():
+                flat_defaults[f"{section}.{k}"] = v
+    drift = []
+    for section, values in cfg.items():
+        if not isinstance(values, dict) or not isinstance(DEFAULTS.get(section), dict):
+            continue  # proxy / orca / translator / log 是部署配置,不要求等于默认值
+        if section not in ("gateway", "policy", "display", "links"):
+            continue
+        for k, v in values.items():
+            want = flat_defaults.get(f"{section}.{k}", "<missing>")
+            if want != v:
+                drift.append((f"{section}.{k}", v, want))
+    check("config.yaml == kernel DEFAULTS for gateway/policy/display/links", not drift, str(drift))
+
+
 def run_migration_check() -> None:
     """旧结构的缓存库(没有 src 列)必须能被自动升级:检索功能依赖 src,不能让老用户开不了库。"""
     import sqlite3
@@ -323,6 +354,7 @@ def main() -> int:
     run_kernel_checks()
     run_segmenter_checks()
     run_dispatch_checks()
+    run_defaults_check()
     run_migration_check()
     mock = mocks.start(MOCK_PORT)
     log1, log2 = SCRATCH / "proxy-inject.log", SCRATCH / "proxy-bypass.log"

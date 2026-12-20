@@ -2,6 +2,8 @@
 
 感谢你愿意改进 Bilingual-Sidecar。这份指南只讲这个项目里**真正容易踩的约定**;架构与代码约定见 [`AGENTS.md`](AGENTS.md)。
 
+参与本项目即表示你同意遵守[行为准则](CODE_OF_CONDUCT.md);发现安全问题请按[安全策略](SECURITY.md)私密报告。
+
 ## 先跑起来
 
 ```bash

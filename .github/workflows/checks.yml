@@ -28,11 +28,15 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
       - name: Install
         run: uv sync --frozen
       - name: Offline checks
         run: |
           .venv/bin/python checks/kit-sync.py
+          .venv/bin/python checks/omp-links.py
           .venv/bin/python checks/body-coverage.py
           .venv/bin/python checks/codex-hook.py
           .venv/bin/python checks/hermes-plugin.py

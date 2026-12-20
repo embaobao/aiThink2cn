@@ -22,7 +22,8 @@
 - 快速检索:`./logs.sh search <关键词>` 在译过的原文与译文里找,最近的在前(网关 `GET /search`)。
 - `POST /translate/batch`:多段一次并发。回答结束型宿主(Hermes / Codex)的译文等待时间从三段串行约 7.5 秒降到约 3.2 秒(实测)。
 - 统一的离线自检入口 `checks/all.sh`;CI(Python 3.10–3.13、Node 18/20/22)。
-- `LICENSE`(MIT)、`NOTICE`(agy-powertools 的归属)、`CONTRIBUTING.md`、issue / PR 模板。
+- `LICENSE`(MIT)、`NOTICE`(agy-powertools 的归属)、`CONTRIBUTING.md`、`CODE_OF_CONDUCT.md`(Contributor Covenant 2.1)、`SECURITY.md`、issue / PR 模板。
+- `checks/omp-links.py`:omp 插件「快速跳转」可插拔性的离线测试(providers 启停、各 provider 的目标、不重复包、三种排版、截断)。
 
 ### 修复
 

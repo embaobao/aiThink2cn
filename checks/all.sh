@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 全部离线自检(一条命令;本地与 CI 共用)。不联网、不需要真实宿主;只有 orca-browser.js 需要本机有 Chrome。
+# 全部离线自检(一条命令;本地与 CI 共用)。不联网、不需要真实宿主;orca-browser.js 需要本机有 Chrome,omp-links.py 需要 bun(没有则跳过)。
 # 用法:checks/all.sh          跑全部
 #       checks/all.sh --fast  只跑不需要 Chrome 的
 # 端到端检查(真实 omp / Hermes / Codex TUI,联网)不在其中:checks/*-demo.sh、checks/omp-display.sh
@@ -26,6 +26,7 @@ run codex-hook     "$PY" checks/codex-hook.py
 run hermes-plugin  "$PY" checks/hermes-plugin.py
 run free-port      "$PY" checks/free-port.py
 run proxy          "$PY" checks/proxy-selfcheck.py
+run omp-links      "$PY" checks/omp-links.py   # 需要 PATH 里有 bun(omp 的运行时);没有则跳过
 run orca-mockcdp   node checks/orca-mockcdp.js
 if [[ $FAST -eq 0 ]]; then
 	if command -v google-chrome >/dev/null 2>&1 || command -v chromium >/dev/null 2>&1 || [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then
