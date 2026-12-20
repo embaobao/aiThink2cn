@@ -102,11 +102,11 @@ def _cdp(port: int) -> bool | None:
 
 # kind: install = 需要装插件;cdp = 需要应用带调试端口启动
 HOSTS: list[dict[str, Any]] = [
-    {"name": "omp", "label": "omp", "kind": "install", "installed": _omp, "hint": "omp install packages/omp-bilingual"},
-    {"name": "hermes", "label": "Hermes", "kind": "install", "installed": _hermes, "hint": "见 packages/hermes-bilingual/README.md"},
-    {"name": "codex", "label": "Codex", "kind": "install", "installed": _codex, "hint": "见 packages/codex-bilingual/README.md"},
-    {"name": "claude", "label": "Claude Code", "kind": "install", "installed": _claude, "hint": "见 packages/claude-bilingual/README.md"},
-    {"name": "dsh", "label": "DeepSeek Harness", "kind": "install", "installed": _dsh, "hint": "dsh plugin --profile <name> add packages/dsh-bilingual"},
+    {"name": "omp", "label": "omp", "kind": "install", "installed": _omp, "hint": "python3 scripts/install.py omp"},
+    {"name": "hermes", "label": "Hermes", "kind": "install", "installed": _hermes, "hint": "python3 scripts/install.py hermes"},
+    {"name": "codex", "label": "Codex", "kind": "install", "installed": _codex, "hint": "python3 scripts/install.py codex"},
+    {"name": "claude", "label": "Claude Code", "kind": "install", "installed": _claude, "hint": "python3 scripts/install.py claude"},
+    {"name": "dsh", "label": "DeepSeek Harness", "kind": "install", "installed": _dsh, "hint": "python3 scripts/install.py dsh"},
     {"name": "orca", "label": "Orca", "kind": "cdp", "installed": lambda: _cdp(9222), "hint": 'open -a "Orca" --args --remote-debugging-port=9222'},
     {"name": "workbuddy", "label": "WorkBuddy", "kind": "cdp", "installed": lambda: _cdp(9333), "hint": "WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy"},
 ]

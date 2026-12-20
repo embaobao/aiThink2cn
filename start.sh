@@ -85,6 +85,8 @@ while IFS=$'\t' read -r NAME URL; do
 done <<< "$HOSTS"
 
 echo "[start] gateway :$GPORT 就绪(适配器只需知道这个地址)"
+echo "[start] ui      : http://127.0.0.1:$GPORT/ui(管理界面:看状态、装插件、调显示效果、检索)"
+echo "[start] install : python3 scripts/install.py(列出各助手的安装计划;加 --yes 才动手)"
 echo "[start] logs    : ./logs.sh tail(全部)/ ./logs.sh errors(只看警告以上)/ ./logs.sh rid <id>(全链路)/ ./logs.sh omp"
 echo "[start] orca    : open -a \"Orca\" --args --remote-debugging-port=9222"
 echo "[start] workbuddy: WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy"

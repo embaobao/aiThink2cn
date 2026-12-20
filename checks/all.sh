@@ -29,6 +29,7 @@ run body-coverage  "$PY" checks/body-coverage.py
 run codex-hook     "$PY" checks/codex-hook.py
 run claude-hook    "$PY" checks/claude-hook.py
 run kit-selftest   "$PY" checks/kit-sync.py --selftest
+run install-wizard "$PY" checks/install-wizard.py  # 安装向导:装 → 幂等 → 卸载(沙箱 HOME;没有 claude / dsh 命令则跳过对应宿主)
 run hermes-plugin  "$PY" checks/hermes-plugin.py
 run free-port      "$PY" checks/free-port.py
 run proxy          "$PY" checks/proxy-selfcheck.py
