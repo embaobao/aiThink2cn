@@ -18,7 +18,7 @@
   - `translate_thinking`:思考内容是否译。
   - `max_chars`:单条译文的显示上限。
   - 各宿主按能力实现:omp 全部支持;Hermes / Codex 支持 `mode` / `translate_code` / `max_chars`;Orca 的 `mode` 是「手选优先、配置是默认值」(工具条新增「自动」= 跟随配置)。
-- 快速跳转,可插拔(`links.providers`):`url`(链接可点)、`issue`(`#42` → 仓库 issue 页,需 `BSC_REPO_URL`)、`path`(`路径:行号`,omp 原生支持;设 `BSC_EDITOR_URL` 可跳进编辑器)、`jump`(Orca 卡片上的「↑ 原文 / 复制」,卡片 ↔ 原文互跳)。新增一种跳转 = 往 provider 表加一项。
+- 快速跳转,可插拔(`links.providers`):`url`(链接可点)、`issue`(`#42` → 仓库 issue 页,需 `BSC_REPO_URL`)、`path`(`路径:行号`,omp 原生支持;设 `BSC_EDITOR_URL` 可跳进编辑器)、`jump`(Orca 卡片上的「↑ 原文 / 复制」,卡片 ↔ 原文互跳)。在 omp 里新增一种跳转 = 往 `LINK_PROVIDERS` 表加一项(离线检查 `checks/omp-links.py`)。Hermes / Codex 的译文是宿主渲染的纯文本,链接由宿主自己识别,不做这项处理。
 - 快速检索:`./logs.sh search <关键词>` 在译过的原文与译文里找,最近的在前(网关 `GET /search`)。
 - `POST /translate/batch`:多段一次并发。回答结束型宿主(Hermes / Codex)的译文等待时间从三段串行约 7.5 秒降到约 3.2 秒(实测)。
 - 统一的离线自检入口 `checks/all.sh`;CI(Python 3.10–3.13、Node 18/20/22)。
