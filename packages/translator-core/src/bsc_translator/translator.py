@@ -5,6 +5,7 @@
 
 import asyncio
 import copy
+import json
 import hashlib
 import logging
 import os
@@ -111,6 +112,74 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
     cfg["log"]["_config_path"] = str(cfg_path)  # 相对 log.dir 的解析基准,setup() 用
     cfg["display"] = validate_display(cfg["display"])
     return cfg
+
+
+def yaml_scalar(value: Any) -> str:
+    """一个值写成 YAML 标量 / 流式列表。字符串一律加引号:裸的 off / on / yes / no 会被 YAML 读成布尔。"""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(yaml_scalar(v) for v in value) + "]"
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def set_config_value(cfg_path: str | os.PathLike[str], section: str, key: str, value: Any) -> bool:
+    """改 config.yaml 里的一个顶层键,保留其他行与行尾注释(每条注释都是用户理解这个键的唯一说明,
+    整体 dump 会把它们全部丢掉)。该段没有这个键时追加到段末。返回是否写入了文件。
+
+    只支持「段 → 键 → 标量 / 流式列表」这一层(管理界面能改的都是这种);更深的结构请用户直接编辑文件。
+    """
+    path = Path(cfg_path)
+    lines = path.read_text(encoding="utf-8").split("\n")
+    new_line = f"  {key}: {yaml_scalar(value)}"
+    section_re = re.compile(rf"^{re.escape(section)}:\s*(#.*)?$")
+    key_re = re.compile(rf"^(\s*){re.escape(key)}\s*:")
+    top_re = re.compile(r"^[^\s#][^:]*:")
+    in_section = False
+    replaced = False
+    last_section_line = None
+    out: list[str] = []
+    for line in lines:
+        if section_re.match(line):
+            in_section = True
+            out.append(line)
+            last_section_line = len(out) - 1
+            continue
+        if in_section and top_re.match(line):
+            # 到了下一个顶层段:本段里没找到键,把新键插到本段末尾(跳过段尾的空行与注释)
+            if not replaced:
+                insert_at = len(out)
+                while insert_at > last_section_line + 1 and (not out[insert_at - 1].strip() or out[insert_at - 1].lstrip().startswith("#")):
+                    insert_at -= 1
+                out.insert(insert_at, new_line)
+                replaced = True
+            in_section = False
+            out.append(line)
+            continue
+        if in_section and not replaced and key_re.match(line):
+            comment = ""
+            if " #" in line and not line.lstrip().startswith("#"):
+                comment = "  #" + line.split(" #", 1)[1]
+            indent = key_re.match(line).group(1)
+            out.append(f"{indent}{key}: {yaml_scalar(value)}{comment}")
+            replaced = True
+            continue
+        out.append(line)
+    if not replaced:
+        if last_section_line is None:
+            if out and out[-1].strip():
+                out.append("")
+            out.append(f"{section}:")
+            out.append(new_line)
+        else:
+            insert_at = len(out)
+            while insert_at > last_section_line + 1 and (not out[insert_at - 1].strip() or out[insert_at - 1].lstrip().startswith("#")):
+                insert_at -= 1
+            out.insert(insert_at, new_line)
+    path.write_text("\n".join(out), encoding="utf-8")
+    return True
 
 
 DISPLAY_MODES = ("bilingual", "zh_only", "off")
@@ -244,6 +313,17 @@ class Cache:
         ) as cur:
             rows = await cur.fetchall()
         return [{"src": r[0], "zh": r[1], "age_s": round(time.time() - r[2])} for r in rows]
+
+    async def count(self) -> int:
+        """缓存条数(管理界面显示用)。"""
+        async with self.db.execute("SELECT COUNT(*) FROM cache") as cur:
+            return int((await cur.fetchone())[0])
+
+    async def clear(self) -> int:
+        """清空缓存,返回删掉的条数。换了翻译模型 / 改了遮罩规则后想强制重译时用。"""
+        cur = await self.db.execute("DELETE FROM cache")
+        await self.db.commit()
+        return int(cur.rowcount or 0)
 
 
 class Translator:

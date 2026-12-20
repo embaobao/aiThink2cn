@@ -10,10 +10,12 @@
 import logging
 import threading
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from bsc_translator import HTTP, Translator, load_config
 from bsc_translator import logging_jsonl
+from bsc_translator.translator import set_config_value, validate_display
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse, Response
 from starlette.requests import Request
@@ -182,6 +184,69 @@ async def search(request: Request) -> JSONResponse:
     items = await request.app.state.translator.cache.search(q, n)
     log.info("search", extra={"rid": "search", "q": q[:80], "hits": len(items)})
     return JSONResponse({"query": q, "total": len(items), "items": items}, headers=CORS)
+
+
+@app.get("/status")
+async def status() -> JSONResponse:
+    """管理界面首屏的数据:网关本身 + 各宿主安装状态 + 缓存条数。只读,不写任何用户目录。"""
+    from . import status as host_status
+
+    hosts = host_status.snapshot()
+    cached = await app.state.translator.cache.count()
+    return JSONResponse({"ok": True, "hosts": hosts, "cache_entries": cached, "version": COUNTER["config"]}, headers=CORS)
+
+
+# 管理界面可改的配置键(其余键 —— 网关地址、上游、密钥、缓存路径 —— 只能直接编辑 config.yaml)
+EDITABLE = {
+    "display": {"mode", "translate_code", "translate_thinking", "style", "max_chars", "dsh_form"},
+    "policy": {"min_chars", "min_words", "han_run", "word_run", "request_timeout_s", "element_min_chars"},
+    "links": {"enabled", "providers"},
+}
+
+
+@app.put("/config")
+async def put_config(request: Request) -> JSONResponse:
+    """改 config.yaml 里的显示 / 策略 / 快速跳转设置。只改给出的键,保留文件里其他行与注释;
+    写完由热重载线程拾取(约 1s),各宿主下一次拉配置即生效。非法的键或值 → 400,不写文件。
+
+    请求体:{"display": {"mode": "off"}, ...}(段 → {键: 值})
+    """
+    body, err = await _json(request)
+    if err:
+        return err
+    changes: dict[str, dict[str, Any]] = {}
+    for section, values in (body or {}).items():
+        if section not in EDITABLE or not isinstance(values, dict):
+            return JSONResponse({"error": f"unknown section: {section}"}, status_code=400, headers=CORS)
+        for key, value in values.items():
+            if key not in EDITABLE[section]:
+                return JSONResponse({"error": f"unknown key: {section}.{key}"}, status_code=400, headers=CORS)
+        # 显示设置过一遍校验:枚举非法直接拒绝,而不是静默退回默认(界面上要让用户看到选错了)
+        if section == "display":
+            bad = validate_display({**app.state.cfg["display"], **values})
+            for key, value in values.items():
+                if key in ("mode", "style", "dsh_form") and bad[key] != value and value is not False:
+                    return JSONResponse({"error": f"invalid value for display.{key}: {value!r}"}, status_code=400, headers=CORS)
+        changes[section] = values
+    cfg_path = app.state.cfg["log"]["_config_path"]
+    for section, values in changes.items():
+        for key, value in values.items():
+            set_config_value(cfg_path, section, key, value)
+    log.info("config.updated", extra={"rid": "ui", "changes": changes})
+    return JSONResponse({"ok": True, "changes": changes}, headers=CORS)
+
+
+@app.delete("/cache")
+async def delete_cache(request: Request) -> JSONResponse:
+    """清空译文缓存。换了翻译模型 / 改了遮罩规则后想强制重译时用。"""
+    n = await request.app.state.translator.cache.clear()
+    return JSONResponse({"ok": True, "cleared": n}, headers=CORS)
+
+
+@app.options("/status")
+@app.options("/cache")
+async def preflight_more() -> Response:
+    return Response(status_code=204, headers=CORS)
 
 
 def main() -> None:

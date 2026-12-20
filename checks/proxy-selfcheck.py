@@ -552,6 +552,36 @@ def run_gateway_checks() -> None:
     check("search requires q -> 400", httpx.get(f"{c}/search", timeout=10).status_code == 400)
     check("search caps n at 100", httpx.get(f"{c}/search", params={"q": "a", "n": 99999}, timeout=10).status_code == 200)
 
+    # ---- 管理界面的后端契约:状态 / 写配置(保留注释)/ 清缓存 ----
+    st = httpx.get(f"{c}/status", timeout=10).json()
+    check("status lists every host with a tri-state", len(st["hosts"]) == 7 and all(h["installed"] in (True, False, None) for h in st["hosts"]), str(st)[:160])
+    check("status reports cache_entries as an int", isinstance(st["cache_entries"], int), str(st.get("cache_entries")))
+    cfg_text_before = CONFIG.read_text(encoding="utf-8")
+    r = httpx.put(f"{c}/config", json={"display": {"style": "compact", "translate_code": True}}, timeout=10)
+    check("PUT /config accepts editable keys", r.status_code == 200 and r.json()["ok"] is True, r.text[:120])
+    cfg_text_after = CONFIG.read_text(encoding="utf-8")
+    check("PUT /config keeps comment lines", cfg_text_after.count("#") == cfg_text_before.count("#") and '  style: "compact"' in cfg_text_after, cfg_text_after[cfg_text_after.find("style:") - 2 :][:60])
+    for _ in range(40):  # 等热重载线程拾取
+        if httpx.get(f"{c}/config", timeout=10).json()["display"]["style"] == "compact":
+            break
+        time.sleep(0.25)
+    served = httpx.get(f"{c}/config", timeout=10).json()["display"]
+    check("PUT /config takes effect via hot reload", served["style"] == "compact" and served["translate_code"] is True, str(served))
+    for label, body in (
+        ("invalid enum", {"display": {"mode": "nope"}}),
+        ("unknown key", {"display": {"no_such_key": 1}}),
+        ("non-editable section", {"gateway": {"port": 1}}),
+        ("secret-bearing section", {"translator": {"api_key": "leak"}}),
+    ):
+        r = httpx.put(f"{c}/config", json=body, timeout=10)
+        check(f"PUT /config rejects {label} -> 400", r.status_code == 400, f"{r.status_code} {r.text[:80]}")
+    check("rejected PUT left the file untouched", CONFIG.read_text(encoding="utf-8") == cfg_text_after)
+    before = httpx.get(f"{c}/status", timeout=10).json()["cache_entries"]
+    r = httpx.delete(f"{c}/cache", timeout=10).json()
+    after = httpx.get(f"{c}/status", timeout=10).json()["cache_entries"]
+    check("DELETE /cache empties the cache", r["ok"] is True and r["cleared"] == before and after == 0, f"{r} {before}->{after}")
+    httpx.put(f"{c}/config", json={"display": {"style": "card", "translate_code": False}}, timeout=10)  # 还原,别影响别的检查
+
 
 def run_bypass_checks(port: int, log: Path) -> None:
     c = f"http://127.0.0.1:{port}"
