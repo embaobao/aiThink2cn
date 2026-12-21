@@ -37,7 +37,10 @@ impl Plugin {
 
     /// 清单里的名字。清单坏了时用目录名。
     pub fn name(&self) -> &str {
-        self.manifest.as_ref().map(|m| m.name.as_str()).unwrap_or(&self.dir_name)
+        self.manifest
+            .as_ref()
+            .map(|m| m.name.as_str())
+            .unwrap_or(&self.dir_name)
     }
 
     pub fn manifest(&self) -> Option<&Manifest> {
@@ -72,7 +75,10 @@ impl Plugin {
     pub fn validate_dir_name(&self) -> Result<&Manifest, String> {
         let m = self.manifest.as_ref().map_err(|e| e.clone())?;
         if m.name != self.dir_name {
-            return Err(format!("dir is \"{}\", but manifest name is \"{}\" — they must match", self.dir_name, m.name));
+            return Err(format!(
+                "dir is \"{}\", but manifest name is \"{}\" — they must match",
+                self.dir_name, m.name
+            ));
         }
         Ok(m)
     }
@@ -116,15 +122,25 @@ impl Registry {
                 let dir_name = entry.file_name().to_string_lossy().into_owned();
                 let manifest = std::fs::read_to_string(&mf)
                     .map_err(|e| format!("{MANIFEST_FILE}: {e}"))
-                    .and_then(|src| Manifest::parse(&src).map_err(|e| format!("{MANIFEST_FILE}: {e}")));
-                plugins.push(Plugin { dir_name, manifest, path });
+                    .and_then(|src| {
+                        Manifest::parse(&src).map_err(|e| format!("{MANIFEST_FILE}: {e}"))
+                    });
+                plugins.push(Plugin {
+                    dir_name,
+                    manifest,
+                    path,
+                });
             }
         }
         // 界面按这个顺序画,必须稳定
         plugins.sort_by(|a, b| a.dir_name.cmp(&b.dir_name));
         let state_path = dir.join(STATE_FILE);
         let state = read_state(&state_path);
-        Ok(Self { plugins, state, state_path })
+        Ok(Self {
+            plugins,
+            state,
+            state_path,
+        })
     }
 
     pub fn plugins(&self) -> &[Plugin] {
@@ -132,7 +148,9 @@ impl Registry {
     }
 
     pub fn is_known(&self, name: &str) -> bool {
-        self.plugins.iter().any(|p| p.name() == name && p.manifest().is_some())
+        self.plugins
+            .iter()
+            .any(|p| p.name() == name && p.manifest().is_some())
     }
 
     /// 这个插件开着吗(没被显式关掉就是开着)。
@@ -162,8 +180,11 @@ impl Registry {
             }
             return Ok(());
         }
-        let obj: serde_json::Map<String, serde_json::Value> =
-            self.state.iter().map(|(k, v)| (k.clone(), serde_json::json!(v))).collect();
+        let obj: serde_json::Map<String, serde_json::Value> = self
+            .state
+            .iter()
+            .map(|(k, v)| (k.clone(), serde_json::json!(v)))
+            .collect();
         std::fs::write(&self.state_path, serde_json::to_string_pretty(&obj)?)?;
         Ok(())
     }
@@ -174,7 +195,9 @@ impl Registry {
 }
 
 fn read_state(path: &Path) -> BTreeMap<String, bool> {
-    let Ok(src) = std::fs::read_to_string(path) else { return BTreeMap::new() };
+    let Ok(src) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
     // 状态文件坏了 = 全开(不因为一个坏文件把所有插件都关掉)
     serde_json::from_str(&src).unwrap_or_default()
 }

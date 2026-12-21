@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use tcn_gateway::cache::Cache;
 use tcn_gateway::config::{self, Config, ConfigError};
-use tcn_gateway::http::{app_with_options, resolve_relative_paths, AppOptions};
+use tcn_gateway::http::{AppOptions, app_with_options, resolve_relative_paths};
 use tcn_gateway::records::Recorder;
 use tcn_gateway::registry;
 use tcn_gateway::router::{Engine, Store};
@@ -74,14 +74,19 @@ fn check_cli() -> ExitCode {
 // ===== --write-defaults:带注册表 help 注释的默认 JSON5 =====
 
 enum Node {
-    Leaf { help: &'static str, value: serde_json::Value },
+    Leaf {
+        help: &'static str,
+        value: serde_json::Value,
+    },
     Object(Vec<(String, Node)>),
 }
 
 impl Node {
     fn insert(&mut self, parts: &[&str], help: &'static str, value: serde_json::Value) {
         let Node::Object(children) = self else { return };
-        let Some((head, rest)) = parts.split_first() else { return };
+        let Some((head, rest)) = parts.split_first() else {
+            return;
+        };
         if rest.is_empty() {
             children.push(((*head).to_string(), Node::Leaf { help, value }));
             return;
@@ -122,7 +127,9 @@ fn defaults_json5() -> Option<String> {
     let values = serde_json::to_value(config::defaults()).ok()?;
     let mut root = Node::Object(Vec::new());
     for entry in registry::entries() {
-        let Some(value) = values.pointer(&entry.pointer).cloned() else { continue };
+        let Some(value) = values.pointer(&entry.pointer).cloned() else {
+            continue;
+        };
         let parts: Vec<&str> = entry.pointer.trim_start_matches('/').split('/').collect();
         root.insert(&parts, entry.help, value);
     }
@@ -137,10 +144,17 @@ fn write_defaults_cli(path: &Path) -> ExitCode {
         eprintln!("tcn-gateway: failed to serialize default config");
         return ExitCode::FAILURE;
     };
-    let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            eprintln!("tcn-gateway: refusing to overwrite existing file: {}", path.display());
+            eprintln!(
+                "tcn-gateway: refusing to overwrite existing file: {}",
+                path.display()
+            );
             return ExitCode::FAILURE;
         }
         Err(e) => {
@@ -169,8 +183,14 @@ async fn serve() -> ExitCode {
     };
     resolve_relative_paths(&mut cfg, &path);
 
-    let (store, cache_path) = match Cache::open(Path::new(&cfg.translator.cache_path), cfg.translator.cache_ttl_days) {
-        Ok(cache) => (Store::persistent(cache), Some(PathBuf::from(&cfg.translator.cache_path))),
+    let (store, cache_path) = match Cache::open(
+        Path::new(&cfg.translator.cache_path),
+        cfg.translator.cache_ttl_days,
+    ) {
+        Ok(cache) => (
+            Store::persistent(cache),
+            Some(PathBuf::from(&cfg.translator.cache_path)),
+        ),
         Err(e) => {
             eprintln!("tcn-gateway warning: cache disabled: {e}");
             (Store::ephemeral(), None)
@@ -184,14 +204,23 @@ async fn serve() -> ExitCode {
         cfg.records.backup_count.max(0) as u32,
     ) {
         Ok(r) => (Some(Arc::new(r)), None),
-        Err(e) => (None, Some(format!("cannot open records dir {}: {e}", records_dir.display()))),
+        Err(e) => (
+            None,
+            Some(format!(
+                "cannot open records dir {}: {e}",
+                records_dir.display()
+            )),
+        ),
     };
 
     let plugins_dir = std::env::var_os("TCN_PLUGINS")
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| {
-            let base = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            let base = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
             base.join("plugins")
         });
 
@@ -204,7 +233,9 @@ async fn serve() -> ExitCode {
         records_unavailable,
         cache_path,
         // 改了 translator.* 后按新配置重建引擎
-        engine_factory: Some(Arc::new(|c: &Config| Arc::new(tcn_gateway::engine::engines_for(c)) as Arc<dyn Engine>)),
+        engine_factory: Some(Arc::new(|c: &Config| {
+            Arc::new(tcn_gateway::engine::engines_for(c)) as Arc<dyn Engine>
+        })),
     };
     let app = app_with_options(cfg.clone(), engine, store, opts);
 
@@ -219,7 +250,10 @@ async fn serve() -> ExitCode {
     println!("tcn-gateway listening on http://{addr}");
     let _ = std::io::stdout().flush();
 
-    match axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await {
+    match axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+    {
         Ok(()) => {
             eprintln!("tcn-gateway stopped");
             ExitCode::SUCCESS

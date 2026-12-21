@@ -4,12 +4,15 @@
 //! 这里用「可遥控的假引擎」把引擎链隔开,只测路由自己的行为。
 //! 真实引擎链的降级在 `tests/engine.rs`;真实免登录通道在 `tests/real_free.rs`。
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axum::{body::Body, http::{Request, StatusCode}};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
 use http_body_util::BodyExt;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use tcn_gateway::config::Config;
@@ -25,10 +28,18 @@ struct FakeEngine {
 
 impl FakeEngine {
     fn new(answer: fn(&str) -> Outcome) -> Arc<Self> {
-        Arc::new(Self { calls: AtomicUsize::new(0), answer, delay_ms: 0 })
+        Arc::new(Self {
+            calls: AtomicUsize::new(0),
+            answer,
+            delay_ms: 0,
+        })
     }
     fn slow(self: Arc<Self>, ms: u64) -> Arc<Self> {
-        Arc::new(Self { calls: AtomicUsize::new(self.calls.load(Ordering::SeqCst)), answer: self.answer, delay_ms: ms })
+        Arc::new(Self {
+            calls: AtomicUsize::new(self.calls.load(Ordering::SeqCst)),
+            answer: self.answer,
+            delay_ms: ms,
+        })
     }
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
@@ -36,15 +47,28 @@ impl FakeEngine {
 }
 
 fn always_zh(_: &str) -> Outcome {
-    Outcome { zh: Some("译文。".into()), attempts: vec![tcn_gateway::router::Attempt::ok("fake", 1)], engine: Some("fake".into()), ms: 1 }
+    Outcome {
+        zh: Some("译文。".into()),
+        attempts: vec![tcn_gateway::router::Attempt::ok("fake", 1)],
+        engine: Some("fake".into()),
+        ms: 1,
+    }
 }
 
 fn never(_: &str) -> Outcome {
-    Outcome { zh: None, attempts: vec![tcn_gateway::router::Attempt::rejected("fake", 1, "empty")], engine: None, ms: 1 }
+    Outcome {
+        zh: None,
+        attempts: vec![tcn_gateway::router::Attempt::rejected("fake", 1, "empty")],
+        engine: None,
+        ms: 1,
+    }
 }
 
 impl Engine for FakeEngine {
-    fn translate(&self, src: &str) -> std::pin::Pin<Box<dyn std::future::Future<Output = Outcome> + Send + '_>> {
+    fn translate(
+        &self,
+        src: &str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Outcome> + Send + '_>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let delay = self.delay_ms;
         let answer = self.answer;
@@ -63,15 +87,24 @@ fn test_app(engine: Arc<FakeEngine>, tweak: impl FnOnce(&mut Config)) -> axum::R
 }
 
 /// `persist = true`:用临时文件做缓存(测缓存行为);默认不落盘。
-fn test_app_with(engine: Arc<FakeEngine>, tweak: impl FnOnce(&mut Config), persist: bool) -> axum::Router {
+fn test_app_with(
+    engine: Arc<FakeEngine>,
+    tweak: impl FnOnce(&mut Config),
+    persist: bool,
+) -> axum::Router {
     let mut cfg = Config::default();
     cfg.translator.free = false; // 测试里不碰真实免登录通道
     cfg.translator.base_url = String::new();
     tweak(&mut cfg);
     let store = if persist {
-        let dir = std::env::temp_dir().join(format!("tcn-router-test-{}-{}", std::process::id(), tcn_gateway::router::next_rid()));
+        let dir = std::env::temp_dir().join(format!(
+            "tcn-router-test-{}-{}",
+            std::process::id(),
+            tcn_gateway::router::next_rid()
+        ));
         std::fs::create_dir_all(&dir).expect("mkdir");
-        let cache = tcn_gateway::Cache::open(&dir.join("cache.db"), cfg.translator.cache_ttl_days).expect("open cache");
+        let cache = tcn_gateway::Cache::open(&dir.join("cache.db"), cfg.translator.cache_ttl_days)
+            .expect("open cache");
         tcn_gateway::router::Store::persistent(cache)
     } else {
         tcn_gateway::router::Store::ephemeral()
@@ -91,7 +124,10 @@ async fn post(app: axum::Router, path: &str, body: Value) -> (StatusCode, Value)
         .unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 // ---------- 单段 ----------
@@ -112,7 +148,8 @@ async fn translates_and_reports_who_translated_and_how_long() {
 async fn second_call_hits_cache_and_does_not_touch_the_engine() {
     let e = FakeEngine::new(always_zh);
     let app = test_app_with(e.clone(), |_| {}, true);
-    let body = json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." });
+    let body =
+        json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." });
     let (_, first) = post(app.clone(), "/translate", body.clone()).await;
     let (_, second) = post(app, "/translate", body).await;
     assert_eq!(first["cached"], false);
@@ -124,7 +161,12 @@ async fn second_call_hits_cache_and_does_not_touch_the_engine() {
 #[tokio::test]
 async fn already_chinese_returns_null_with_skip_reason_and_never_calls_engine() {
     let e = FakeEngine::new(always_zh);
-    let (status, body) = post(test_app(e.clone(), |_| {}), "/translate", json!({ "plugin": "omp", "text": "这一段已经是中文了，不需要再翻译一遍。" })).await;
+    let (status, body) = post(
+        test_app(e.clone(), |_| {}),
+        "/translate",
+        json!({ "plugin": "omp", "text": "这一段已经是中文了，不需要再翻译一遍。" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["zh"], Value::Null, "不译 = null,不是错误");
     assert_eq!(body["skip"], "already_zh", "带原因,插件不用猜");
@@ -134,12 +176,22 @@ async fn already_chinese_returns_null_with_skip_reason_and_never_calls_engine() 
 #[tokio::test]
 async fn engine_failure_returns_null_with_miss_reason() {
     let e = FakeEngine::new(never);
-    let (status, body) = post(test_app(e.clone(), |_| {}), "/translate", json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." })).await;
+    let (status, body) = post(
+        test_app(e.clone(), |_| {}),
+        "/translate",
+        json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "译不出来也是 200:插件只看 zh");
     assert_eq!(body["zh"], Value::Null);
     assert_eq!(body["miss"], "rejected:empty", "带完整原因");
     assert_eq!(body["cached"], false, "失败不写缓存");
-    let (_, again) = post(test_app(e.clone(), |_| {}), "/translate", json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." })).await;
+    let (_, again) = post(
+        test_app(e.clone(), |_| {}),
+        "/translate",
+        json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." }),
+    )
+    .await;
     assert_eq!(again["cached"], false, "下次还会重试,不是缓存了 null");
 }
 
@@ -147,7 +199,12 @@ async fn engine_failure_returns_null_with_miss_reason() {
 async fn too_long_is_413() {
     let e = FakeEngine::new(always_zh);
     let long = "x".repeat(8001);
-    let (status, body) = post(test_app(e.clone(), |_| {}), "/translate", json!({ "plugin": "omp", "text": long })).await;
+    let (status, body) = post(
+        test_app(e.clone(), |_| {}),
+        "/translate",
+        json!({ "plugin": "omp", "text": long }),
+    )
+    .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(body["error"], "text too long");
     assert_eq!(e.calls(), 0);
@@ -157,8 +214,17 @@ async fn too_long_is_413() {
 async fn bad_plugin_name_is_400_not_sanitized() {
     let e = FakeEngine::new(always_zh);
     for bad in ["Omp", "om p", &"a".repeat(33), "-x", "x\"}"] {
-        let (status, _) = post(test_app(e.clone(), |_| {}), "/translate", json!({ "plugin": bad, "text": "A sentence that is long enough to be translated." })).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad:?} must be rejected, not cleaned");
+        let (status, _) = post(
+            test_app(e.clone(), |_| {}),
+            "/translate",
+            json!({ "plugin": bad, "text": "A sentence that is long enough to be translated." }),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{bad:?} must be rejected, not cleaned"
+        );
     }
     assert_eq!(e.calls(), 0);
 }
@@ -166,7 +232,12 @@ async fn bad_plugin_name_is_400_not_sanitized() {
 #[tokio::test]
 async fn missing_text_is_400() {
     let e = FakeEngine::new(always_zh);
-    let (status, _) = post(test_app(e.clone(), |_| {}), "/translate", json!({ "plugin": "omp" })).await;
+    let (status, _) = post(
+        test_app(e.clone(), |_| {}),
+        "/translate",
+        json!({ "plugin": "omp" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
@@ -175,15 +246,26 @@ async fn missing_text_is_400() {
 #[tokio::test]
 async fn batch_preserves_order_and_translates_concurrently() {
     let e = FakeEngine::new(always_zh).slow(100);
-    let texts: Vec<String> = (0..5).map(|i| format!("Sentence number {i} that is long enough to translate.")).collect();
+    let texts: Vec<String> = (0..5)
+        .map(|i| format!("Sentence number {i} that is long enough to translate."))
+        .collect();
     let started = std::time::Instant::now();
-    let (status, body) = post(test_app(e.clone(), |_| {}), "/translate/batch", json!({ "plugin": "codex", "texts": texts, "rids": ["a", "b", "c", "d", "e"] })).await;
+    let (status, body) = post(
+        test_app(e.clone(), |_| {}),
+        "/translate/batch",
+        json!({ "plugin": "codex", "texts": texts, "rids": ["a", "b", "c", "d", "e"] }),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let items = body["items"].as_array().expect("items");
     assert_eq!(items.len(), 5);
     let rids: Vec<&str> = items.iter().map(|i| i["rid"].as_str().unwrap()).collect();
     assert_eq!(rids, ["a", "b", "c", "d", "e"], "顺序与输入严格一致");
-    assert!(started.elapsed() < std::time::Duration::from_millis(400), "5 段 × 100ms 串行要 500ms;并发应该远小于此:{:?}", started.elapsed());
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(400),
+        "5 段 × 100ms 串行要 500ms;并发应该远小于此:{:?}",
+        started.elapsed()
+    );
 }
 
 #[tokio::test]
@@ -201,7 +283,12 @@ async fn batch_mixed_skip_and_ok() {
 #[tokio::test]
 async fn batch_with_mismatched_rids_is_400() {
     let e = FakeEngine::new(always_zh);
-    let (status, body) = post(test_app(e.clone(), |_| {}), "/translate/batch", json!({ "plugin": "codex", "texts": ["one", "two"], "rids": ["only-one"] })).await;
+    let (status, body) = post(
+        test_app(e.clone(), |_| {}),
+        "/translate/batch",
+        json!({ "plugin": "codex", "texts": ["one", "two"], "rids": ["only-one"] }),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().unwrap().contains("rids"));
 }
@@ -209,7 +296,12 @@ async fn batch_with_mismatched_rids_is_400() {
 #[tokio::test]
 async fn batch_with_non_list_texts_is_400() {
     let e = FakeEngine::new(always_zh);
-    let (status, _) = post(test_app(e.clone(), |_| {}), "/translate/batch", json!({ "plugin": "codex", "texts": "not a list" })).await;
+    let (status, _) = post(
+        test_app(e.clone(), |_| {}),
+        "/translate/batch",
+        json!({ "plugin": "codex", "texts": "not a list" }),
+    )
+    .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
@@ -220,7 +312,10 @@ async fn concurrent_identical_requests_share_one_engine_call() {
     let e = FakeEngine::new(always_zh).slow(80);
     let app = test_app(e.clone(), |_| {});
     let body = json!({ "plugin": "omp", "text": "The same sentence sent by two plugins at once, long enough." });
-    let ((sa, a), (sb, b)) = tokio::join!(post(app.clone(), "/translate", body.clone()), post(app, "/translate", body));
+    let ((sa, a), (sb, b)) = tokio::join!(
+        post(app.clone(), "/translate", body.clone()),
+        post(app, "/translate", body)
+    );
     assert_eq!((sa, sb), (StatusCode::OK, StatusCode::OK));
     assert_eq!(a["zh"], "译文。");
     assert_eq!(b["zh"], "译文。");
@@ -241,7 +336,11 @@ async fn max_concurrency_caps_inflight_engine_calls() {
         }));
     }
     for h in handles {
-        assert_eq!(h.await.unwrap(), StatusCode::OK, "超过并发的排队等待,不是拒绝");
+        assert_eq!(
+            h.await.unwrap(),
+            StatusCode::OK,
+            "超过并发的排队等待,不是拒绝"
+        );
     }
     assert_eq!(e.calls(), 8);
 }
@@ -274,11 +373,23 @@ async fn queue_overflow_is_429_with_retry_after() {
     for h in handles {
         statuses.push(h.await.unwrap());
     }
-    let ok = statuses.iter().filter(|(s, _)| *s == StatusCode::OK).count();
-    let too_many = statuses.iter().filter(|(s, _)| *s == StatusCode::TOO_MANY_REQUESTS).count();
+    let ok = statuses
+        .iter()
+        .filter(|(s, _)| *s == StatusCode::OK)
+        .count();
+    let too_many = statuses
+        .iter()
+        .filter(|(s, _)| *s == StatusCode::TOO_MANY_REQUESTS)
+        .count();
     assert_eq!(ok, 1, "只有一个在途");
     assert_eq!(too_many, 3, "其余 429");
-    assert!(statuses.iter().filter(|(s, _)| *s == StatusCode::TOO_MANY_REQUESTS).all(|(_, r)| r.is_some()), "429 带 Retry-After");
+    assert!(
+        statuses
+            .iter()
+            .filter(|(s, _)| *s == StatusCode::TOO_MANY_REQUESTS)
+            .all(|(_, r)| r.is_some()),
+        "429 带 Retry-After"
+    );
 }
 
 // ---------- 参数有效性:改了它,行为确实变 ----------
@@ -287,25 +398,48 @@ async fn queue_overflow_is_429_with_retry_after() {
 async fn policy_min_words_change_flips_a_short_sentence() {
     let text = "Finished ok.";
     let e1 = FakeEngine::new(always_zh);
-    let (_, two) = post(test_app(e1, |_| {}), "/translate", json!({ "plugin": "omp", "text": text })).await;
-    assert_eq!(two["skip"], "no_latin_words", "默认 min_words=2:两个长单词才译,Finished ok 只有一个长单词");
+    let (_, two) = post(
+        test_app(e1, |_| {}),
+        "/translate",
+        json!({ "plugin": "omp", "text": text }),
+    )
+    .await;
+    assert_eq!(
+        two["skip"], "no_latin_words",
+        "默认 min_words=2:两个长单词才译,Finished ok 只有一个长单词"
+    );
     let e2 = FakeEngine::new(always_zh);
-    let (_, one) = post(test_app(e2, |c| c.policy.min_words = 1), "/translate", json!({ "plugin": "omp", "text": text })).await;
+    let (_, one) = post(
+        test_app(e2, |c| c.policy.min_words = 1),
+        "/translate",
+        json!({ "plugin": "omp", "text": text }),
+    )
+    .await;
     assert_eq!(one["zh"], "译文。", "min_words=1:同一个句子被译了");
 }
 
 #[tokio::test]
 async fn policy_max_chars_change_moves_the_413_boundary() {
     let e = FakeEngine::new(always_zh);
-    let (status, _) = post(test_app(e, |c| c.policy.max_chars = 20), "/translate", json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." })).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "上限调到 20:同一句话现在超长");
+    let (status, _) = post(
+        test_app(e, |c| c.policy.max_chars = 20),
+        "/translate",
+        json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." }),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "上限调到 20:同一句话现在超长"
+    );
 }
 
 #[tokio::test]
 async fn cache_ttl_zero_expires_immediately() {
     let e = FakeEngine::new(always_zh);
     let app = test_app_with(e.clone(), |c| c.translator.cache_ttl_days = 0.0, true);
-    let body = json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." });
+    let body =
+        json!({ "plugin": "omp", "text": "A sentence that is long enough to be translated." });
     let (_, first) = post(app.clone(), "/translate", body.clone()).await;
     let (_, second) = post(app, "/translate", body).await;
     assert_eq!(first["cached"], false);
@@ -318,7 +452,10 @@ async fn single_flight_off_deduplicates_nothing() {
     let e = FakeEngine::new(always_zh).slow(80);
     let app = test_app(e.clone(), |c| c.scheduler.single_flight = false);
     let body = json!({ "plugin": "omp", "text": "The same sentence sent by two plugins at once, long enough." });
-    let _ = tokio::join!(post(app.clone(), "/translate", body.clone()), post(app, "/translate", body));
+    let _ = tokio::join!(
+        post(app.clone(), "/translate", body.clone()),
+        post(app, "/translate", body)
+    );
     assert_eq!(e.calls(), 2, "关掉去重:各打各的");
 }
 

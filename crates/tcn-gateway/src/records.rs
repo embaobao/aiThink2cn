@@ -41,7 +41,11 @@ pub struct Record {
 pub const HEAD_CHARS: usize = 120;
 
 pub fn head_of(src: &str) -> &str {
-    let mut end = src.char_indices().nth(HEAD_CHARS).map(|(i, _)| i).unwrap_or(src.len());
+    let mut end = src
+        .char_indices()
+        .nth(HEAD_CHARS)
+        .map(|(i, _)| i)
+        .unwrap_or(src.len());
     end = end.min(src.len());
     &src[..end]
 }
@@ -66,10 +70,16 @@ pub struct Stats {
 }
 
 impl Stats {
-    pub fn translated(&self) -> usize { self.translated_count }
+    pub fn translated(&self) -> usize {
+        self.translated_count
+    }
     /// 命中率(0–100)。
     pub fn hit_rate(&self) -> f64 {
-        if self.total == 0 { 0.0 } else { self.cached as f64 / self.total as f64 * 100.0 }
+        if self.total == 0 {
+            0.0
+        } else {
+            self.cached as f64 / self.total as f64 * 100.0
+        }
     }
 }
 
@@ -115,7 +125,12 @@ impl Recorder {
     /// 打开(建目录)。文件不存在时首条 `write` 创建。
     pub fn open(dir: &Path, max_bytes: u64, backup_count: u32) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
-        Ok(Self { dir: dir.to_path_buf(), max_bytes, backup_count, lock: Mutex::new(()) })
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            max_bytes,
+            backup_count,
+            lock: Mutex::new(()),
+        })
     }
 
     fn current(&self) -> PathBuf {
@@ -128,10 +143,14 @@ impl Recorder {
 
     /// 追加一行 JSON。整行写入(含轮转判断)在锁内完成,不会出现交错行。
     pub fn write(&self, rec: &Record) -> io::Result<()> {
-        let mut line = serde_json::to_string(rec).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let mut line = serde_json::to_string(rec)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         line.push('\n');
 
-        let _guard = self.lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = self
+            .lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let path = self.current();
         self.rotate_if_needed(&path, line.len() as u64)?;
         let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
@@ -192,9 +211,10 @@ impl Recorder {
                 }
                 // 轮转瞬间可能留下残行:跳过坏行,不因一行损坏丢掉全部检索结果
                 if let Ok(rec) = serde_json::from_str::<Record>(line)
-                    && !f(rec) {
-                        return Ok(());
-                    }
+                    && !f(rec)
+                {
+                    return Ok(());
+                }
             }
         }
         Ok(())
@@ -222,7 +242,9 @@ impl Recorder {
     pub fn recent(&self, n: usize) -> io::Result<Vec<Record>> {
         let _g = self.lock.lock().expect("records lock poisoned");
         let path = self.dir.join("records.jsonl");
-        let Ok(mut f) = std::fs::File::open(&path) else { return Ok(vec![]) };
+        let Ok(mut f) = std::fs::File::open(&path) else {
+            return Ok(vec![]);
+        };
         use std::io::{Read, Seek, SeekFrom};
         let size = f.metadata()?.len();
         // 每行约 400 字节;多读一些再丢掉最前面被截断的那行
@@ -232,8 +254,15 @@ impl Recorder {
         f.read_to_end(&mut buf)?;
         let text = String::from_utf8_lossy(&buf);
         let lines: Vec<&str> = text.lines().collect();
-        let start = if want < size && !lines.is_empty() { 1 } else { 0 };
-        let mut out: Vec<Record> = lines[start..].iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let start = if want < size && !lines.is_empty() {
+            1
+        } else {
+            0
+        };
+        let mut out: Vec<Record> = lines[start..]
+            .iter()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect();
         if out.len() > n {
             out.drain(..out.len() - n);
         }
@@ -244,16 +273,27 @@ impl Recorder {
     /// 最近 n 条的统计。概览页首屏的三个数从这来。
     pub fn stats(&self, n: usize) -> io::Result<Stats> {
         let recs = self.recent(n)?;
-        let mut s = Stats { total: recs.len(), ..Stats::default() };
+        let mut s = Stats {
+            total: recs.len(),
+            ..Stats::default()
+        };
         let mut ms: Vec<u64> = Vec::new();
         for r in &recs {
             match &r.outcome {
                 // 耗时只算真正打过引擎的;命中缓存的 ms≈0,算进去会把 P50 拉成 0
-                Outcome::Ok => { s.translated_count += 1; if !r.cached { ms.push(r.ms); } }
+                Outcome::Ok => {
+                    s.translated_count += 1;
+                    if !r.cached {
+                        ms.push(r.ms);
+                        s.translated_fresh += 1;
+                    }
+                }
                 Outcome::Skip(_) => s.skipped += 1,
                 Outcome::Miss(_) => s.missed += 1,
             }
-            if r.cached { s.cached += 1; }
+            if r.cached {
+                s.cached += 1;
+            }
         }
         ms.sort_unstable();
         // 偶数个取中间两个的平均 —— 取上沿会让「典型耗时」系统性偏慢
@@ -262,7 +302,14 @@ impl Recorder {
             n if n % 2 == 0 => (ms[n / 2 - 1] + ms[n / 2]) / 2,
             n => ms[n / 2],
         };
-        s.p95_ms = if ms.is_empty() { 0 } else { ms[(ms.len() - 1) * 95 / 100] };
+        // P95 取上沿(向上取整):样本少时它是最大的那个 —— P95 永远不该小于 P50
+        s.p95_ms = if ms.is_empty() {
+            0
+        } else {
+            ms[((ms.len() as f64 * 0.95).ceil() as usize)
+                .saturating_sub(1)
+                .min(ms.len() - 1)]
+        };
         Ok(s)
     }
 

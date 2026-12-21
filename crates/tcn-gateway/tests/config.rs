@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tcn_gateway::config::{defaults, load, validate, ConfigError, Config, Mode, Style};
+use tcn_gateway::config::{Config, ConfigError, Mode, Style, defaults, load, validate};
 
 fn tmp_path(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("tcn-config-test-{}-{}", std::process::id(), tag));
@@ -49,7 +49,11 @@ fn json5_comments_trailing_commas_and_unquoted_keys_are_accepted() {
     let cfg = load(&path).expect("合法 JSON5");
     assert_eq!(cfg.gateway.port, 19090);
     assert_eq!(cfg.policy.min_chars, 9);
-    assert_eq!(cfg.policy.min_words, defaults().policy.min_words, "缺的键用默认值补");
+    assert_eq!(
+        cfg.policy.min_words,
+        defaults().policy.min_words,
+        "缺的键用默认值补"
+    );
     assert_eq!(cfg.scheduler, defaults().scheduler, "整段缺省时用默认值");
 }
 
@@ -66,7 +70,10 @@ fn syntax_error_is_an_error_with_a_line_number() {
         ConfigError::Parse { line, column, .. } => {
             assert!((1..=6).contains(&line), "行号要落在文件范围内: line {line}");
             assert!(column >= 1, "列号从一开始: column {column}");
-            assert!(msg.contains(&format!("line {line}")), "Display 要带行号: {msg}");
+            assert!(
+                msg.contains(&format!("line {line}")),
+                "Display 要带行号: {msg}"
+            );
         }
         other => panic!("期望 Parse 错误,得到 {other:?}"),
     }
@@ -85,11 +92,18 @@ fn invalid_enum_is_reported_by_validate_and_load_falls_back_to_default() {
     assert_eq!(cfg.policy.min_chars, 7, "其它合法值照常生效");
 
     // 原始解析结果交给 validate:坏枚举逐个报警
-    let raw: Config = json5::from_str(&fs::read_to_string(&path).expect("read")).expect("可解析为 Config");
+    let raw: Config =
+        json5::from_str(&fs::read_to_string(&path).expect("read")).expect("可解析为 Config");
     let problems = validate(&raw);
     assert_eq!(problems.len(), 2, "mode 和 style 各报一条: {problems:?}");
-    assert!(problems.iter().any(|p| p.contains("display.mode")), "{problems:?}");
-    assert!(problems.iter().any(|p| p.contains("display.style")), "{problems:?}");
+    assert!(
+        problems.iter().any(|p| p.contains("display.mode")),
+        "{problems:?}"
+    );
+    assert!(
+        problems.iter().any(|p| p.contains("display.style")),
+        "{problems:?}"
+    );
 }
 
 #[test]
@@ -130,7 +144,11 @@ fn validate_reports_negative_zero_and_out_of_range_values() {
     }
 
     // 默认配置没有任何问题
-    assert!(validate(&defaults()).is_empty(), "默认值必须全部合法: {:?}", validate(&defaults()));
+    assert!(
+        validate(&defaults()).is_empty(),
+        "默认值必须全部合法: {:?}",
+        validate(&defaults())
+    );
 }
 
 #[test]
@@ -138,11 +156,18 @@ fn records_level_accepts_only_the_four_documented_values() {
     for level in ["debug", "info", "warning", "error"] {
         let mut cfg = defaults();
         cfg.records.level = level.to_string();
-        assert!(validate(&cfg).is_empty(), "{level} 应合法: {:?}", validate(&cfg));
+        assert!(
+            validate(&cfg).is_empty(),
+            "{level} 应合法: {:?}",
+            validate(&cfg)
+        );
     }
     let mut cfg = defaults();
     cfg.records.level = "trace".to_string();
-    assert!(validate(&cfg).iter().any(|p| p.contains("records.level")), "未知级别要报");
+    assert!(
+        validate(&cfg).iter().any(|p| p.contains("records.level")),
+        "未知级别要报"
+    );
 }
 
 #[test]

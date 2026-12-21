@@ -11,13 +11,27 @@ async fn real_free_channel_translates() {
     }
     let text = "The build finished without errors, and all three checks passed.";
     let policy = tcn_gateway::config::defaults().policy;
-    let engines = tcn_gateway::engine::Engines { openai: None, fallback: None, free: Some(tcn_gateway::engine::free::Free::new(Duration::from_secs(10))) };
+    let engines = tcn_gateway::engine::Engines {
+        openai: None,
+        fallback: None,
+        free: Some(tcn_gateway::engine::free::Free::new(Duration::from_secs(
+            10,
+        ))),
+    };
     let out = engines.translate(text, &policy).await;
     for a in &out.attempts {
         eprintln!("  attempt: {} {:?} {}ms", a.engine, a.result, a.ms);
     }
-    let zh = out.zh.unwrap_or_else(|| panic!("free channel must translate; attempts: {:?}", out.attempts));
+    let zh = out
+        .zh
+        .unwrap_or_else(|| panic!("free channel must translate; attempts: {:?}", out.attempts));
     eprintln!("  zh: {zh}");
-    assert!(zh.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "must contain Han: {zh}");
-    assert!(out.attempts.iter().all(|a| a.engine == "free"), "only the free tier is configured");
+    assert!(
+        zh.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+        "must contain Han: {zh}"
+    );
+    assert!(
+        out.attempts.iter().all(|a| a.engine == "free"),
+        "only the free tier is configured"
+    );
 }

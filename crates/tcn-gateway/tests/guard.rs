@@ -6,7 +6,7 @@
 #[path = "../src/guard.rs"]
 mod guard;
 
-use guard::{guard, strip_refusal, GuardVerdict};
+use guard::{GuardVerdict, guard, strip_refusal};
 use tcn_gateway::{mask, unmask};
 
 const NO_TOKENS: &[(usize, String)] = &[];
@@ -17,7 +17,14 @@ const NO_TOKENS: &[(usize, String)] = &[];
 fn empty_or_whitespace_candidate_fails_as_empty() {
     for candidate in ["", "   ", "\n\t  \r\n"] {
         let v = guard("Hello world", candidate, NO_TOKENS);
-        assert_eq!(v, GuardVerdict { ok: false, reason: Some("empty") }, "candidate={candidate:?}");
+        assert_eq!(
+            v,
+            GuardVerdict {
+                ok: false,
+                reason: Some("empty")
+            },
+            "candidate={candidate:?}"
+        );
     }
 }
 
@@ -31,7 +38,14 @@ fn non_empty_candidate_passes_empty_check() {
 fn candidate_without_han_fails_no_han() {
     for candidate in ["Hello world", "x", "12345 !!!"] {
         let v = guard("你好世界", candidate, NO_TOKENS);
-        assert_eq!(v, GuardVerdict { ok: false, reason: Some("no_han") }, "candidate={candidate:?}");
+        assert_eq!(
+            v,
+            GuardVerdict {
+                ok: false,
+                reason: Some("no_han")
+            },
+            "candidate={candidate:?}"
+        );
     }
 }
 
@@ -44,7 +58,13 @@ fn candidate_with_han_passes_no_han_check() {
 #[test]
 fn candidate_equal_to_source_after_trim_fails_unchanged() {
     let v = guard("  你好世界  ", "你好世界", NO_TOKENS);
-    assert_eq!(v, GuardVerdict { ok: false, reason: Some("unchanged") });
+    assert_eq!(
+        v,
+        GuardVerdict {
+            ok: false,
+            reason: Some("unchanged")
+        }
+    );
 }
 
 #[test]
@@ -57,7 +77,14 @@ fn candidate_different_from_source_passes_unchanged_check() {
 fn candidate_with_leftover_placeholder_fails_placeholder_left() {
     for candidate in ["你好 {{0}} 世界", "你好 {{ 1 }}", "你好｛｛２｝｝"] {
         let v = guard("Hello world {{0}}", candidate, NO_TOKENS);
-        assert_eq!(v, GuardVerdict { ok: false, reason: Some("placeholder_left") }, "candidate={candidate:?}");
+        assert_eq!(
+            v,
+            GuardVerdict {
+                ok: false,
+                reason: Some("placeholder_left")
+            },
+            "candidate={candidate:?}"
+        );
     }
 }
 
@@ -73,7 +100,14 @@ fn candidate_without_placeholder_passes_placeholder_check() {
 fn refusal_prefix_only_candidate_fails_all_prefix() {
     for candidate in ["以下是翻译：", "好的，", "好的，Here is the translation:"] {
         let v = guard("Hello world", candidate, NO_TOKENS);
-        assert_eq!(v, GuardVerdict { ok: false, reason: Some("all_prefix") }, "candidate={candidate:?}");
+        assert_eq!(
+            v,
+            GuardVerdict {
+                ok: false,
+                reason: Some("all_prefix")
+            },
+            "candidate={candidate:?}"
+        );
     }
 }
 
@@ -81,7 +115,11 @@ fn refusal_prefix_only_candidate_fails_all_prefix() {
 fn refusal_prefix_plus_real_translation_passes() {
     let v = guard("Hello world", "以下是翻译：你好世界", NO_TOKENS);
     assert!(v.ok, "前缀后面有真正的译文应通过: {v:?}");
-    let v = guard("Hello world", "Here is the translation: 你好世界", NO_TOKENS);
+    let v = guard(
+        "Hello world",
+        "Here is the translation: 你好世界",
+        NO_TOKENS,
+    );
     assert!(v.ok, "英文前缀后面有真正的译文应通过: {v:?}");
 }
 
@@ -97,7 +135,11 @@ fn strip_refusal_removes_three_chinese_refusal_prefixes() {
 
 #[test]
 fn strip_refusal_removes_three_english_refusal_prefixes() {
-    for prefix in ["Here is the translation: ", "Here's the translation: ", "Translation: "] {
+    for prefix in [
+        "Here is the translation: ",
+        "Here's the translation: ",
+        "Translation: ",
+    ] {
         let input = format!("{prefix}Hello world");
         assert_eq!(strip_refusal(&input), "Hello world", "prefix={prefix:?}");
     }
@@ -134,17 +176,35 @@ fn strip_refusal_does_not_remove_uncertain_colon_phrases() {
 #[test]
 fn guard_rejects_prefix_followed_by_han_less_text_as_all_prefix() {
     let v = guard("Hello world", "以下是翻译：Hello world", NO_TOKENS);
-    assert_eq!(v, GuardVerdict { ok: false, reason: Some("all_prefix") });
+    assert_eq!(
+        v,
+        GuardVerdict {
+            ok: false,
+            reason: Some("all_prefix")
+        }
+    );
     let v = guard("Hello world", "Here is the translation: hello", NO_TOKENS);
     // 原文本身不含汉字,整段先撞 no_han 更早
-    assert_eq!(v, GuardVerdict { ok: false, reason: Some("no_han") });
+    assert_eq!(
+        v,
+        GuardVerdict {
+            ok: false,
+            reason: Some("no_han")
+        }
+    );
 }
 
 #[test]
 fn guard_rejects_candidate_where_han_only_lived_in_refusal_affix() {
     // 「以下是翻译：」里有汉字,但剥掉前缀后只剩英文 → 剥完没有汉字,判 all_prefix
     let v = guard("some source text", "以下是翻译：still English", NO_TOKENS);
-    assert_eq!(v, GuardVerdict { ok: false, reason: Some("all_prefix") });
+    assert_eq!(
+        v,
+        GuardVerdict {
+            ok: false,
+            reason: Some("all_prefix")
+        }
+    );
 }
 
 // ---------- 占位符还原完整性 ----------
@@ -179,11 +239,20 @@ fn guard_orders_checks_and_reports_first_failure() {
     // empty 优先于 no_han
     assert_eq!(guard("Hello", "", NO_TOKENS).reason, Some("empty"));
     // no_han 优先于 unchanged(原文无汉字时,原样返回也先报 no_han)
-    assert_eq!(guard("Hello world", "Hello world", NO_TOKENS).reason, Some("no_han"));
+    assert_eq!(
+        guard("Hello world", "Hello world", NO_TOKENS).reason,
+        Some("no_han")
+    );
     // unchanged 优先于 placeholder_left
-    assert_eq!(guard("你好 {{0}}", "你好 {{0}}", NO_TOKENS).reason, Some("unchanged"));
+    assert_eq!(
+        guard("你好 {{0}}", "你好 {{0}}", NO_TOKENS).reason,
+        Some("unchanged")
+    );
     // placeholder_left 优先于 all_prefix
-    assert_eq!(guard("Hello", "以下是翻译：{{0}}", NO_TOKENS).reason, Some("placeholder_left"));
+    assert_eq!(
+        guard("Hello", "以下是翻译：{{0}}", NO_TOKENS).reason,
+        Some("placeholder_left")
+    );
 }
 
 // ---------- 纯函数约束 ----------
@@ -217,9 +286,31 @@ impl Rng {
 
 fn random_source(rng: &mut Rng) -> String {
     let pieces = [
-        "hello", " world", " ", "\n", "https://example.com/a", "src/main.rs", "`code()`",
-        "#123", "你好", "翻译", "命令", "{{0}}", "{{1}}", "foo_bar", "a/b/c", "**bold**",
-        "```", "?", "：", "a", "😀", "See ", "details", "foo(bar)", "@scope/pkg",
+        "hello",
+        " world",
+        " ",
+        "\n",
+        "https://example.com/a",
+        "src/main.rs",
+        "`code()`",
+        "#123",
+        "你好",
+        "翻译",
+        "命令",
+        "{{0}}",
+        "{{1}}",
+        "foo_bar",
+        "a/b/c",
+        "**bold**",
+        "```",
+        "?",
+        "：",
+        "a",
+        "😀",
+        "See ",
+        "details",
+        "foo(bar)",
+        "@scope/pkg",
     ];
     let count = rng.below(8) + 1;
     let mut s = String::new();
@@ -280,5 +371,8 @@ fn incomplete_unmask_always_rejected_by_guard_property() {
             );
         }
     }
-    assert!(incomplete_checked > 100, "属性测试应实际命中足够多不完整用例,仅 {incomplete_checked}");
+    assert!(
+        incomplete_checked > 100,
+        "属性测试应实际命中足够多不完整用例,仅 {incomplete_checked}"
+    );
 }

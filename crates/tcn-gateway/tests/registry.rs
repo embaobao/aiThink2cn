@@ -5,8 +5,8 @@
 //! 分组完整、顺序稳定、每个键在 Config 里真的存在、默认值能序列化。
 
 use serde_json::Value;
-use tcn_gateway::config::{defaults, Config};
-use tcn_gateway::registry::{control_for, entries, Entry, Kind};
+use tcn_gateway::config::{Config, defaults};
+use tcn_gateway::registry::{Entry, Kind, control_for, entries};
 
 #[test]
 fn every_entry_points_at_a_real_config_key() {
@@ -15,7 +15,12 @@ fn every_entry_points_at_a_real_config_key() {
     let json = serde_json::to_value(&cfg).expect("serialize defaults");
     for e in entries() {
         let v = json.pointer(&e.pointer);
-        assert!(v.is_some(), "entry {} points at {} which does not exist in Config", e.key, e.pointer);
+        assert!(
+            v.is_some(),
+            "entry {} points at {} which does not exist in Config",
+            e.key,
+            e.pointer
+        );
     }
 }
 
@@ -25,11 +30,15 @@ fn every_leaf_of_config_has_an_entry() {
     let cfg = defaults();
     let json = serde_json::to_value(&cfg).expect("serialize defaults");
     let es = entries();
-    let registered: std::collections::BTreeSet<String> = es.iter().map(|e| e.pointer.to_owned()).collect();
+    let registered: std::collections::BTreeSet<String> =
+        es.iter().map(|e| e.pointer.to_owned()).collect();
     let mut leaves = Vec::new();
     collect_leaves(&json, "", &mut leaves);
     let missing: Vec<&String> = leaves.iter().filter(|l| !registered.contains(*l)).collect();
-    assert!(missing.is_empty(), "config keys without a registry entry (invisible in UI): {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "config keys without a registry entry (invisible in UI): {missing:?}"
+    );
 }
 
 fn collect_leaves(v: &Value, path: &str, out: &mut Vec<String>) {
@@ -55,7 +64,11 @@ fn entries_are_stably_ordered_by_group_then_rank() {
     let mut runs = groups.clone();
     runs.dedup();
     let unique: std::collections::BTreeSet<&str> = runs.iter().copied().collect();
-    assert_eq!(runs.len(), unique.len(), "同一组的条目必须连在一起: {groups:?}");
+    assert_eq!(
+        runs.len(),
+        unique.len(),
+        "同一组的条目必须连在一起: {groups:?}"
+    );
 }
 
 #[test]
@@ -71,7 +84,14 @@ fn each_entry_has_what_a_control_needs() {
         assert!(!e.label.is_empty(), "{} has no label", e.key);
         assert!(!e.help.is_empty(), "{} has no help text", e.key);
         assert!(!e.pointer.is_empty(), "{} has no pointer", e.key);
-        assert!(matches!(e.kind, Kind::Bool | Kind::Number { .. } | Kind::Choice(_) | Kind::Text), "{} has unknown kind", e.key);
+        assert!(
+            matches!(
+                e.kind,
+                Kind::Bool | Kind::Number { .. } | Kind::Choice(_) | Kind::Text
+            ),
+            "{} has unknown kind",
+            e.key
+        );
     }
 }
 
@@ -82,8 +102,16 @@ fn number_entries_declare_min_max_and_default_is_inside() {
             assert!(min < max, "{}: min must be < max", e.key);
             let cfg = defaults();
             let json = serde_json::to_value(&cfg).expect("serialize");
-            let v = json.pointer(&e.pointer).expect("exists").as_f64().expect("number");
-            assert!(v >= min && v <= max, "{} default {v} outside [{min},{max}]", e.key);
+            let v = json
+                .pointer(&e.pointer)
+                .expect("exists")
+                .as_f64()
+                .expect("number");
+            assert!(
+                v >= min && v <= max,
+                "{} default {v} outside [{min},{max}]",
+                e.key
+            );
         }
     }
 }
@@ -95,8 +123,17 @@ fn choice_entries_declare_the_valid_values_and_default_is_one() {
             assert!(opts.len() >= 2, "{} choice needs at least 2 options", e.key);
             let cfg = defaults();
             let json = serde_json::to_value(&cfg).expect("serialize");
-            let v = json.pointer(&e.pointer).expect("exists").as_str().expect("string").to_owned();
-            assert!(opts.iter().any(|o| o.value == v), "{} default {v:?} not in choices {opts:?}", e.key);
+            let v = json
+                .pointer(&e.pointer)
+                .expect("exists")
+                .as_str()
+                .expect("string")
+                .to_owned();
+            assert!(
+                opts.iter().any(|o| o.value == v),
+                "{} default {v:?} not in choices {opts:?}",
+                e.key
+            );
         }
     }
 }
@@ -105,9 +142,28 @@ fn choice_entries_declare_the_valid_values_and_default_is_one() {
 fn control_for_maps_kind_to_widget() {
     let bool_entry = Entry::new("x.y", "gateway", "bool", "", Kind::Bool);
     assert_eq!(control_for(&bool_entry), "toggle");
-    let num = Entry::new("x.n", "gateway", "num", "", Kind::Number { min: 0.0, max: 10.0, step: 1.0 });
+    let num = Entry::new(
+        "x.n",
+        "gateway",
+        "num",
+        "",
+        Kind::Number {
+            min: 0.0,
+            max: 10.0,
+            step: 1.0,
+        },
+    );
     assert_eq!(control_for(&num), "number");
-    let choice = Entry::new("x.c", "gateway", "choice", "", Kind::Choice(vec![tcn_gateway::registry::ChoiceOpt { value: "a".into(), label: "A".into() }]));
+    let choice = Entry::new(
+        "x.c",
+        "gateway",
+        "choice",
+        "",
+        Kind::Choice(vec![tcn_gateway::registry::ChoiceOpt {
+            value: "a".into(),
+            label: "A".into(),
+        }]),
+    );
     assert_eq!(control_for(&choice), "select");
     let text = Entry::new("x.t", "gateway", "text", "", Kind::Text);
     assert_eq!(control_for(&text), "text");
@@ -117,11 +173,28 @@ fn control_for_maps_kind_to_widget() {
 fn secret_entries_are_marked() {
     // api_key 这类在界面上必须是密码框,且 /config 下发时要打码 —— 靠这个标志
     let es = entries();
-    let secrets: Vec<&str> = es.iter().filter(|e| e.secret).map(|e| e.key.as_str()).collect();
-    assert!(secrets.contains(&"translator.api_key"), "api_key must be marked secret: {secrets:?}");
-    assert!(secrets.contains(&"translator.fallback.api_key"), "fallback api_key must be marked secret");
-    let non: Vec<&str> = es.iter().filter(|e| !e.secret).map(|e| e.key.as_str()).collect();
-    assert!(non.contains(&"policy.min_chars"), "ordinary keys must not be secret");
+    let secrets: Vec<&str> = es
+        .iter()
+        .filter(|e| e.secret)
+        .map(|e| e.key.as_str())
+        .collect();
+    assert!(
+        secrets.contains(&"translator.api_key"),
+        "api_key must be marked secret: {secrets:?}"
+    );
+    assert!(
+        secrets.contains(&"translator.fallback.api_key"),
+        "fallback api_key must be marked secret"
+    );
+    let non: Vec<&str> = es
+        .iter()
+        .filter(|e| !e.secret)
+        .map(|e| e.key.as_str())
+        .collect();
+    assert!(
+        non.contains(&"policy.min_chars"),
+        "ordinary keys must not be secret"
+    );
 }
 
 #[test]
@@ -129,7 +202,11 @@ fn groups_have_labels() {
     // 左侧导航按组画,每组要有人话名字
     for e in entries() {
         let g = tcn_gateway::registry::group_label(e.group);
-        assert!(!g.is_empty() && g != e.group, "group {} has no label", e.group);
+        assert!(
+            !g.is_empty() && g != e.group,
+            "group {} has no label",
+            e.group
+        );
     }
 }
 
@@ -139,5 +216,8 @@ fn defaults_roundtrip_through_registry() {
     let cfg = defaults();
     let s = serde_json::to_string(&cfg).expect("ser");
     let back: Config = serde_json::from_str(&s).expect("de");
-    assert_eq!(serde_json::to_value(&cfg).unwrap(), serde_json::to_value(&back).unwrap());
+    assert_eq!(
+        serde_json::to_value(&cfg).unwrap(),
+        serde_json::to_value(&back).unwrap()
+    );
 }

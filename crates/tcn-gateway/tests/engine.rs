@@ -79,7 +79,11 @@ async fn first_tier_success_short_circuits_remaining_tiers() {
     assert_eq!(out.attempts[0].engine, "openai");
     assert_eq!(out.attempts[0].result, AttemptResult::Ok);
     assert!(
-        second.received_requests().await.unwrap_or_default().is_empty(),
+        second
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
         "第一档成功后不得再打回退档的上游"
     );
 }
@@ -103,7 +107,11 @@ async fn timeout_in_first_tier_falls_back_to_second() {
 
     assert_eq!(out.zh.as_deref(), Some("回退档译文已完成。"));
     assert_eq!(out.attempts.len(), 2);
-    assert_eq!(out.attempts[0].result, AttemptResult::Timeout, "50ms 超时,不等 200ms 的慢响应");
+    assert_eq!(
+        out.attempts[0].result,
+        AttemptResult::Timeout,
+        "50ms 超时,不等 200ms 的慢响应"
+    );
     assert_eq!(out.attempts[1].result, AttemptResult::Ok);
 }
 
@@ -144,7 +152,10 @@ async fn dropped_placeholder_is_rejected_as_placeholder_left_and_falls_back() {
 
     assert_eq!(out.zh.as_deref(), Some(OK_TOKEN));
     assert_eq!(out.attempts.len(), 2);
-    assert_eq!(out.attempts[0].result, AttemptResult::Rejected("placeholder_left".to_string()));
+    assert_eq!(
+        out.attempts[0].result,
+        AttemptResult::Rejected("placeholder_left".to_string())
+    );
     assert_eq!(out.attempts[1].result, AttemptResult::Ok);
 }
 
@@ -209,7 +220,11 @@ async fn unconfigured_tier_is_skipped_without_attempt() {
 
 #[tokio::test]
 async fn no_configured_engines_returns_none_with_no_attempts() {
-    let engines = Engines { openai: None, fallback: None, free: None };
+    let engines = Engines {
+        openai: None,
+        fallback: None,
+        free: None,
+    };
 
     let out = engines.translate(SRC_PLAIN, &Policy::default()).await;
 
@@ -306,9 +321,14 @@ async fn free_falls_back_to_google_gtx_with_reference_format() {
         .and(query_param("sl", "auto"))
         .and(query_param("tl", "zh-CN"))
         .and(query_param("dt", "t"))
-        .and(header("content-type", "application/x-www-form-urlencoded;charset=UTF-8"))
+        .and(header(
+            "content-type",
+            "application/x-www-form-urlencoded;charset=UTF-8",
+        ))
         .and(header_regex("user-agent", UA_REGEX))
-        .and(body_string("q=Run%20the%20checks%20and%20open%20%7B%7B0%7D%7D%20now."))
+        .and(body_string(
+            "q=Run%20the%20checks%20and%20open%20%7B%7B0%7D%7D%20now.",
+        ))
         .respond_with(google_ok(OK_TOKEN_MASKED))
         .expect(1)
         .mount(&server)
@@ -399,7 +419,10 @@ fn engines_for_config_follows_the_config() {
     cfg.translator.model = "m1".into();
     cfg.translator.free = false;
     let e = tcn_gateway::engine::engines_for(&cfg);
-    let o = e.openai.as_ref().expect("configured base_url gives an engine");
+    let o = e
+        .openai
+        .as_ref()
+        .expect("configured base_url gives an engine");
     assert_eq!(o.base_url, "http://127.0.0.1:1/v1");
     assert_eq!(o.model, "m1");
     assert!(e.free.is_none(), "free=false → no free engine");
@@ -409,7 +432,10 @@ fn engines_for_config_follows_the_config() {
     cfg.translator.model = "m2".into();
     cfg.translator.free = true;
     let e2 = tcn_gateway::engine::engines_for(&cfg);
-    assert_eq!(e2.openai.as_ref().unwrap().base_url, "http://127.0.0.1:2/v1");
+    assert_eq!(
+        e2.openai.as_ref().unwrap().base_url,
+        "http://127.0.0.1:2/v1"
+    );
     assert_eq!(e2.openai.as_ref().unwrap().model, "m2");
     assert!(e2.free.is_some(), "free=true → free engine");
 }

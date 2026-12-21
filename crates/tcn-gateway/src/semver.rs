@@ -53,7 +53,11 @@ pub fn parse(s: &str) -> Result<Version, Error> {
     Ok(Version {
         major: parse_num(parts[0])?,
         minor: parse_num(parts[1])?,
-        patch: if parts.len() == 3 { parse_num(parts[2])? } else { 0 },
+        patch: if parts.len() == 3 {
+            parse_num(parts[2])?
+        } else {
+            0
+        },
     })
 }
 
@@ -129,7 +133,15 @@ fn parse_comparator(s: &str) -> Result<Vec<Cmp>, Error> {
     if s.contains('*') {
         let body = s.trim_end_matches(".*").trim_end_matches('*');
         let locked = body.split('.').filter(|p| !p.is_empty()).count();
-        let v = if body.is_empty() { Version { major: 0, minor: 0, patch: 0 } } else { cmp_version(body)? };
+        let v = if body.is_empty() {
+            Version {
+                major: 0,
+                minor: 0,
+                patch: 0,
+            }
+        } else {
+            cmp_version(body)?
+        };
         return Ok(vec![Cmp::Tilde(v, locked.clamp(1, 3) as u8)]);
     }
     // 裸版本 = caret
@@ -156,7 +168,10 @@ impl VersionReq {
             }
             alternatives.push(cmps);
         }
-        let req = Self { alternatives, raw: s.to_owned() };
+        let req = Self {
+            alternatives,
+            raw: s.to_owned(),
+        };
         // 下界高于上界这类:合法语法但永远不成立 —— 当成错,免得写错的范围静默拒绝一切
         if !req.is_satisfiable() {
             return Err(Error::BadReq(s.to_owned()));
@@ -169,7 +184,11 @@ impl VersionReq {
         for major in [0u64, 1, 99] {
             for minor in [0u64, 1, 2, 99] {
                 for patch in [0u64, 1, 2, 3, 5, 99] {
-                    if self.matches_all(&Version { major, minor, patch }) {
+                    if self.matches_all(&Version {
+                        major,
+                        minor,
+                        patch,
+                    }) {
                         return true;
                     }
                 }
@@ -201,7 +220,9 @@ impl VersionReq {
     }
 
     fn matches_all(&self, v: &Version) -> bool {
-        self.alternatives.iter().any(|alt| alt.iter().all(|c| c.matches(v)))
+        self.alternatives
+            .iter()
+            .any(|alt| alt.iter().all(|c| c.matches(v)))
     }
 }
 
@@ -211,7 +232,8 @@ fn split_comparators(s: &str) -> Result<Vec<String>, Error> {
     let mut out: Vec<String> = Vec::new();
     let mut cur = String::new();
     for ch in s.chars().filter(|c| !c.is_whitespace()) {
-        let starts_new = matches!(ch, '>' | '<' | '=' | '^') && cur.chars().any(|c| c.is_ascii_digit());
+        let starts_new =
+            matches!(ch, '>' | '<' | '=' | '^') && cur.chars().any(|c| c.is_ascii_digit());
         if starts_new {
             out.push(std::mem::take(&mut cur));
         }
@@ -243,13 +265,22 @@ mod tests {
 
     #[test]
     fn ordering() {
-        assert_eq!(parse("0.2.0").unwrap().cmp(&parse("0.2.1").unwrap()), Ordering::Less);
-        assert_eq!(parse("1.0.0").unwrap().cmp(&parse("0.99.99").unwrap()), Ordering::Greater);
+        assert_eq!(
+            parse("0.2.0").unwrap().cmp(&parse("0.2.1").unwrap()),
+            Ordering::Less
+        );
+        assert_eq!(
+            parse("1.0.0").unwrap().cmp(&parse("0.99.99").unwrap()),
+            Ordering::Greater
+        );
     }
 
     #[test]
     fn split_handles_no_space() {
-        assert_eq!(split_comparators(">=0.2.0 <0.3").unwrap(), vec![">=0.2.0", "<0.3"]);
+        assert_eq!(
+            split_comparators(">=0.2.0 <0.3").unwrap(),
+            vec![">=0.2.0", "<0.3"]
+        );
         assert_eq!(split_comparators("0.2.0").unwrap(), vec!["0.2.0"]);
     }
 

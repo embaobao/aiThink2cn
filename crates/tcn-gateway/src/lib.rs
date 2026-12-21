@@ -13,10 +13,10 @@ pub mod mask;
 pub mod plugins;
 pub mod policy;
 pub mod records;
-pub mod router;
 pub mod registry;
+pub mod router;
 pub mod semver;
 
-pub use cache::{cache_key, cache_key_for_version, Cache, PIPELINE_VERSION};
+pub use cache::{Cache, PIPELINE_VERSION, cache_key, cache_key_for_version};
 pub use mask::{mask, should_skip, unmask};
-pub use policy::{should_translate, Policy, SkipReason};
+pub use policy::{Policy, SkipReason, should_translate};

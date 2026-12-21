@@ -57,7 +57,10 @@ impl OpenAi {
             }
             let resp = request.send().await.map_err(map_reqwest_error)?;
             if resp.status() != reqwest::StatusCode::OK {
-                return Err(AttemptResult::Error(format!("http_status {}", resp.status().as_u16())));
+                return Err(AttemptResult::Error(format!(
+                    "http_status {}",
+                    resp.status().as_u16()
+                )));
             }
             let data: serde_json::Value = resp
                 .json()

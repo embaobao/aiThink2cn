@@ -6,9 +6,15 @@
 use std::fs;
 
 fn fixtures() -> Vec<serde_json::Value> {
-    let raw = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/mask-golden.jsonl"))
-        .expect("fixtures/mask-golden.jsonl");
-    raw.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).expect("每行都是合法 JSON")).collect()
+    let raw = fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/mask-golden.jsonl"
+    ))
+    .expect("fixtures/mask-golden.jsonl");
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("每行都是合法 JSON"))
+        .collect()
 }
 
 #[test]
@@ -27,7 +33,12 @@ fn mask_matches_upstream_golden() {
             .as_array()
             .expect("tokens 数组")
             .iter()
-            .map(|t| (t[0].as_u64().expect("序号") as usize, t[1].as_str().expect("原文").to_owned()))
+            .map(|t| {
+                (
+                    t[0].as_u64().expect("序号") as usize,
+                    t[1].as_str().expect("原文").to_owned(),
+                )
+            })
             .collect();
 
         let (got_masked, got_tokens) = tcn_gateway::mask(text, false);
@@ -40,7 +51,12 @@ fn mask_matches_upstream_golden() {
         }
     }
     assert_eq!(checked, 21, "fixture 里应有 21 个 mask 样例");
-    assert!(mismatches.is_empty(), "{} / {checked} 个 mask 样例与上游不一致:\n{}", mismatches.len(), mismatches.join("\n"));
+    assert!(
+        mismatches.is_empty(),
+        "{} / {checked} 个 mask 样例与上游不一致:\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
 }
 
 #[test]
@@ -58,11 +74,19 @@ fn should_skip_matches_upstream_golden() {
         let want = row["skip"].as_bool().expect("skip");
         let got = tcn_gateway::should_skip(text, target);
         if got != want {
-            mismatches.push(format!("  #{} text={text:?} target={target} want={want} got={got}", i + 1));
+            mismatches.push(format!(
+                "  #{} text={text:?} target={target} want={want} got={got}",
+                i + 1
+            ));
         }
     }
     assert_eq!(checked, 37, "fixture 里应有 37 个 skip 样例");
-    assert!(mismatches.is_empty(), "{} / {checked} 个 skip 样例与上游不一致:\n{}", mismatches.len(), mismatches.join("\n"));
+    assert!(
+        mismatches.is_empty(),
+        "{} / {checked} 个 skip 样例与上游不一致:\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
 }
 
 #[test]
@@ -75,7 +99,12 @@ fn mask_unmask_roundtrip_on_every_fixture() {
         let text = row["text"].as_str().expect("text");
         let (masked, tokens) = tcn_gateway::mask(text, false);
         let (restored, intact) = tcn_gateway::unmask(&masked, &tokens);
-        assert_eq!((restored.as_str(), intact), (text, true), "样例 #{} 往返不一致", i + 1);
+        assert_eq!(
+            (restored.as_str(), intact),
+            (text, true),
+            "样例 #{} 往返不一致",
+            i + 1
+        );
     }
 }
 

@@ -17,11 +17,11 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
-use crate::cache::{cache_key, Cache};
+use crate::cache::{Cache, cache_key};
 use crate::config::Config;
-use crate::policy::Policy;
 use crate::manifest::name_is_valid;
-use crate::policy::{should_translate, SkipReason};
+use crate::policy::Policy;
+use crate::policy::{SkipReason, should_translate};
 
 /// 一次引擎尝试的记录。「谁译的、多久、结果」。
 #[derive(Debug, Clone, Serialize)]
@@ -33,10 +33,18 @@ pub struct Attempt {
 
 impl Attempt {
     pub fn ok(engine: &str, ms: u64) -> Self {
-        Self { engine: engine.into(), ms, result: "ok".into() }
+        Self {
+            engine: engine.into(),
+            ms,
+            result: "ok".into(),
+        }
     }
     pub fn rejected(engine: &str, ms: u64, reason: &str) -> Self {
-        Self { engine: engine.into(), ms, result: format!("rejected:{reason}") }
+        Self {
+            engine: engine.into(),
+            ms,
+            result: format!("rejected:{reason}"),
+        }
     }
 }
 
@@ -64,7 +72,11 @@ impl Engine for crate::engine::Engines {
         Box::pin(async move {
             // 引擎链自己不预筛 —— 策略在路由层已经过了
             let out = crate::engine::Engines::translate(self, &src, &Policy::default()).await;
-            let engine = out.zh.as_ref().and_then(|_| out.attempts.last()).map(|a| a.engine.clone());
+            let engine = out
+                .zh
+                .as_ref()
+                .and_then(|_| out.attempts.last())
+                .map(|a| a.engine.clone());
             let ms: u64 = out.attempts.iter().map(|a| a.ms).sum();
             Outcome {
                 zh: out.zh,
@@ -100,26 +112,56 @@ pub struct Store {
 impl Store {
     /// 不落盘的存储。测试用:每次都是未命中,不互相污染。
     pub fn ephemeral() -> Arc<Self> {
-        Arc::new(Self { cache: None, inflight: Mutex::new(HashMap::new()) })
+        Arc::new(Self {
+            cache: None,
+            inflight: Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn persistent(cache: Cache) -> Arc<Self> {
-        Arc::new(Self { cache: Some(Mutex::new(cache)), inflight: Mutex::new(HashMap::new()) })
+        Arc::new(Self {
+            cache: Some(Mutex::new(cache)),
+            inflight: Mutex::new(HashMap::new()),
+        })
     }
 
     fn cache_get(&self, key: &str) -> Option<String> {
-        self.cache.as_ref().and_then(|c| c.lock().expect("cache lock poisoned").get(key).ok().flatten())
+        self.cache.as_ref().and_then(|c| {
+            c.lock()
+                .expect("cache lock poisoned")
+                .get(key)
+                .ok()
+                .flatten()
+        })
+    }
+
+    /// 在原文 / 译文里搜,返回缓存键。没有持久缓存时是空的。
+    pub fn search_keys(&self, q: &str, limit: usize) -> Vec<String> {
+        let Some(cache) = &self.cache else {
+            return Vec::new();
+        };
+        let cache = cache.lock().expect("cache lock poisoned");
+        cache.search_keys(q, limit).unwrap_or_default()
     }
 
     /// 按缓存键取原文和译文。记录里只有哈希键,内容在这里。
     pub fn text(&self, key: &str) -> Option<(String, String)> {
-        self.cache.as_ref().and_then(|c| c.lock().expect("cache lock poisoned").get_both(key).ok().flatten())
+        self.cache.as_ref().and_then(|c| {
+            c.lock()
+                .expect("cache lock poisoned")
+                .get_both(key)
+                .ok()
+                .flatten()
+        })
     }
 
     fn cache_put(&self, key: &str, model: &str, zh: &str, src: &str) {
         if let Some(c) = &self.cache {
             // 写失败只影响下次的命中率,不影响这次返回译文
-            let _ = c.lock().expect("cache lock poisoned").put(key, model, zh, src);
+            let _ = c
+                .lock()
+                .expect("cache lock poisoned")
+                .put(key, model, zh, src);
         }
     }
 }
@@ -148,14 +190,42 @@ pub fn next_rid() -> u64 {
 impl Verdict {
     /// 任务 panic 时的兜底。最坏结果仍然是「没译文」,不是 500。
     pub fn internal_error() -> Self {
-        Self { zh: None, cached: false, skip: None, miss: Some("internal_error".into()), engine: None, attempts: vec![], ms: 0 }
+        Self {
+            zh: None,
+            cached: false,
+            skip: None,
+            miss: Some("internal_error".into()),
+            engine: None,
+            attempts: vec![],
+            ms: 0,
+        }
     }
     fn skip(reason: SkipReason) -> Self {
-        Self { zh: None, cached: false, skip: Some(reason), miss: None, engine: None, attempts: vec![], ms: 0 }
+        Self {
+            zh: None,
+            cached: false,
+            skip: Some(reason),
+            miss: None,
+            engine: None,
+            attempts: vec![],
+            ms: 0,
+        }
     }
     fn miss(outcome: &Outcome) -> Self {
-        let reason = outcome.attempts.last().map(|a| a.result.clone()).unwrap_or_else(|| "no_engine".into());
-        Self { zh: None, cached: false, skip: None, miss: Some(reason), engine: None, attempts: outcome.attempts.clone(), ms: outcome.ms }
+        let reason = outcome
+            .attempts
+            .last()
+            .map(|a| a.result.clone())
+            .unwrap_or_else(|| "no_engine".into());
+        Self {
+            zh: None,
+            cached: false,
+            skip: None,
+            miss: Some(reason),
+            engine: None,
+            attempts: outcome.attempts.clone(),
+            ms: outcome.ms,
+        }
     }
 }
 
@@ -170,7 +240,12 @@ pub struct Router {
 impl Router {
     pub fn new(cfg: Arc<Config>, engine: Arc<dyn Engine>, store: Arc<Store>) -> Self {
         let n = cfg.scheduler.max_concurrency.max(1) as usize;
-        Self { cfg, engine, store, concurrency: Arc::new(Semaphore::new(n)) }
+        Self {
+            cfg,
+            engine,
+            store,
+            concurrency: Arc::new(Semaphore::new(n)),
+        }
     }
 
     /// 翻一段。这里是全部路由规则的落点。
@@ -186,7 +261,15 @@ impl Router {
         let key = cache_key("v1", text.trim());
         // ⑤ 缓存
         if let Some(zh) = self.store.cache_get(&key) {
-            return Verdict { zh: Some(zh), cached: true, skip: None, miss: None, engine: None, attempts: vec![], ms: 0 };
+            return Verdict {
+                zh: Some(zh),
+                cached: true,
+                skip: None,
+                miss: None,
+                engine: None,
+                attempts: vec![],
+                ms: 0,
+            };
         }
         // ④ 去重 + ⑥ 背压
         if self.cfg.scheduler.single_flight {
@@ -222,7 +305,11 @@ impl Router {
             },
             Role::Leader(tx) => {
                 let v = self.run_engine(key, text).await;
-                self.store.inflight.lock().expect("inflight lock poisoned").remove(key);
+                self.store
+                    .inflight
+                    .lock()
+                    .expect("inflight lock poisoned")
+                    .remove(key);
                 let _ = tx.send(Ok(v.clone()));
                 v
             }
@@ -235,7 +322,15 @@ impl Router {
         match outcome.zh.as_deref() {
             Some(zh) if !zh.trim().is_empty() => {
                 self.store.cache_put(key, "v1", zh, text);
-                Verdict { zh: Some(zh.to_owned()), cached: false, skip: None, miss: None, engine: outcome.engine.clone(), attempts: outcome.attempts.clone(), ms: outcome.ms }
+                Verdict {
+                    zh: Some(zh.to_owned()),
+                    cached: false,
+                    skip: None,
+                    miss: None,
+                    engine: outcome.engine.clone(),
+                    attempts: outcome.attempts.clone(),
+                    ms: outcome.ms,
+                }
             }
             _ => Verdict::miss(&outcome),
         }
@@ -248,7 +343,11 @@ impl Router {
 
     /// 排队等一个并发许可。
     pub async fn acquire(&self) -> tokio::sync::OwnedSemaphorePermit {
-        self.concurrency.clone().acquire_owned().await.expect("semaphore closed")
+        self.concurrency
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("semaphore closed")
     }
 }
 
@@ -257,6 +356,8 @@ pub fn check_plugin(name: &str) -> Result<(), String> {
     if name_is_valid(name) {
         Ok(())
     } else {
-        Err(format!("bad plugin name {name:?}: must match [a-z0-9][a-z0-9_-]{{0,31}}"))
+        Err(format!(
+            "bad plugin name {name:?}: must match [a-z0-9][a-z0-9_-]{{0,31}}"
+        ))
     }
 }

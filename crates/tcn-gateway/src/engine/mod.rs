@@ -59,14 +59,14 @@ struct Reply {
 impl Backend<'_> {
     async fn request(&self, masked: &str) -> Result<Reply, AttemptResult> {
         match self {
-            Backend::OpenAi(engine) => engine
-                .complete(masked)
-                .await
-                .map(|text| Reply { text, channel: None }),
-            Backend::Free(free) => free
-                .request(masked)
-                .await
-                .map(|r| Reply { text: r.text, channel: Some(r.channel) }),
+            Backend::OpenAi(engine) => engine.complete(masked).await.map(|text| Reply {
+                text,
+                channel: None,
+            }),
+            Backend::Free(free) => free.request(masked).await.map(|r| Reply {
+                text: r.text,
+                channel: Some(r.channel),
+            }),
         }
     }
 
@@ -130,10 +130,21 @@ impl Engines {
             let ms = started.elapsed().as_millis() as u64;
             match result {
                 Ok(zh) => {
-                    attempts.push(Attempt { engine: name.to_string(), ms, result: AttemptResult::Ok });
-                    return Outcome { zh: Some(zh), attempts };
+                    attempts.push(Attempt {
+                        engine: name.to_string(),
+                        ms,
+                        result: AttemptResult::Ok,
+                    });
+                    return Outcome {
+                        zh: Some(zh),
+                        attempts,
+                    };
                 }
-                Err(result) => attempts.push(Attempt { engine: name.to_string(), ms, result }),
+                Err(result) => attempts.push(Attempt {
+                    engine: name.to_string(),
+                    ms,
+                    result,
+                }),
             }
         }
         Outcome { zh: None, attempts }
@@ -142,7 +153,8 @@ impl Engines {
 
 /// 进程级共享 HTTP 客户端(连接复用)。构建失败极少见,退化为每次新建一个。
 pub(crate) fn http_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(reqwest::Client::new);
+    static CLIENT: std::sync::LazyLock<reqwest::Client> =
+        std::sync::LazyLock::new(reqwest::Client::new);
     &CLIENT
 }
 
@@ -170,15 +182,29 @@ pub fn engines_for(cfg: &crate::config::Config) -> Engines {
         if base_url.trim().is_empty() {
             return None;
         }
-        Some(OpenAi { base_url: base_url.to_owned(), model: model.to_owned(), api_key: api_key.to_owned(), timeout: seconds_or(timeout_s, 8.0) })
+        Some(OpenAi {
+            base_url: base_url.to_owned(),
+            model: model.to_owned(),
+            api_key: api_key.to_owned(),
+            timeout: seconds_or(timeout_s, 8.0),
+        })
     };
     Engines {
         openai: openai(&t.base_url, &t.model, &t.api_key, t.timeout_s),
-        fallback: openai(&t.fallback.base_url, &t.fallback.model, &t.fallback.api_key, t.timeout_s),
+        fallback: openai(
+            &t.fallback.base_url,
+            &t.fallback.model,
+            &t.fallback.api_key,
+            t.timeout_s,
+        ),
         free: t.free.then(|| Free::new(seconds_or(t.free_timeout_s, 8.0))),
     }
 }
 
 fn seconds_or(s: f64, default: f64) -> Duration {
-    if s.is_finite() && s > 0.0 { Duration::from_secs_f64(s) } else { Duration::from_secs_f64(default) }
+    if s.is_finite() && s > 0.0 {
+        Duration::from_secs_f64(s)
+    } else {
+        Duration::from_secs_f64(default)
+    }
 }

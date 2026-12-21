@@ -184,7 +184,10 @@ fn tokens_restored(src: &str, candidate: &str, tokens: &[(usize, String)]) -> bo
 }
 
 fn reject(reason: &'static str) -> GuardVerdict {
-    GuardVerdict { ok: false, reason: Some(reason) }
+    GuardVerdict {
+        ok: false,
+        reason: Some(reason),
+    }
 }
 
 /// 译文能不能进缓存、能不能返回给插件。只判定,不改写。
@@ -214,5 +217,8 @@ pub fn guard(src: &str, candidate: &str, tokens: &[(usize, String)]) -> GuardVer
     if !tokens_restored(src, &stripped, tokens) {
         return reject("placeholder_missing");
     }
-    GuardVerdict { ok: true, reason: None }
+    GuardVerdict {
+        ok: true,
+        reason: None,
+    }
 }

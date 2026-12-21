@@ -11,28 +11,30 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::{
+    Json, Router,
     extract::{Path as AxumPath, Query, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
-    Json, Router,
 };
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
 use crate::cache::Cache;
 use crate::config::Config;
 use crate::plugins::{Doctor, Plugin as PluginEntry, PluginState, Registry as PluginRegistry};
-use crate::records::{Attempt as RecordAttempt, Quality, Record, Recorder, Outcome, head_of, wants_head };
+use crate::records::{
+    Attempt as RecordAttempt, Outcome, Quality, Record, Recorder, head_of, wants_head,
+};
 use crate::registry::{self, Entry, Kind};
-use crate::router::{check_plugin, Router as Pipeline, Store, Verdict};
+use crate::router::{Router as Pipeline, Store, Verdict, check_plugin};
 use crate::semver::Version;
 
 /// 协议版本。**只在破坏性变更时**升:删字段、改语义。加字段、加端点不升。
@@ -68,15 +70,27 @@ pub struct AppState {
     started_at: Instant,
 }
 
-pub fn app_with(cfg: Arc<Config>, engine: Arc<dyn crate::router::Engine>, store: Arc<Store>) -> Router {
+pub fn app_with(
+    cfg: Arc<Config>,
+    engine: Arc<dyn crate::router::Engine>,
+    store: Arc<Store>,
+) -> Router {
     app_with_options(cfg, engine, store, AppOptions::default())
 }
 
-pub fn app_with_options(cfg: Arc<Config>, engine: Arc<dyn crate::router::Engine>, store: Arc<Store>, opts: AppOptions) -> Router {
+pub fn app_with_options(
+    cfg: Arc<Config>,
+    engine: Arc<dyn crate::router::Engine>,
+    store: Arc<Store>,
+    opts: AppOptions,
+) -> Router {
     let queue_max = cfg.scheduler.queue_max.max(0) as usize;
     let state = AppState {
         pipeline: Arc::new(RwLock::new(Arc::new(Pipeline::new(cfg, engine, store)))),
-        waiters: Arc::new(Waiters { n: AtomicUsize::new(0), max: AtomicUsize::new(queue_max) }),
+        waiters: Arc::new(Waiters {
+            n: AtomicUsize::new(0),
+            max: AtomicUsize::new(queue_max),
+        }),
         config_path: opts.config_path,
         plugins_dir: opts.plugins_dir,
         records: opts.records,
@@ -106,26 +120,44 @@ pub fn app_with_options(cfg: Arc<Config>, engine: Arc<dyn crate::router::Engine>
 
 /// 什么都不做的引擎链:没配模型、关掉免登录。给「还没配好」的空壳用。
 fn noop_engines() -> crate::engine::Engines {
-    crate::engine::Engines { openai: None, fallback: None, free: None }
+    crate::engine::Engines {
+        openai: None,
+        fallback: None,
+        free: None,
+    }
 }
 
 /// 页面脚本(Orca / WorkBuddy)跨源调网关。只开本机回环。
 fn cors_layer() -> tower_http::cors::CorsLayer {
     use tower_http::cors::AllowOrigin;
     tower_http::cors::CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(|o, _| o.as_bytes().starts_with(b"http://127.0.0.1") || o.as_bytes().starts_with(b"http://localhost")))
-        .allow_methods([axum::http::Method::POST, axum::http::Method::GET, axum::http::Method::OPTIONS])
+        .allow_origin(AllowOrigin::predicate(|o, _| {
+            o.as_bytes().starts_with(b"http://127.0.0.1")
+                || o.as_bytes().starts_with(b"http://localhost")
+        }))
+        .allow_methods([
+            axum::http::Method::POST,
+            axum::http::Method::GET,
+            axum::http::Method::OPTIONS,
+        ])
         .allow_headers([axum::http::header::CONTENT_TYPE])
 }
 
 /// 只有 `/healthz` 的空壳:给「还没配好」和契约测试的基线用。
 pub fn app() -> Router {
-    app_with(Arc::new(Config::default()), Arc::new(noop_engines()), Store::ephemeral())
+    app_with(
+        Arc::new(Config::default()),
+        Arc::new(noop_engines()),
+        Store::ephemeral(),
+    )
 }
 
 /// 相对路径的 `cache_path` / `records.dir` 相对配置文件所在目录解析。
 pub fn resolve_relative_paths(cfg: &mut Config, config_path: &Path) {
-    let base = config_path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let base = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     cfg.translator.cache_path = resolve_against(base, &cfg.translator.cache_path);
     cfg.records.dir = resolve_against(base, &cfg.records.dir);
 }
@@ -144,9 +176,18 @@ const UI_HTML: &str = include_str!("../ui/index.html");
 const UI_CSS: &str = include_str!("../ui/ui.css");
 const UI_JS: &str = include_str!("../ui/ui.js");
 
-fn no_store(body: &'static str, ct: &'static str) -> ([(header::HeaderName, &'static str); 2], &'static str) {
+fn no_store(
+    body: &'static str,
+    ct: &'static str,
+) -> ([(header::HeaderName, &'static str); 2], &'static str) {
     // 升级网关 = 换了界面,不能让浏览器拿着旧版本
-    ([(header::CACHE_CONTROL, "no-store"), (header::CONTENT_TYPE, ct)], body)
+    (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_TYPE, ct),
+        ],
+        body,
+    )
 }
 async fn ui_html() -> ([(header::HeaderName, &'static str); 2], &'static str) {
     no_store(UI_HTML, "text/html; charset=utf-8")
@@ -159,18 +200,28 @@ async fn ui_js() -> ([(header::HeaderName, &'static str); 2], &'static str) {
 }
 
 /// 按缓存键取「原文 → 译文」。记录页和读数卡靠它;记录本身不存内容。
-async fn records_text(State(state): State<AppState>, axum::extract::Path(key): axum::extract::Path<String>) -> Response {
+async fn records_text(
+    State(state): State<AppState>,
+    axum::extract::Path(key): axum::extract::Path<String>,
+) -> Response {
     let store = match state.pipeline.try_read() {
         Ok(p) => p.store.clone(),
         Err(_) => return internal("pipeline busy"),
     };
     match store.text(&key) {
         Some((src, zh)) => Json(json!({ "src": src, "zh": zh })).into_response(),
-        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "not in cache" }))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "not in cache" })),
+        )
+            .into_response(),
     }
 }
 
-async fn healthz() -> ([(header::HeaderName, &'static str); 1], Json<serde_json::Value>) {
+async fn healthz() -> (
+    [(header::HeaderName, &'static str); 1],
+    Json<serde_json::Value>,
+) {
     // 插件靠这个端点判断网关在不在、版本对不对 —— 绝不能被中间层缓存
     (
         [(header::CACHE_CONTROL, "no-store")],
@@ -200,11 +251,19 @@ struct BatchBody {
 }
 
 fn bad(msg: impl Into<String>) -> Response {
-    (StatusCode::BAD_REQUEST, Json(json!({ "error": msg.into() }))).into_response()
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": msg.into() })),
+    )
+        .into_response()
 }
 
 fn internal(msg: impl Into<String>) -> Response {
-    (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": msg.into() }))).into_response()
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": msg.into() })),
+    )
+        .into_response()
 }
 
 fn verdict_json(v: &Verdict, rid: &str) -> serde_json::Value {
@@ -224,13 +283,24 @@ fn verdict_json(v: &Verdict, rid: &str) -> serde_json::Value {
 }
 
 fn now_ts() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 /// 每次翻译(成功 / 跳过 / 失败)写一条记录。写失败只记日志。
 fn record_translation(state: &AppState, plugin: &str, rid: &str, text: &str, v: &Verdict) {
-    let Some(recorder) = &state.records else { return };
-    let engine = v.engine.clone().unwrap_or_else(|| if v.cached { "cache".into() } else { "none".into() });
+    let Some(recorder) = &state.records else {
+        return;
+    };
+    let engine = v.engine.clone().unwrap_or_else(|| {
+        if v.cached {
+            "cache".into()
+        } else {
+            "none".into()
+        }
+    });
     let mut record = Record {
         ts: now_ts(),
         rid: rid.to_owned(),
@@ -242,15 +312,26 @@ fn record_translation(state: &AppState, plugin: &str, rid: &str, text: &str, v: 
         quality: Quality {
             placeholders_ok: true,
             refusal: false,
-            changed: v.zh.as_deref().map(|zh| zh.trim() != text.trim()).unwrap_or(false),
+            changed: v
+                .zh
+                .as_deref()
+                .map(|zh| zh.trim() != text.trim())
+                .unwrap_or(false),
         },
         attempts: v
             .attempts
             .iter()
-            .map(|a| RecordAttempt { engine: a.engine.clone(), ms: a.ms, result: a.result.clone() })
+            .map(|a| RecordAttempt {
+                engine: a.engine.clone(),
+                ms: a.ms,
+                result: a.result.clone(),
+            })
             .collect(),
         // 和路由层同一个算法(router.rs 里缓存查的就是这个键),界面拿它去缓存库取原文 / 译文
-        cache_key: v.zh.as_ref().map(|_| crate::cache::cache_key("v1", text.trim())),
+        cache_key: v
+            .zh
+            .as_ref()
+            .map(|_| crate::cache::cache_key("v1", text.trim())),
         outcome: if let Some(r) = &v.skip {
             Outcome::Skip(r.as_str().to_owned())
         } else if let Some(m) = &v.miss {
@@ -269,14 +350,18 @@ fn record_translation(state: &AppState, plugin: &str, rid: &str, text: &str, v: 
 
 /// 背压:并发有位置就直接进;满了看队列 —— 队列也满就 429,否则排队等。
 /// 「队列长度」= 正在等并发许可的请求数,由 [`Waiters`] 数。
-async fn admit(state: &AppState) -> Result<(tokio::sync::OwnedSemaphorePermit, Arc<Pipeline>), Response> {
+async fn admit(
+    state: &AppState,
+) -> Result<(tokio::sync::OwnedSemaphorePermit, Arc<Pipeline>), Response> {
     let pipeline = state.pipeline.read().await.clone();
     // 快路径:并发许可直接有
     if let Some(p) = pipeline.try_acquire() {
         return Ok((p, pipeline));
     }
     // 慢路径:排队。队列满了拒绝。guard 在拿到许可后立刻释放(不跨 await 持有)。
-    let Some(guard) = state.waiters.enter() else { return Err(too_many()) };
+    let Some(guard) = state.waiters.enter() else {
+        return Err(too_many());
+    };
     let permit = pipeline.acquire().await;
     drop(guard);
     Ok((permit, pipeline))
@@ -305,11 +390,21 @@ impl Waiters {
 }
 
 fn too_many() -> Response {
-    (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "1")], Json(json!({ "error": "overloaded" }))).into_response()
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, "1")],
+        Json(json!({ "error": "overloaded" })),
+    )
+        .into_response()
 }
 
-async fn translate(State(state): State<AppState>, body: Result<Json<TranslateBody>, axum::extract::rejection::JsonRejection>) -> Response {
-    let Ok(Json(body)) = body else { return bad("invalid JSON body") };
+async fn translate(
+    State(state): State<AppState>,
+    body: Result<Json<TranslateBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return bad("invalid JSON body");
+    };
     if let Err(e) = check_plugin(&body.plugin) {
         return bad(e);
     }
@@ -328,24 +423,36 @@ async fn translate(State(state): State<AppState>, body: Result<Json<TranslateBod
     let v = pipeline.translate(&body.text).await;
     record_translation(&state, &body.plugin, &rid, &body.text, &v);
     if v.skip.as_ref() == Some(&crate::policy::SkipReason::TooLong) {
-        return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({ "error": "text too long" }))).into_response();
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "text too long" })),
+        )
+            .into_response();
     }
     Json(verdict_json(&v, &rid)).into_response()
 }
 
-async fn translate_batch(State(state): State<AppState>, body: Result<Json<BatchBody>, axum::extract::rejection::JsonRejection>) -> Response {
-    let Ok(Json(body)) = body else { return bad("invalid JSON body") };
+async fn translate_batch(
+    State(state): State<AppState>,
+    body: Result<Json<BatchBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return bad("invalid JSON body");
+    };
     if let Err(e) = check_plugin(&body.plugin) {
         return bad(e);
     }
     if let Some(rids) = &body.rids
-        && rids.len() != body.texts.len() {
-            return bad("rids must match texts in length");
-        }
+        && rids.len() != body.texts.len()
+    {
+        return bad("rids must match texts in length");
+    }
     let texts = body.texts;
-    let rids: Vec<String> = body
-        .rids
-        .unwrap_or_else(|| (0..texts.len()).map(|_| format!("gw-{}", crate::router::next_rid())).collect());
+    let rids: Vec<String> = body.rids.unwrap_or_else(|| {
+        (0..texts.len())
+            .map(|_| format!("gw-{}", crate::router::next_rid()))
+            .collect()
+    });
     let pipeline = state.pipeline.read().await.clone();
     // 并发处理,保持顺序
     let mut handles = Vec::with_capacity(texts.len());
@@ -358,7 +465,9 @@ async fn translate_batch(State(state): State<AppState>, body: Result<Json<BatchB
     }
     let mut items = Vec::with_capacity(handles.len());
     for (h, rid) in handles.into_iter().zip(rids) {
-        let (v, text) = h.await.unwrap_or_else(|_| (Verdict::internal_error(), String::new()));
+        let (v, text) = h
+            .await
+            .unwrap_or_else(|_| (Verdict::internal_error(), String::new()));
         record_translation(&state, &body.plugin, &rid, &text, &v);
         items.push(verdict_json(&v, &rid));
     }
@@ -379,12 +488,14 @@ fn config_version(cfg: &Config) -> Result<String, Response> {
 }
 
 fn masked_config(cfg: &Config) -> Result<Value, Response> {
-    let mut v = serde_json::to_value(cfg).map_err(|e| internal(format!("serialize config: {e}")))?;
+    let mut v =
+        serde_json::to_value(cfg).map_err(|e| internal(format!("serialize config: {e}")))?;
     for e in registry::entries() {
         if e.secret
-            && let Some(slot) = v.pointer_mut(&e.pointer) {
-                *slot = json!("***");
-            }
+            && let Some(slot) = v.pointer_mut(&e.pointer)
+        {
+            *slot = json!("***");
+        }
     }
     Ok(v)
 }
@@ -425,7 +536,10 @@ fn registry_json() -> Value {
 fn config_payload(cfg: &Config) -> Result<(String, Value), Response> {
     let version = config_version(cfg)?;
     let masked = masked_config(cfg)?;
-    Ok((version.clone(), json!({ "config": masked, "registry": registry_json(), "version": version })))
+    Ok((
+        version.clone(),
+        json!({ "config": masked, "registry": registry_json(), "version": version }),
+    ))
 }
 
 fn etag_header(version: &str) -> (header::HeaderName, String) {
@@ -438,9 +552,15 @@ async fn config_get(State(state): State<AppState>, headers: HeaderMap) -> Respon
         Ok(v) => v,
         Err(r) => return r,
     };
-    if let Some(inm) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+    if let Some(inm) = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+    {
         let trimmed = inm.trim();
-        let candidate = trimmed.strip_prefix("W/").unwrap_or(trimmed).trim_matches('"');
+        let candidate = trimmed
+            .strip_prefix("W/")
+            .unwrap_or(trimmed)
+            .trim_matches('"');
         if candidate == version || trimmed == "*" {
             return (StatusCode::NOT_MODIFIED, [etag_header(&version)]).into_response();
         }
@@ -461,7 +581,9 @@ fn validate_value(entry: &Entry, value: &Value) -> Result<String, String> {
             None => Err(format!("{key}: expected boolean")),
         },
         Kind::Number { min, max, .. } => {
-            let Some(n) = value.as_f64() else { return Err(format!("{key}: expected number")) };
+            let Some(n) = value.as_f64() else {
+                return Err(format!("{key}: expected number"));
+            };
             if !n.is_finite() || n < *min || n > *max {
                 return Err(format!("{key}: expected number in [{min}, {max}], got {n}"));
             }
@@ -472,8 +594,14 @@ fn validate_value(entry: &Entry, value: &Value) -> Result<String, String> {
             }
         }
         Kind::Choice(opts) => {
-            let expected = opts.iter().map(|o| o.value.as_str()).collect::<Vec<_>>().join(" | ");
-            let Some(s) = value.as_str() else { return Err(format!("{key}: expected one of {expected}")) };
+            let expected = opts
+                .iter()
+                .map(|o| o.value.as_str())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let Some(s) = value.as_str() else {
+                return Err(format!("{key}: expected one of {expected}"));
+            };
             if !opts.iter().any(|o| o.value == s) {
                 return Err(format!("{key}: expected one of {expected}, got {s:?}"));
             }
@@ -539,11 +667,128 @@ fn rewrite_config_lines(text: &str, updates: &[(String, String)]) -> Result<Stri
             out.push_str(raw);
         }
     }
-    if !remaining.is_empty() {
-        let keys: Vec<&str> = remaining.into_iter().collect();
-        return Err(format!("config file has no line for: {}", keys.join(", ")));
+    let missing: Vec<(String, String)> = updates
+        .iter()
+        .filter(|(p, _)| !written.contains(p))
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Ok(out);
+    }
+    // 文件里没有的键:加进对应的段(段不存在就建)。用户手写最小配置时,界面上别的开关不能是摆设。
+    insert_missing(&out, &missing)
+}
+
+/// 把文件里没有的键加进配置文本。同一个段的键放一起;嵌套段逐层建。
+fn insert_missing(text: &str, missing: &[(String, String)]) -> Result<String, String> {
+    let mut by_section: BTreeMap<Vec<String>, Vec<(String, String)>> = BTreeMap::new();
+    for (ptr, val) in missing {
+        let parts: Vec<String> = ptr
+            .trim_start_matches('/')
+            .split('/')
+            .map(str::to_owned)
+            .collect();
+        if parts.len() < 2 {
+            return Err(format!("bad pointer {ptr:?}"));
+        }
+        let key = parts[parts.len() - 1].clone();
+        by_section
+            .entry(parts[..parts.len() - 1].to_vec())
+            .or_default()
+            .push((key, val.clone()));
+    }
+    let mut out = text.to_owned();
+    for (section, kvs) in by_section {
+        // 段(以及它的每一层父段)不存在就建。缩进 = 深度 × 2;根对象的子段深度是 1。
+        for depth in 1..=section.len() {
+            if !section_exists(&out, &section[..depth]) {
+                let ind = "  ".repeat(depth);
+                // 新建的段后面要带逗号:它和后面的键之间需要分隔
+                let block = format!("\n{ind}{}: {{\n{ind}}},\n", section[depth - 1]);
+                out = insert_before_close(&out, &section[..depth - 1], &block)?;
+            }
+        }
+        let ind = "  ".repeat(section.len() + 1);
+        let block: String = kvs
+            .iter()
+            .map(|(k, v)| format!("{ind}{k}: {v},\n"))
+            .collect();
+        out = insert_before_close(&out, &section, &block)?;
     }
     Ok(out)
+}
+
+/// 把 `block` 插在 `path` 段的闭合 `}` 之前。`path` 为空 = 根对象。
+///
+/// 一行一行数花括号的收支:`key: {` 开一段,`}` 关一段,`key: { … },` 这种单行写法开又关。
+/// 只认结构,跳过注释和字符串里的花括号。
+fn insert_before_close(text: &str, path: &[String], block: &str) -> Result<String, String> {
+    let mut stack: Vec<String> = Vec::new();
+    let mut off = 0usize;
+    for raw in text.split_inclusive('\n') {
+        if close_offset_for(raw, &mut stack, path).is_some() {
+            // 插在这一整行之前(不是 `}` 字符之前):`}` 可能和别的键在同一行,接在后面会挤成一行
+            let mut out = String::with_capacity(text.len() + block.len());
+            out.push_str(&text[..off]);
+            out.push_str(block);
+            out.push_str(&text[off..]);
+            return Ok(out);
+        }
+        off += raw.len();
+    }
+    // 多数是紧凑写法( 全在一行):没法可靠地往段里插行。不假装支持 —— 给出出路。
+    Err("config file has no line for this key and is written too compactly to add one; run `tcn-gateway --write-defaults <new-file>`, copy your values over, and restart".into())
+}
+
+/// 扫一行,更新 `stack`。如果这一行里有「关闭 `path` 段的那个 `}`」,返回它在行内的字节偏移。
+fn close_offset_for(line: &str, stack: &mut Vec<String>, path: &[String]) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_str: Option<u8> = None;
+    let mut pending_key: Option<String> = None; // 刚看到 `key:`,等它后面的 `{`
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                in_str = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            in_str = Some(b);
+        } else if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break; // 行注释,后面不算
+        } else if b == b'{' {
+            // 根对象是裸 `{`,没有键名 → 栈底永远是 ""。所以「开着的是 path 段」= stack[1..] == path
+            stack.push(pending_key.take().unwrap_or_default());
+        } else if b == b'}' {
+            if stack.len() == path.len() + 1 && stack[1..] == *path {
+                return Some(i);
+            }
+            stack.pop();
+        } else if b == b':' && pending_key.is_none() && stack.len() <= path.len() {
+            // 只在可能相关的层记键名;键名本身由上面的 `{` 消费
+            let start = bytes[..i]
+                .iter()
+                .rposition(|c| {
+                    !(c.is_ascii_alphanumeric() || *c == b'_' || *c == b'-' || *c == b'$')
+                })
+                .map(|p| p + 1)
+                .unwrap_or(0);
+            pending_key = Some(line[start..i].trim().trim_matches('"').to_owned());
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 段在不在。
+fn section_exists(text: &str, path: &[String]) -> bool {
+    let mut stack = Vec::new();
+    text.split_inclusive('\n')
+        .any(|l| close_offset_for(l, &mut stack, path).is_some())
 }
 
 fn find_key_colon(trimmed: &str) -> Option<usize> {
@@ -579,8 +824,14 @@ fn find_key_colon(trimmed: &str) -> Option<usize> {
 
 fn parse_key(raw: &str) -> String {
     let k = raw.trim();
-    let k = k.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(k);
-    let k = k.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(k);
+    let k = k
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(k);
+    let k = k
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .unwrap_or(k);
     k.to_string()
 }
 
@@ -625,8 +876,13 @@ fn find_value_end(line: &str, start: usize) -> usize {
     end
 }
 
-async fn config_patch(State(state): State<AppState>, body: Result<Json<ConfigPatchBody>, axum::extract::rejection::JsonRejection>) -> Response {
-    let Ok(Json(body)) = body else { return bad("invalid JSON body") };
+async fn config_patch(
+    State(state): State<AppState>,
+    body: Result<Json<ConfigPatchBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return bad("invalid JSON body");
+    };
     let entries = registry::entries();
     let unknown: Vec<&str> = body
         .set
@@ -639,7 +895,9 @@ async fn config_patch(State(state): State<AppState>, body: Result<Json<ConfigPat
     }
     let mut updates: Vec<(String, String)> = Vec::new();
     for (key, value) in &body.set {
-        let Some(entry) = entries.iter().find(|e| &e.key == key) else { continue };
+        let Some(entry) = entries.iter().find(|e| &e.key == key) else {
+            continue;
+        };
         if entry.secret && value.as_str() == Some("***") {
             continue;
         }
@@ -650,7 +908,11 @@ async fn config_patch(State(state): State<AppState>, body: Result<Json<ConfigPat
     }
 
     let Some(path) = state.config_path.clone() else {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "config path not configured" }))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "config path not configured" })),
+        )
+            .into_response();
     };
     if !path.is_file() {
         return bad("config file not found");
@@ -685,7 +947,10 @@ async fn config_patch(State(state): State<AppState>, body: Result<Json<ConfigPat
     };
     resolve_relative_paths(&mut new_cfg, &path);
     let new_cfg = Arc::new(new_cfg);
-    state.waiters.max.store(new_cfg.scheduler.queue_max.max(0) as usize, Ordering::SeqCst);
+    state.waiters.max.store(
+        new_cfg.scheduler.queue_max.max(0) as usize,
+        Ordering::SeqCst,
+    );
     {
         let old = state.pipeline.read().await.clone();
         // 改了引擎配置(translator.*)才重建引擎;只改策略 / 显示不碰它
@@ -706,7 +971,8 @@ async fn config_patch(State(state): State<AppState>, body: Result<Json<ConfigPat
 // ===== 管理端点:/plugins =====
 
 fn gateway_version() -> Result<Version, Response> {
-    crate::semver::parse(env!("CARGO_PKG_VERSION")).map_err(|e| internal(format!("bad gateway version: {e}")))
+    crate::semver::parse(env!("CARGO_PKG_VERSION"))
+        .map_err(|e| internal(format!("bad gateway version: {e}")))
 }
 
 fn plugin_json(p: &PluginEntry, reg: &PluginRegistry, gw: &Version) -> Value {
@@ -735,7 +1001,11 @@ fn plugin_json(p: &PluginEntry, reg: &PluginRegistry, gw: &Version) -> Value {
 fn plugins_json(reg: &PluginRegistry) -> Result<Value, Response> {
     let gw = gateway_version()?;
     let doctor = Doctor::of(reg, &gw, PROTOCOL);
-    let plugins: Vec<Value> = reg.plugins().iter().map(|p| plugin_json(p, reg, &gw)).collect();
+    let plugins: Vec<Value> = reg
+        .plugins()
+        .iter()
+        .map(|p| plugin_json(p, reg, &gw))
+        .collect();
     Ok(json!({
         "gateway": { "version": env!("CARGO_PKG_VERSION"), "protocol": PROTOCOL },
         "plugins": plugins,
@@ -778,16 +1048,26 @@ async fn plugins_patch(
     AxumPath(name): AxumPath<String>,
     body: Result<Json<PluginPatchBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
-    let Ok(Json(body)) = body else { return bad("invalid JSON body") };
+    let Ok(Json(body)) = body else {
+        return bad("invalid JSON body");
+    };
     let Some(dir) = &state.plugins_dir else {
-        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": "plugins dir not configured" }))).into_response();
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "plugins dir not configured" })),
+        )
+            .into_response();
     };
     let mut reg = match PluginRegistry::scan(dir) {
         Ok(r) => r,
         Err(e) => return internal(format!("scan plugins: {e}")),
     };
     if !reg.plugins().iter().any(|p| p.name() == name) {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": format!("unknown plugin {name:?}") }))).into_response();
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("unknown plugin {name:?}") })),
+        )
+            .into_response();
     }
     if let Err(e) = reg.set_enabled(&name, body.enabled) {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": e }))).into_response();
@@ -801,7 +1081,11 @@ async fn plugins_patch(
     };
     match reg.plugins().iter().find(|p| p.name() == name) {
         Some(p) => Json(plugin_json(p, &reg, &gw)).into_response(),
-        None => (StatusCode::NOT_FOUND, Json(json!({ "error": format!("unknown plugin {name:?}") }))).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("unknown plugin {name:?}") })),
+        )
+            .into_response(),
     }
 }
 
@@ -825,12 +1109,18 @@ struct SearchQuery {
 fn parse_limit(raw: Option<&str>, default: usize, max: usize) -> Result<usize, String> {
     match raw {
         None | Some("") => Ok(default),
-        Some(s) => s.parse::<usize>().map(|n| n.min(max)).map_err(|_| format!("invalid limit {s:?}")),
+        Some(s) => s
+            .parse::<usize>()
+            .map(|n| n.min(max))
+            .map_err(|_| format!("invalid limit {s:?}")),
     }
 }
 
 fn records_unavailable_reason(state: &AppState) -> String {
-    state.records_unavailable.clone().unwrap_or_else(|| "records not available".to_string())
+    state
+        .records_unavailable
+        .clone()
+        .unwrap_or_else(|| "records not available".to_string())
 }
 
 async fn records_get(State(state): State<AppState>, Query(q): Query<RecordsQuery>) -> Response {
@@ -884,7 +1174,33 @@ async fn records_get(State(state): State<AppState>, Query(q): Query<RecordsQuery
             }
         }
     };
-    Json(json!({ "records": records, "total": total, "by_plugin": by_plugin })).into_response()
+    let wants_text = matches!(q.with_text.as_deref(), Some("1") | Some("true"));
+    let rows: Vec<Value> = if wants_text {
+        let store = state.pipeline.try_read().map(|p| p.store.clone()).ok();
+        records
+            .into_iter()
+            .map(|r| {
+                let mut v = serde_json::to_value(&r).unwrap_or(Value::Null);
+                let text = r
+                    .cache_key
+                    .as_deref()
+                    .and_then(|k| store.as_ref().and_then(|s| s.text(k)));
+                if let Some((src, zh)) = text {
+                    v["src"] = json!(src);
+                    v["zh"] = json!(zh);
+                } else if let Some(h) = &r.src_head {
+                    v["src"] = json!(h);
+                }
+                v
+            })
+            .collect()
+    } else {
+        records
+            .into_iter()
+            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
+            .collect()
+    };
+    Json(json!({ "records": rows, "total": total, "by_plugin": by_plugin })).into_response()
 }
 
 async fn records_search(State(state): State<AppState>, Query(q): Query<SearchQuery>) -> Response {
@@ -897,11 +1213,54 @@ async fn records_search(State(state): State<AppState>, Query(q): Query<SearchQue
         Err(e) => return bad(e),
     };
     let Some(recorder) = &state.records else {
-        return Json(json!({ "hits": [], "unavailable": records_unavailable_reason(&state) })).into_response();
+        return Json(json!({ "hits": [], "unavailable": records_unavailable_reason(&state) }))
+            .into_response();
     };
-    match recorder.search(query, limit) {
-        Ok(hits) => Json(json!({ "hits": hits })).into_response(),
-        Err(e) => Json(json!({ "hits": [], "unavailable": format!("read records: {e}") })).into_response(),
+    // 记录里不存原文和译文(契约),所以「按原文 / 译文搜」要先查缓存库,拿到键再反查记录。
+    // 元数据(插件 / 引擎 / rid)照常在记录里搜。两条路取并集。
+    let store = state.pipeline.try_read().map(|p| p.store.clone()).ok();
+    let keys: std::collections::BTreeSet<String> = store
+        .as_ref()
+        .map(|s| s.search_keys(query, limit.max(64)).into_iter().collect())
+        .unwrap_or_default();
+    match recorder.search("", usize::MAX) {
+        Ok(all) => {
+            let needle = query.to_lowercase();
+            let mut hits: Vec<Value> = all
+                .into_iter()
+                .filter(|r| {
+                    let meta = [&r.rid, &r.plugin, &r.engine]
+                        .iter()
+                        .any(|f| f.to_lowercase().contains(&needle));
+                    let in_cache = r.cache_key.as_deref().is_some_and(|k| keys.contains(k));
+                    let head = r
+                        .src_head
+                        .as_deref()
+                        .is_some_and(|h| h.to_lowercase().contains(&needle));
+                    meta || in_cache || head
+                })
+                .take(limit)
+                .map(|r| {
+                    let mut v = serde_json::to_value(&r).unwrap_or(Value::Null);
+                    if let Some((src, zh)) = r
+                        .cache_key
+                        .as_deref()
+                        .and_then(|k| store.as_ref().and_then(|s| s.text(k)))
+                    {
+                        v["src"] = json!(src);
+                        v["zh"] = json!(zh);
+                    } else if let Some(h) = &r.src_head {
+                        v["src"] = json!(h);
+                    }
+                    v
+                })
+                .collect();
+            hits.reverse(); // 新的在前
+            Json(json!({ "hits": hits })).into_response()
+        }
+        Err(e) => {
+            Json(json!({ "hits": [], "unavailable": format!("read records: {e}") })).into_response()
+        }
     }
 }
 
@@ -926,18 +1285,25 @@ async fn status(State(state): State<AppState>) -> Response {
                 json!({ "ts": rec.ts, "rid": rec.rid, "plugin": rec.plugin, "engine": rec.engine, "ms": rec.ms,
                         "cached": rec.cached, "outcome": rec.outcome, "src": src, "zh": zh })
             }).unwrap_or(Value::Null);
-            (json!({
-                "total": total,
-                "translated": s.translated(),
-                "skipped": s.skipped,
-                "missed": s.missed,
-                "cached": s.cached,
-                "hit_rate": s.hit_rate(),
-                "p50_ms": if total > 0 { json!(s.p50_ms) } else { Value::Null },
-                "p95_ms": if total > 0 { json!(s.p95_ms) } else { Value::Null },
-            }), last)
+            (
+                json!({
+                    "total": total,
+                    "translated": s.translated(),
+                    "skipped": s.skipped,
+                    "missed": s.missed,
+                    "cached": s.cached,
+                    "translated_fresh": s.translated_fresh,
+                    "hit_rate": s.hit_rate(),
+                    "p50_ms": if s.translated_fresh > 0 { json!(s.p50_ms) } else { Value::Null },
+                    "p95_ms": if s.translated_fresh > 0 { json!(s.p95_ms) } else { Value::Null },
+                }),
+                last,
+            )
         }
-        None => (json!({ "total": 0, "translated": 0, "skipped": 0, "missed": 0, "cached": 0, "hit_rate": 0.0, "p50_ms": Value::Null, "p95_ms": Value::Null }), Value::Null),
+        None => (
+            json!({ "total": 0, "translated": 0, "skipped": 0, "missed": 0, "cached": 0, "hit_rate": 0.0, "p50_ms": Value::Null, "p95_ms": Value::Null }),
+            Value::Null,
+        ),
     };
 
     let (plugins_dir, plugin_counts) = match &state.plugins_dir {

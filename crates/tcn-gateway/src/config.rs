@@ -23,7 +23,11 @@ pub enum ConfigError {
     /// 读文件失败(文件不存在不算,那里返回全默认)。
     Io(std::io::Error),
     /// 语法 / 结构错误,带一基的行列号。
-    Parse { line: usize, column: usize, message: String },
+    Parse {
+        line: usize,
+        column: usize,
+        message: String,
+    },
     /// 解析器没给位置的错误(例如类型不匹配)。
     Deserialize(String),
 }
@@ -32,8 +36,15 @@ impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ConfigError::Io(e) => write!(f, "config io error: {e}"),
-            ConfigError::Parse { line, column, message } => {
-                write!(f, "config syntax error at line {line}, column {column}: {message}")
+            ConfigError::Parse {
+                line,
+                column,
+                message,
+            } => {
+                write!(
+                    f,
+                    "config syntax error at line {line}, column {column}: {message}"
+                )
             }
             ConfigError::Deserialize(message) => write!(f, "config error: {message}"),
         }
@@ -53,7 +64,11 @@ impl From<json5::Error> for ConfigError {
     fn from(err: json5::Error) -> Self {
         match err {
             json5::Error::Message { msg, location } => match location {
-                Some(loc) => ConfigError::Parse { line: loc.line, column: loc.column, message: msg },
+                Some(loc) => ConfigError::Parse {
+                    line: loc.line,
+                    column: loc.column,
+                    message: msg,
+                },
                 None => ConfigError::Deserialize(msg),
             },
         }
@@ -181,7 +196,10 @@ pub struct Records {
 
 pub fn defaults() -> Config {
     Config {
-        gateway: Gateway { host: "127.0.0.1".to_string(), port: 18080 },
+        gateway: Gateway {
+            host: "127.0.0.1".to_string(),
+            port: 18080,
+        },
         display: Display {
             mode: Mode::Bilingual,
             style: Style::Card,
@@ -206,7 +224,11 @@ pub fn defaults() -> Config {
             free_timeout_s: 8.0,
             cache_ttl_days: 30.0,
             cache_path: "data/translate-cache.db".to_string(),
-            fallback: Fallback { base_url: String::new(), model: String::new(), api_key: String::new() },
+            fallback: Fallback {
+                base_url: String::new(),
+                model: String::new(),
+                api_key: String::new(),
+            },
         },
         records: Records {
             dir: "records".to_string(),
@@ -316,10 +338,26 @@ impl RawConfig {
                 port: self.gateway.port.unwrap_or(d.gateway.port),
             },
             display: Display {
-                mode: self.display.mode.as_deref().map(Mode::parse).unwrap_or(d.display.mode),
-                style: self.display.style.as_deref().map(Style::parse).unwrap_or(d.display.style),
-                translate_code: self.display.translate_code.unwrap_or(d.display.translate_code),
-                translate_thinking: self.display.translate_thinking.unwrap_or(d.display.translate_thinking),
+                mode: self
+                    .display
+                    .mode
+                    .as_deref()
+                    .map(Mode::parse)
+                    .unwrap_or(d.display.mode),
+                style: self
+                    .display
+                    .style
+                    .as_deref()
+                    .map(Style::parse)
+                    .unwrap_or(d.display.style),
+                translate_code: self
+                    .display
+                    .translate_code
+                    .unwrap_or(d.display.translate_code),
+                translate_thinking: self
+                    .display
+                    .translate_thinking
+                    .unwrap_or(d.display.translate_thinking),
                 max_chars: self.display.max_chars.unwrap_or(d.display.max_chars),
             },
             policy: Policy {
@@ -327,19 +365,34 @@ impl RawConfig {
                 min_words: self.policy.min_words.unwrap_or(d.policy.min_words),
                 han_run: self.policy.han_run.unwrap_or(d.policy.han_run),
                 word_run: self.policy.word_run.unwrap_or(d.policy.word_run),
-                request_timeout_s: self.policy.request_timeout_s.unwrap_or(d.policy.request_timeout_s),
-                element_min_chars: self.policy.element_min_chars.unwrap_or(d.policy.element_min_chars),
+                request_timeout_s: self
+                    .policy
+                    .request_timeout_s
+                    .unwrap_or(d.policy.request_timeout_s),
+                element_min_chars: self
+                    .policy
+                    .element_min_chars
+                    .unwrap_or(d.policy.element_min_chars),
                 max_chars: self.policy.max_chars.unwrap_or(d.policy.max_chars),
             },
             scheduler: Scheduler {
-                max_concurrency: self.scheduler.max_concurrency.unwrap_or(d.scheduler.max_concurrency),
+                max_concurrency: self
+                    .scheduler
+                    .max_concurrency
+                    .unwrap_or(d.scheduler.max_concurrency),
                 max_inflight_per_plugin: self
                     .scheduler
                     .max_inflight_per_plugin
                     .unwrap_or(d.scheduler.max_inflight_per_plugin),
                 queue_max: self.scheduler.queue_max.unwrap_or(d.scheduler.queue_max),
-                debounce_ms: self.scheduler.debounce_ms.unwrap_or(d.scheduler.debounce_ms),
-                single_flight: self.scheduler.single_flight.unwrap_or(d.scheduler.single_flight),
+                debounce_ms: self
+                    .scheduler
+                    .debounce_ms
+                    .unwrap_or(d.scheduler.debounce_ms),
+                single_flight: self
+                    .scheduler
+                    .single_flight
+                    .unwrap_or(d.scheduler.single_flight),
             },
             translator: Translator {
                 base_url: self.translator.base_url.unwrap_or(d.translator.base_url),
@@ -347,13 +400,34 @@ impl RawConfig {
                 api_key: self.translator.api_key.unwrap_or(d.translator.api_key),
                 timeout_s: self.translator.timeout_s.unwrap_or(d.translator.timeout_s),
                 free: self.translator.free.unwrap_or(d.translator.free),
-                free_timeout_s: self.translator.free_timeout_s.unwrap_or(d.translator.free_timeout_s),
-                cache_ttl_days: self.translator.cache_ttl_days.unwrap_or(d.translator.cache_ttl_days),
-                cache_path: self.translator.cache_path.unwrap_or(d.translator.cache_path),
+                free_timeout_s: self
+                    .translator
+                    .free_timeout_s
+                    .unwrap_or(d.translator.free_timeout_s),
+                cache_ttl_days: self
+                    .translator
+                    .cache_ttl_days
+                    .unwrap_or(d.translator.cache_ttl_days),
+                cache_path: self
+                    .translator
+                    .cache_path
+                    .unwrap_or(d.translator.cache_path),
                 fallback: Fallback {
-                    base_url: self.translator.fallback.base_url.unwrap_or(d.translator.fallback.base_url),
-                    model: self.translator.fallback.model.unwrap_or(d.translator.fallback.model),
-                    api_key: self.translator.fallback.api_key.unwrap_or(d.translator.fallback.api_key),
+                    base_url: self
+                        .translator
+                        .fallback
+                        .base_url
+                        .unwrap_or(d.translator.fallback.base_url),
+                    model: self
+                        .translator
+                        .fallback
+                        .model
+                        .unwrap_or(d.translator.fallback.model),
+                    api_key: self
+                        .translator
+                        .fallback
+                        .api_key
+                        .unwrap_or(d.translator.fallback.api_key),
                 },
             },
             records: Records {
@@ -410,7 +484,10 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         errs.push("gateway.host: must not be empty".to_string());
     }
     if !(1..=65535).contains(&cfg.gateway.port) {
-        errs.push(format!("gateway.port: must be in 1..=65535, got {}", cfg.gateway.port));
+        errs.push(format!(
+            "gateway.port: must be in 1..=65535, got {}",
+            cfg.gateway.port
+        ));
     }
 
     if cfg.display.mode == Mode::Invalid {
@@ -420,7 +497,10 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         errs.push("display.style: invalid value (expected card | inline | compact)".to_string());
     }
     if !(1..=100_000).contains(&cfg.display.max_chars) {
-        errs.push(format!("display.max_chars: must be in 1..=100000, got {}", cfg.display.max_chars));
+        errs.push(format!(
+            "display.max_chars: must be in 1..=100000, got {}",
+            cfg.display.max_chars
+        ));
     }
 
     if cfg.policy.min_chars == 0 {
@@ -436,13 +516,19 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         errs.push("policy.word_run: must be >= 1".to_string());
     }
     if !cfg.policy.request_timeout_s.is_finite() || cfg.policy.request_timeout_s <= 0.0 {
-        errs.push(format!("policy.request_timeout_s: must be > 0, got {}", cfg.policy.request_timeout_s));
+        errs.push(format!(
+            "policy.request_timeout_s: must be > 0, got {}",
+            cfg.policy.request_timeout_s
+        ));
     }
     if cfg.policy.element_min_chars == 0 {
         errs.push("policy.element_min_chars: must be >= 1".to_string());
     }
     if !(1..=100_000).contains(&cfg.policy.max_chars) {
-        errs.push(format!("policy.max_chars: must be in 1..=100000, got {}", cfg.policy.max_chars));
+        errs.push(format!(
+            "policy.max_chars: must be in 1..=100000, got {}",
+            cfg.policy.max_chars
+        ));
     }
 
     if !(1..=1024).contains(&cfg.scheduler.max_concurrency) {
@@ -458,14 +544,26 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         ));
     }
     if !(1..=65_536).contains(&cfg.scheduler.queue_max) {
-        errs.push(format!("scheduler.queue_max: must be in 1..=65536, got {}", cfg.scheduler.queue_max));
+        errs.push(format!(
+            "scheduler.queue_max: must be in 1..=65536, got {}",
+            cfg.scheduler.queue_max
+        ));
     }
     if !(0..=60_000).contains(&cfg.scheduler.debounce_ms) {
-        errs.push(format!("scheduler.debounce_ms: must be in 0..=60000, got {}", cfg.scheduler.debounce_ms));
+        errs.push(format!(
+            "scheduler.debounce_ms: must be in 0..=60000, got {}",
+            cfg.scheduler.debounce_ms
+        ));
     }
 
-    if !cfg.translator.timeout_s.is_finite() || cfg.translator.timeout_s <= 0.0 || cfg.translator.timeout_s > 300.0 {
-        errs.push(format!("translator.timeout_s: must be in (0, 300], got {}", cfg.translator.timeout_s));
+    if !cfg.translator.timeout_s.is_finite()
+        || cfg.translator.timeout_s <= 0.0
+        || cfg.translator.timeout_s > 300.0
+    {
+        errs.push(format!(
+            "translator.timeout_s: must be in (0, 300], got {}",
+            cfg.translator.timeout_s
+        ));
     }
     if !cfg.translator.free_timeout_s.is_finite()
         || cfg.translator.free_timeout_s <= 0.0
@@ -492,17 +590,26 @@ pub fn validate(cfg: &Config) -> Vec<String> {
     if cfg.records.dir.trim().is_empty() {
         errs.push("records.dir: must not be empty".to_string());
     }
-    if !matches!(cfg.records.level.as_str(), "debug" | "info" | "warning" | "error") {
+    if !matches!(
+        cfg.records.level.as_str(),
+        "debug" | "info" | "warning" | "error"
+    ) {
         errs.push(format!(
             "records.level: invalid value {:?} (expected debug | info | warning | error)",
             cfg.records.level
         ));
     }
     if !(1..=(1 << 30)).contains(&cfg.records.max_bytes) {
-        errs.push(format!("records.max_bytes: must be in 1..=1073741824, got {}", cfg.records.max_bytes));
+        errs.push(format!(
+            "records.max_bytes: must be in 1..=1073741824, got {}",
+            cfg.records.max_bytes
+        ));
     }
     if !(0..=100).contains(&cfg.records.backup_count) {
-        errs.push(format!("records.backup_count: must be in 0..=100, got {}", cfg.records.backup_count));
+        errs.push(format!(
+            "records.backup_count: must be in 0..=100, got {}",
+            cfg.records.backup_count
+        ));
     }
 
     errs

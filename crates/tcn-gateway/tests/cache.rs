@@ -2,8 +2,8 @@
 
 use std::path::PathBuf;
 
-use tcn_gateway::cache_key;
 use tcn_gateway::Cache;
+use tcn_gateway::cache_key;
 
 fn tmp_db(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("tcn-cache-test-{}-{}", std::process::id(), tag));
@@ -17,8 +17,17 @@ fn put_then_get_roundtrip() {
     let c = Cache::open(&db, 30.0).expect("open");
     let k = cache_key("free", "A sentence long enough to be cached here.");
     assert_eq!(c.get(&k).expect("get"), None, "空缓存:查不到");
-    c.put(&k, "free", "一句足够长、可以缓存的话。", "A sentence long enough to be cached here.").expect("put");
-    assert_eq!(c.get(&k).expect("get").as_deref(), Some("一句足够长、可以缓存的话。"));
+    c.put(
+        &k,
+        "free",
+        "一句足够长、可以缓存的话。",
+        "A sentence long enough to be cached here.",
+    )
+    .expect("put");
+    assert_eq!(
+        c.get(&k).expect("get").as_deref(),
+        Some("一句足够长、可以缓存的话。")
+    );
 }
 
 #[test]
@@ -29,10 +38,14 @@ fn same_text_same_key_hits_across_instances() {
     let k = cache_key("free", text);
     {
         let c = Cache::open(&db, 30.0).expect("open");
-        c.put(&k, "free", "构建完成,所有检查都通过了。", text).expect("put");
+        c.put(&k, "free", "构建完成,所有检查都通过了。", text)
+            .expect("put");
     }
     let c2 = Cache::open(&db, 30.0).expect("reopen");
-    assert_eq!(c2.get(&k).expect("get").as_deref(), Some("构建完成,所有检查都通过了。"));
+    assert_eq!(
+        c2.get(&k).expect("get").as_deref(),
+        Some("构建完成,所有检查都通过了。")
+    );
 }
 
 #[test]
@@ -54,9 +67,16 @@ fn expired_entries_are_not_returned() {
     let db = tmp_db("expire");
     let c = Cache::open(&db, 30.0).expect("open");
     let k = cache_key("free", "An old entry that should expire after its ttl.");
-    c.put(&k, "free", "旧条目。", "An old entry that should expire after its ttl.").expect("put");
+    c.put(
+        &k,
+        "free",
+        "旧条目。",
+        "An old entry that should expire after its ttl.",
+    )
+    .expect("put");
     // 把 created 改到 31 天前
-    c.conn_execute_for_test("UPDATE cache SET created = created - 31 * 86400").expect("age");
+    c.conn_execute_for_test("UPDATE cache SET created = created - 31 * 86400")
+        .expect("age");
     assert_eq!(c.get(&k).expect("get"), None, "过期条目不该返回");
     assert_eq!(c.count().expect("count"), 0, "过期条目不计入有效数");
     assert_eq!(c.prune().expect("prune"), 1, "prune 清掉过期条目");
@@ -67,17 +87,42 @@ fn expired_entries_are_not_returned() {
 fn search_finds_in_source_and_translation() {
     let db = tmp_db("search");
     let c = Cache::open(&db, 30.0).expect("open");
-    let k1 = cache_key("free", "Run the browser check on a real page before committing.");
-    let k2 = cache_key("free", "The cache is keyed by the SHA-256 of the source text.");
-    c.put(&k1, "free", "提交前先在真实页面上跑浏览器检查。", "Run the browser check on a real page before committing.").expect("put");
-    c.put(&k2, "free", "缓存以原文的 SHA-256 为键。", "The cache is keyed by the SHA-256 of the source text.").expect("put");
+    let k1 = cache_key(
+        "free",
+        "Run the browser check on a real page before committing.",
+    );
+    let k2 = cache_key(
+        "free",
+        "The cache is keyed by the SHA-256 of the source text.",
+    );
+    c.put(
+        &k1,
+        "free",
+        "提交前先在真实页面上跑浏览器检查。",
+        "Run the browser check on a real page before committing.",
+    )
+    .expect("put");
+    c.put(
+        &k2,
+        "free",
+        "缓存以原文的 SHA-256 为键。",
+        "The cache is keyed by the SHA-256 of the source text.",
+    )
+    .expect("put");
     let en = c.search("browser", 20).expect("search");
     assert_eq!(en.len(), 1);
     assert_eq!(en[0].1, "提交前先在真实页面上跑浏览器检查。");
     let zh = c.search("浏览器", 20).expect("search");
     assert_eq!(zh.len(), 1, "中文关键词在译文里也能找到");
-    assert!(c.search("sha-256", 20).expect("search").len() == 1, "不分大小写");
-    assert!(c.search("nothing-matches-this", 20).expect("search").is_empty());
+    assert!(
+        c.search("sha-256", 20).expect("search").len() == 1,
+        "不分大小写"
+    );
+    assert!(
+        c.search("nothing-matches-this", 20)
+            .expect("search")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -88,20 +133,48 @@ fn search_treats_wildcards_as_literal() {
     let text = "A sentence containing an underscore_like_this and a percent%sign.";
     let k = cache_key("free", text);
     c.put(&k, "free", "译文。", text).expect("put");
-    let other = cache_key("free", "A completely unrelated sentence with no special chars.");
-    c.put(&other, "free", "另一条。", "A completely unrelated sentence with no special chars.").expect("put");
-    assert_eq!(c.search("%", 20).expect("search").len(), 1, "'%' 只匹配真的含 % 的那条");
-    assert_eq!(c.search("_like_", 20).expect("search").len(), 1, "'_' 不充当单字符通配");
+    let other = cache_key(
+        "free",
+        "A completely unrelated sentence with no special chars.",
+    );
+    c.put(
+        &other,
+        "free",
+        "另一条。",
+        "A completely unrelated sentence with no special chars.",
+    )
+    .expect("put");
+    assert_eq!(
+        c.search("%", 20).expect("search").len(),
+        1,
+        "'%' 只匹配真的含 % 的那条"
+    );
+    assert_eq!(
+        c.search("_like_", 20).expect("search").len(),
+        1,
+        "'_' 不充当单字符通配"
+    );
 }
 
 #[test]
 fn clear_removes_everything() {
     let db = tmp_db("clear");
     let c = Cache::open(&db, 30.0).expect("open");
-    c.put(&cache_key("free", "First sentence that will be cleared entirely."), "free", "一。", "First sentence that will be cleared entirely.").expect("put");
-    c.put(&cache_key("free", "Second sentence that will be cleared entirely."), "free", "二。", "Second sentence that will be cleared entirely.").expect("put");
+    c.put(
+        &cache_key("free", "First sentence that will be cleared entirely."),
+        "free",
+        "一。",
+        "First sentence that will be cleared entirely.",
+    )
+    .expect("put");
+    c.put(
+        &cache_key("free", "Second sentence that will be cleared entirely."),
+        "free",
+        "二。",
+        "Second sentence that will be cleared entirely.",
+    )
+    .expect("put");
     assert_eq!(c.count().expect("count"), 2);
     assert_eq!(c.clear().expect("clear"), 2);
     assert_eq!(c.count().expect("count"), 0);
 }
-

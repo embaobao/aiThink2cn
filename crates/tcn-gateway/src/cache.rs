@@ -68,7 +68,10 @@ impl Cache {
     }
 
     fn now() -> f64 {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
     }
 
     /// 同时取原文和译文。记录页 / 读数卡靠它:记录里只有哈希键,内容在这里。
@@ -114,14 +117,19 @@ impl Cache {
     /// 有效条目数(不含已过期的)。
     pub fn count(&self) -> rusqlite::Result<usize> {
         let cutoff = Self::now() - self.ttl_days * 86_400.0;
-        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM cache WHERE created >= ?1", [cutoff], |r| r.get(0))?;
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM cache WHERE created >= ?1",
+            [cutoff],
+            |r| r.get(0),
+        )?;
         Ok(n as usize)
     }
 
     /// 删掉过期条目,返回删了几条。启动时跑一遍就够,不另起定时器。
     pub fn prune(&self) -> rusqlite::Result<usize> {
         let cutoff = Self::now() - self.ttl_days * 86_400.0;
-        self.conn.execute("DELETE FROM cache WHERE created < ?1", [cutoff])
+        self.conn
+            .execute("DELETE FROM cache WHERE created < ?1", [cutoff])
     }
 
     /// 清空,返回删了几条。
@@ -139,7 +147,9 @@ impl Cache {
              ORDER BY created DESC LIMIT ?3",
         )?;
         let cutoff = Self::now() - self.ttl_days * 86_400.0;
-        let rows = stmt.query_map(rusqlite::params![pat, cutoff, limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let rows = stmt.query_map(rusqlite::params![pat, cutoff, limit as i64], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
         let mut out = vec![];
         for row in rows {
             let (src, zh) = row?;
@@ -148,6 +158,21 @@ impl Cache {
             }
         }
         Ok(out)
+    }
+
+    /// 和 [`search`](Self::search) 同一个查询,但返回缓存键 —— 记录搜索靠它把「命中的原文 / 译文」反查回记录。
+    pub fn search_keys(&self, query: &str, limit: usize) -> rusqlite::Result<Vec<String>> {
+        let pat = format!("%{}%", like_escape(query));
+        let mut stmt = self.conn.prepare(
+            "SELECT key FROM cache
+             WHERE (src LIKE ?1 ESCAPE '\\' OR zh LIKE ?1 ESCAPE '\\') AND created >= ?2
+             ORDER BY created DESC LIMIT ?3",
+        )?;
+        let cutoff = Self::now() - self.ttl_days * 86_400.0;
+        let rows = stmt.query_map(rusqlite::params![pat, cutoff, limit as i64], |r| {
+            r.get::<_, String>(0)
+        })?;
+        rows.collect()
     }
 
     /// 只给测试用:直接执行 SQL(比如把条目的 created 改到 31 天前,验证过期)。
@@ -161,5 +186,7 @@ impl Cache {
 
 /// LIKE 的通配符(`%` `_` `\`)在用户输入里是普通字符,要转义。
 fn like_escape(pat: &str) -> String {
-    pat.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
+    pat.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }

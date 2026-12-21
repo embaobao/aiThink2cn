@@ -2,7 +2,7 @@
 //!
 //! 这组测试守的是「不猜着跑」:范围说清楚的才放行,说不清楚的一律拒绝。
 
-use tcn_gateway::semver::{parse, satisfies, Version, VersionReq};
+use tcn_gateway::semver::{Version, VersionReq, parse, satisfies};
 
 fn v(s: &str) -> Version {
     parse(s).unwrap_or_else(|e| panic!("{s:?}: {e}"))
@@ -46,7 +46,10 @@ fn caret_matches_compatible() {
     let req = r("^0.2.3");
     assert!(satisfies(&v("0.2.3"), &req));
     assert!(satisfies(&v("0.2.9"), &req), "^0.2.3 允许 0.2.x");
-    assert!(!satisfies(&v("0.3.0"), &req), "^0.2.3 不允许 0.3.0(0.x 阶段 minor 是破坏性的)");
+    assert!(
+        !satisfies(&v("0.3.0"), &req),
+        "^0.2.3 不允许 0.3.0(0.x 阶段 minor 是破坏性的)"
+    );
     assert!(!satisfies(&v("0.2.2"), &req), "不能低于下界");
 }
 
@@ -114,14 +117,20 @@ fn space_separated_alternatives_or() {
 
 #[test]
 fn rejects_empty_range() {
-    assert!(VersionReq::parse("").is_err(), "空范围 = 没说清楚,不能放行一切");
+    assert!(
+        VersionReq::parse("").is_err(),
+        "空范围 = 没说清楚,不能放行一切"
+    );
 }
 
 #[test]
 fn rejects_nonsense_range() {
     assert!(VersionReq::parse("latest").is_err());
     assert!(VersionReq::parse(">=").is_err());
-    assert!(VersionReq::parse(">1.0.0 <0.5.0").is_err_or_unsatisfiable(), "下界高于上界:要么报错,要么永真为假");
+    assert!(
+        VersionReq::parse(">1.0.0 <0.5.0").is_err_or_unsatisfiable(),
+        "下界高于上界:要么报错,要么永真为假"
+    );
 }
 
 #[test]
@@ -137,7 +146,11 @@ impl ReqExt for Result<VersionReq, tcn_gateway::semver::Error> {
     fn is_err_or_unsatisfiable(&self) -> bool {
         match self {
             Err(_) => true,
-            Ok(req) => !(satisfies(&v("1.5.0"), req) || satisfies(&v("0.1.0"), req) || satisfies(&v("99.0.0"), req)),
+            Ok(req) => {
+                !(satisfies(&v("1.5.0"), req)
+                    || satisfies(&v("0.1.0"), req)
+                    || satisfies(&v("99.0.0"), req))
+            }
         }
     }
 }

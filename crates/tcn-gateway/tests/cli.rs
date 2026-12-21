@@ -18,9 +18,15 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> Self {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("tcn-gateway-cli-{}-{nanos}-{n}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "tcn-gateway-cli-{}-{nanos}-{n}",
+            std::process::id()
+        ));
         fs::create_dir_all(&path).expect("create temp dir");
         Self(path)
     }
@@ -104,9 +110,17 @@ fn spawn_gateway(config: &Path) -> Running {
         lines
     });
     let stderr_handle = std::thread::spawn(move || {
-        BufReader::new(stderr).lines().map_while(Result::ok).collect::<Vec<_>>()
+        BufReader::new(stderr)
+            .lines()
+            .map_while(Result::ok)
+            .collect::<Vec<_>>()
     });
-    Running { child: Some(child), rx, stdout_handle: Some(stdout_handle), stderr_handle: Some(stderr_handle) }
+    Running {
+        child: Some(child),
+        rx,
+        stdout_handle: Some(stdout_handle),
+        stderr_handle: Some(stderr_handle),
+    }
 }
 
 impl Running {
@@ -125,7 +139,9 @@ impl Running {
                 Ok(line) if line.starts_with("tcn-gateway listening on ") => return line,
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for readiness line"),
-                Err(RecvTimeoutError::Disconnected) => panic!("gateway exited before readiness line"),
+                Err(RecvTimeoutError::Disconnected) => {
+                    panic!("gateway exited before readiness line")
+                }
             }
         }
     }
@@ -133,7 +149,13 @@ impl Running {
     fn wait_exit(&mut self, timeout: Duration) -> ExitStatus {
         let deadline = Instant::now() + timeout;
         loop {
-            match self.child.as_mut().expect("child still present").try_wait().expect("try_wait") {
+            match self
+                .child
+                .as_mut()
+                .expect("child still present")
+                .try_wait()
+                .expect("try_wait")
+            {
                 Some(status) => return status,
                 None => {
                     if Instant::now() >= deadline {
@@ -156,9 +178,23 @@ impl Running {
 
     fn finish(mut self) -> Finished {
         let status = self.wait_exit(Duration::from_secs(15));
-        let stdout_lines = self.stdout_handle.take().expect("stdout handle").join().expect("join stdout reader");
-        let stderr_lines = self.stderr_handle.take().expect("stderr handle").join().expect("join stderr reader");
-        Finished { status, stdout_lines, stderr_lines }
+        let stdout_lines = self
+            .stdout_handle
+            .take()
+            .expect("stdout handle")
+            .join()
+            .expect("join stdout reader");
+        let stderr_lines = self
+            .stderr_handle
+            .take()
+            .expect("stderr handle")
+            .join()
+            .expect("join stderr reader");
+        Finished {
+            status,
+            stdout_lines,
+            stderr_lines,
+        }
     }
 }
 
@@ -188,7 +224,10 @@ fn http_request(addr: &str, method: &str, path: &str, body: Option<&str>) -> (u1
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|s| s.parse::<u16>().ok())
         .expect("http status code");
-    let body = raw.split_once("\r\n\r\n").map(|(_, b)| b.to_string()).unwrap_or_default();
+    let body = raw
+        .split_once("\r\n\r\n")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_default();
     (status, body)
 }
 
@@ -200,7 +239,12 @@ fn check_valid_config_prints_config_ok() {
     let cfg = dir.join("config.json5");
     fs::write(&cfg, base_config(19001)).expect("write config");
     let out = run_cli(&["--check"], &cfg);
-    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
         String::from_utf8_lossy(&out.stdout).contains("config ok"),
         "stdout: {}",
@@ -216,7 +260,10 @@ fn check_syntax_error_reports_line() {
     let out = run_cli(&["--check"], &cfg);
     assert_eq!(out.status.code(), Some(1), "must exit 1 on syntax error");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("line"), "stderr should name the line: {stderr}");
+    assert!(
+        stderr.contains("line"),
+        "stderr should name the line: {stderr}"
+    );
 }
 
 #[test]
@@ -272,7 +319,10 @@ fn tcn_config_custom_port_appears_in_ready_line() {
 
     let mut gw = spawn_gateway(&cfg);
     let ready = gw.wait_ready();
-    assert_eq!(ready, format!("tcn-gateway listening on http://127.0.0.1:{port}"));
+    assert_eq!(
+        ready,
+        format!("tcn-gateway listening on http://127.0.0.1:{port}")
+    );
 
     gw.sigterm();
     let out = gw.finish();
@@ -317,7 +367,11 @@ fn readonly_cache_path_still_starts_and_translates() {
     let out = gw.finish();
     fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).ok();
     assert_eq!(out.status.code(), Some(0), "stderr: {}", out.stderr());
-    assert!(out.stderr().to_lowercase().contains("cache"), "cache failure should be warned: {}", out.stderr());
+    assert!(
+        out.stderr().to_lowercase().contains("cache"),
+        "cache failure should be warned: {}",
+        out.stderr()
+    );
 }
 
 #[test]
@@ -345,10 +399,26 @@ fn occupied_port_fails_without_panic() {
 
     let gw = spawn_gateway(&cfg);
     let out = gw.finish();
-    assert_ne!(out.status.code(), Some(0), "must fail when port is occupied");
-    assert!(!out.stdout().contains("tcn-gateway listening on"), "stdout: {}", out.stdout());
-    assert!(out.stderr().contains("bind"), "stderr should explain bind failure: {}", out.stderr());
-    assert!(!out.stderr().contains("panicked"), "must not panic: {}", out.stderr());
+    assert_ne!(
+        out.status.code(),
+        Some(0),
+        "must fail when port is occupied"
+    );
+    assert!(
+        !out.stdout().contains("tcn-gateway listening on"),
+        "stdout: {}",
+        out.stdout()
+    );
+    assert!(
+        out.stderr().contains("bind"),
+        "stderr should explain bind failure: {}",
+        out.stderr()
+    );
+    assert!(
+        !out.stderr().contains("panicked"),
+        "must not panic: {}",
+        out.stderr()
+    );
     drop(blocker);
 }
 
@@ -358,8 +428,16 @@ fn occupied_port_fails_without_panic() {
 fn write_defaults_creates_loadable_defaults_file() {
     let dir = TempDir::new();
     let target = dir.join("defaults.json5");
-    let out = run_cli(&["--write-defaults", target.to_str().expect("utf8 path")], &dir.join("unused.json5"));
-    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let out = run_cli(
+        &["--write-defaults", target.to_str().expect("utf8 path")],
+        &dir.join("unused.json5"),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(target.exists(), "defaults file must be created");
     let loaded = tcn_gateway::config::load(&target).expect("load written defaults");
     assert_eq!(loaded, tcn_gateway::config::defaults());
@@ -370,18 +448,38 @@ fn write_defaults_refuses_to_overwrite_existing_file() {
     let dir = TempDir::new();
     let target = dir.join("exists.json5");
     fs::write(&target, "// keep me\n").expect("write existing");
-    let out = run_cli(&["--write-defaults", target.to_str().expect("utf8 path")], &dir.join("unused.json5"));
+    let out = run_cli(
+        &["--write-defaults", target.to_str().expect("utf8 path")],
+        &dir.join("unused.json5"),
+    );
     assert_eq!(out.status.code(), Some(1), "must refuse existing file");
-    assert_eq!(fs::read_to_string(&target).expect("read existing"), "// keep me\n");
+    assert_eq!(
+        fs::read_to_string(&target).expect("read existing"),
+        "// keep me\n"
+    );
 }
 
 #[test]
 fn write_defaults_includes_comment_lines_from_registry() {
     let dir = TempDir::new();
     let target = dir.join("defaults.json5");
-    let out = run_cli(&["--write-defaults", target.to_str().expect("utf8 path")], &dir.join("unused.json5"));
-    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let out = run_cli(
+        &["--write-defaults", target.to_str().expect("utf8 path")],
+        &dir.join("unused.json5"),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let text = fs::read_to_string(&target).expect("read written defaults");
-    let comments = text.lines().filter(|l| l.trim_start().starts_with("//")).count();
-    assert!(comments >= 20, "expected at least 20 comment lines, got {comments}:\n{text}");
+    let comments = text
+        .lines()
+        .filter(|l| l.trim_start().starts_with("//"))
+        .count();
+    assert!(
+        comments >= 20,
+        "expected at least 20 comment lines, got {comments}:\n{text}"
+    );
 }

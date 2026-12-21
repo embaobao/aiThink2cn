@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 /// 翻译策略。字段名和 `config.json5` 里的键一致(serde rename_all = snake_case)。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]  // 没有 Eq:request_timeout_s 是 f64
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)] // 没有 Eq:request_timeout_s 是 f64
 pub struct Policy {
     /// 短于此不译:拦碎片(如 "OK")。当初设成 24 时列表项、代码引导句全被漏掉 —— 那是 bug,不是特性
     pub min_chars: usize,
@@ -148,17 +148,31 @@ mod tests {
         // 长度按字符数算,不按字节:「中文」是 2 个字符、6 个字节。
         // 若按字节算,两个汉字就会被当成「够长」,判定就错了
         let p = Policy::default();
-        assert_eq!(should_translate("中文", &p), Some(SkipReason::Short), "2 个字符 < min_chars(6)");
+        assert_eq!(
+            should_translate("中文", &p),
+            Some(SkipReason::Short),
+            "2 个字符 < min_chars(6)"
+        );
         // 6 个汉字过了长度关,然后被汉字规则拦下
-        assert_eq!(should_translate("这是一段中文", &p), Some(SkipReason::AlreadyZh));
+        assert_eq!(
+            should_translate("这是一段中文", &p),
+            Some(SkipReason::AlreadyZh)
+        );
     }
 
     #[test]
     fn han_run_tolerates_intervening_ascii() {
         // 「连续」指的是相邻汉字之间不能有别的汉字以外的字符 —— 中间夹了英文就断开
         let p = Policy::default();
-        assert_eq!(should_translate("中文 ok now 回复好了呀", &p), Some(SkipReason::AlreadyZh), "末尾连续 5 个汉字");
+        assert_eq!(
+            should_translate("中文 ok now 回复好了呀", &p),
+            Some(SkipReason::AlreadyZh),
+            "末尾连续 5 个汉字"
+        );
         // 夹开的两段各 2 个,凑不成 4 个连续
-        assert_eq!(should_translate("中文 ok now 回复 here again more words", &p), None);
+        assert_eq!(
+            should_translate("中文 ok now 回复 here again more words", &p),
+            None
+        );
     }
 }

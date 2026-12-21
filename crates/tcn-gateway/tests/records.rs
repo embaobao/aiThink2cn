@@ -26,8 +26,16 @@ fn rec(rid: &str, plugin: &str, engine: &str) -> Record {
         ms: 123,
         cached: false,
         chars: 42,
-        quality: Quality { placeholders_ok: true, refusal: false, changed: true },
-        attempts: vec![Attempt { engine: engine.to_string(), ms: 123, result: "ok".to_string() }],
+        quality: Quality {
+            placeholders_ok: true,
+            refusal: false,
+            changed: true,
+        },
+        attempts: vec![Attempt {
+            engine: engine.to_string(),
+            ms: 123,
+            result: "ok".to_string(),
+        }],
     }
 }
 
@@ -50,9 +58,23 @@ fn writing_three_records_reads_back_three_in_order() {
 
     let lines = read_lines(&dir, "records.jsonl");
     assert_eq!(lines.len(), 3, "写 3 条读回 3 条");
-    let got: Vec<Record> = lines.iter().map(|l| serde_json::from_str(l).expect("每条都是合法 Record")).collect();
-    assert_eq!(got.iter().map(|x| x.rid.as_str()).collect::<Vec<_>>(), vec!["r1", "r2", "r3"], "顺序一致");
-    assert_eq!(got, vec![rec("r1", "codex", "free"), rec("r2", "omp", "model"), rec("r3", "claude", "fallback")]);
+    let got: Vec<Record> = lines
+        .iter()
+        .map(|l| serde_json::from_str(l).expect("每条都是合法 Record"))
+        .collect();
+    assert_eq!(
+        got.iter().map(|x| x.rid.as_str()).collect::<Vec<_>>(),
+        vec!["r1", "r2", "r3"],
+        "顺序一致"
+    );
+    assert_eq!(
+        got,
+        vec![
+            rec("r1", "codex", "free"),
+            rec("r2", "omp", "model"),
+            rec("r3", "claude", "fallback")
+        ]
+    );
 }
 
 #[test]
@@ -60,12 +82,14 @@ fn every_line_is_valid_json() {
     let dir = tmp_dir("valid-json");
     let r = Recorder::open(&dir, 10 * 1024 * 1024, 3).expect("open");
     for i in 0..5 {
-        r.write(&rec(&format!("r{i}"), "omp", "free")).expect("write");
+        r.write(&rec(&format!("r{i}"), "omp", "free"))
+            .expect("write");
     }
     let lines = read_lines(&dir, "records.jsonl");
     assert_eq!(lines.len(), 5);
     for (i, line) in lines.iter().enumerate() {
-        let v: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("第 {} 行不是合法 JSON: {e}\n{line}", i + 1));
+        let v: serde_json::Value = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("第 {} 行不是合法 JSON: {e}\n{line}", i + 1));
         assert!(v.is_object());
     }
 }
@@ -74,9 +98,12 @@ fn every_line_is_valid_json() {
 fn search_matches_rid_plugin_and_engine_case_insensitively() {
     let dir = tmp_dir("search");
     let r = Recorder::open(&dir, 10 * 1024 * 1024, 3).expect("open");
-    r.write(&rec("codex-a1.1", "codex", "free")).expect("write 1");
-    r.write(&rec("omp-text-3", "OMP", "OpenAI-Model")).expect("write 2");
-    r.write(&rec("claude-b2", "claude", "fallback")).expect("write 3");
+    r.write(&rec("codex-a1.1", "codex", "free"))
+        .expect("write 1");
+    r.write(&rec("omp-text-3", "OMP", "OpenAI-Model"))
+        .expect("write 2");
+    r.write(&rec("claude-b2", "claude", "fallback"))
+        .expect("write 3");
 
     let by_rid = r.search("A1.1", 10).expect("search rid");
     assert_eq!(by_rid.len(), 1);
@@ -94,7 +121,11 @@ fn search_matches_rid_plugin_and_engine_case_insensitively() {
     assert_eq!(limited.len(), 2, "limit 生效");
     assert_eq!(limited[0].rid, "claude-b2", "最新的在前");
 
-    assert!(r.search("no-such-record", 10).expect("search miss").is_empty());
+    assert!(
+        r.search("no-such-record", 10)
+            .expect("search miss")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -114,19 +145,26 @@ fn by_plugin_counts_records_per_plugin() {
 fn rotation_creates_backups_and_deletes_oldest_beyond_backup_count() {
     let dir = tmp_dir("rotate");
     // 用一条样本算出单行字节数,让 max_bytes 刚好装下一条、第二条触发轮转
-    let sample = format!("{}\n", serde_json::to_string(&rec("r0", "omp", "free")).unwrap());
+    let sample = format!(
+        "{}\n",
+        serde_json::to_string(&rec("r0", "omp", "free")).unwrap()
+    );
     let line_len = sample.len() as u64;
     let max_bytes = line_len * 2 - 1;
 
     let r = Recorder::open(&dir, max_bytes, 2).expect("open");
     for i in 0..6 {
-        r.write(&rec(&format!("r{i}"), "omp", "free")).expect("write");
+        r.write(&rec(&format!("r{i}"), "omp", "free"))
+            .expect("write");
     }
 
     assert!(dir.join("records.jsonl").exists());
     assert!(dir.join("records.jsonl.1").exists(), "轮转后出现 .1");
     assert!(dir.join("records.jsonl.2").exists(), "第二个备份存在");
-    assert!(!dir.join("records.jsonl.3").exists(), "超过 backup_count 的备份被删");
+    assert!(
+        !dir.join("records.jsonl.3").exists(),
+        "超过 backup_count 的备份被删"
+    );
 
     // 当前 + .1 + .2 各一条最新保留的记录;更早的已被删
     let mut rids = vec![];
@@ -151,7 +189,8 @@ async fn concurrent_writes_do_not_lose_lines_or_corrupt_json() {
         tasks.push(tokio::spawn(async move {
             for i in 0..20 {
                 let rid = format!("t{t}-i{i}");
-                r.write(&rec(&rid, "omp", "free")).expect("concurrent write");
+                r.write(&rec(&rid, "omp", "free"))
+                    .expect("concurrent write");
             }
         }));
     }
@@ -163,7 +202,8 @@ async fn concurrent_writes_do_not_lose_lines_or_corrupt_json() {
     assert_eq!(lines.len(), 200, "10 个任务 × 20 条,一条不丢");
     let mut seen = HashSet::new();
     for line in &lines {
-        let parsed: Record = serde_json::from_str(line).unwrap_or_else(|e| panic!("并发写产生非法 JSON: {e}\n{line}"));
+        let parsed: Record = serde_json::from_str(line)
+            .unwrap_or_else(|e| panic!("并发写产生非法 JSON: {e}\n{line}"));
         assert!(seen.insert(parsed.rid.clone()), "rid 重复: {}", parsed.rid);
     }
     assert_eq!(seen.len(), 200);
@@ -181,9 +221,31 @@ fn source_text_never_appears_in_a_record_or_its_json() {
     let json = serde_json::to_string(&record).expect("serialize record");
     assert!(!json.contains(SENTINEL), "原文不能出现在记录里: {json}");
     let v = serde_json::to_value(&record).expect("to value");
-    let keys: HashSet<&str> = v.as_object().expect("object").keys().map(String::as_str).collect();
-    let expected: HashSet<&str> = ["ts", "rid", "plugin", "engine", "ms", "cached", "chars", "quality", "attempts", "cache_key", "outcome"].into_iter().collect();
-    assert_eq!(keys, expected, "成功条目的记录:只有元数据 + 缓存键(src_head 为空时不输出)");
+    let keys: HashSet<&str> = v
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let expected: HashSet<&str> = [
+        "ts",
+        "rid",
+        "plugin",
+        "engine",
+        "ms",
+        "cached",
+        "chars",
+        "quality",
+        "attempts",
+        "cache_key",
+        "outcome",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(
+        keys, expected,
+        "成功条目的记录:只有元数据 + 缓存键(src_head 为空时不输出)"
+    );
     for forbidden in ["src", "zh", "text", "source"] {
         assert!(!keys.contains(forbidden), "记录不得含字段 {forbidden}");
     }
@@ -194,8 +256,15 @@ fn source_text_never_appears_in_a_record_or_its_json() {
     skipped.outcome = tcn_gateway::records::Outcome::Skip("short".into());
     skipped.src_head = Some(tcn_gateway::records::head_of(&long).to_owned());
     let v = serde_json::to_value(&skipped).expect("to value");
-    assert_eq!(v["src_head"].as_str().map(str::chars).map(|c| c.count()), Some(120), "src_head 是有界的");
-    assert!(!v["src_head"].as_str().unwrap().contains(&"z".repeat(130)), "只留前 120 字符");
+    assert_eq!(
+        v["src_head"].as_str().map(str::chars).map(|c| c.count()),
+        Some(120),
+        "src_head 是有界的"
+    );
+    assert!(
+        !v["src_head"].as_str().unwrap().contains(&"z".repeat(130)),
+        "只留前 120 字符"
+    );
 }
 
 #[test]
@@ -205,11 +274,19 @@ fn cache_key_lets_you_find_the_text_in_the_cache() {
     let cache = tcn_gateway::Cache::open(&dir.join("cache.db"), 30.0).expect("cache");
     let src = "A sentence the record points at through its cache key, long enough.";
     let key = tcn_gateway::cache_key("free", src);
-    cache.put(&key, "free", "这句话通过缓存键找到。", src).expect("put");
+    cache
+        .put(&key, "free", "这句话通过缓存键找到。", src)
+        .expect("put");
     let mut r = rec("x.1", "omp", "free");
     r.cache_key = Some(key.clone());
-    let got = cache.get(r.cache_key.as_deref().expect("has key")).expect("get");
-    assert_eq!(got.as_deref(), Some("这句话通过缓存键找到。"), "记录的 cache_key 必须能在缓存库里查到译文");
+    let got = cache
+        .get(r.cache_key.as_deref().expect("has key"))
+        .expect("get");
+    assert_eq!(
+        got.as_deref(),
+        Some("这句话通过缓存键找到。"),
+        "记录的 cache_key 必须能在缓存库里查到译文"
+    );
 }
 
 #[test]
@@ -233,12 +310,17 @@ fn stats_reads_the_most_recent_n_and_counts_outcomes() {
     let mut base = 1_700_000_000.0;
     for i in 0..250 {
         let mut x = rec(&format!("s{i}"), "omp", "free");
-        x.ts = base; base += 1.0;
+        x.ts = base;
+        base += 1.0;
         x.cached = i % 4 == 0;
         x.ms = 1000 + (i % 5) as u64 * 100;
-        x.outcome = if i % 10 == 9 { tcn_gateway::records::Outcome::Skip("short".into()) }
-                    else if i % 25 == 24 { tcn_gateway::records::Outcome::Miss("timeout".into()) }
-                    else { tcn_gateway::records::Outcome::Ok };
+        x.outcome = if i % 10 == 9 {
+            tcn_gateway::records::Outcome::Skip("short".into())
+        } else if i % 25 == 24 {
+            tcn_gateway::records::Outcome::Miss("timeout".into())
+        } else {
+            tcn_gateway::records::Outcome::Ok
+        };
         r.write(&x).expect("write");
     }
     let s = r.stats(100).expect("stats");
@@ -250,8 +332,16 @@ fn stats_reads_the_most_recent_n_and_counts_outcomes() {
     assert_eq!(s.missed, 2);
     assert_eq!(s.translated(), 88);
     assert_eq!(s.cached, 25, "i % 4 == 0:152,156,…,248 → 25 个");
-    assert!((24.9..=25.1).contains(&s.hit_rate()), "命中率 = cached / total = 25%: {}", s.hit_rate());
-    assert!((1000..=1400).contains(&s.p50_ms), "p50 在 ms 范围内: {}", s.p50_ms);
+    assert!(
+        (24.9..=25.1).contains(&s.hit_rate()),
+        "命中率 = cached / total = 25%: {}",
+        s.hit_rate()
+    );
+    assert!(
+        (1000..=1400).contains(&s.p50_ms),
+        "p50 在 ms 范围内: {}",
+        s.p50_ms
+    );
 }
 
 #[test]
@@ -273,14 +363,25 @@ fn recent_returns_newest_first() {
 fn cache_get_both_returns_source_and_translation() {
     let dir = tmp_dir("both");
     let c = tcn_gateway::Cache::open(&dir.join("c.db"), 30.0).expect("cache");
-    let k = tcn_gateway::cache_key("free", "A sentence that is stored with its source, long enough.");
+    let k = tcn_gateway::cache_key(
+        "free",
+        "A sentence that is stored with its source, long enough.",
+    );
     assert_eq!(c.get_both(&k).expect("get"), None, "not there yet");
-    c.put(&k, "free", "带着原文一起存。", "A sentence that is stored with its source, long enough.").expect("put");
+    c.put(
+        &k,
+        "free",
+        "带着原文一起存。",
+        "A sentence that is stored with its source, long enough.",
+    )
+    .expect("put");
     let (src, zh) = c.get_both(&k).expect("get").expect("present");
-    assert_eq!(src, "A sentence that is stored with its source, long enough.");
+    assert_eq!(
+        src,
+        "A sentence that is stored with its source, long enough."
+    );
     assert_eq!(zh, "带着原文一起存。");
 }
-
 
 #[test]
 fn src_head_is_bounded_and_only_for_skip_and_miss() {
@@ -294,11 +395,20 @@ fn src_head_is_bounded_and_only_for_skip_and_miss() {
 
     let mut r = rec("x", "omp", "");
     r.outcome = tcn_gateway::records::Outcome::Skip("already_zh".into());
-    assert!(tcn_gateway::records::wants_head(&r.outcome), "skip keeps a head");
+    assert!(
+        tcn_gateway::records::wants_head(&r.outcome),
+        "skip keeps a head"
+    );
     r.outcome = tcn_gateway::records::Outcome::Miss("timeout".into());
-    assert!(tcn_gateway::records::wants_head(&r.outcome), "miss keeps a head");
+    assert!(
+        tcn_gateway::records::wants_head(&r.outcome),
+        "miss keeps a head"
+    );
     r.outcome = tcn_gateway::records::Outcome::Ok;
-    assert!(!tcn_gateway::records::wants_head(&r.outcome), "ok: the full source is in the cache, no head needed");
+    assert!(
+        !tcn_gateway::records::wants_head(&r.outcome),
+        "ok: the full source is in the cache, no head needed"
+    );
 }
 
 #[test]
@@ -308,7 +418,8 @@ fn p50_ignores_cache_hits_because_they_take_no_time() {
     let r = tcn_gateway::records::Recorder::open(&dir, 1 << 20, 2).expect("recorder");
     for i in 0..5 {
         let mut x = rec(&format!("c{i}"), "omp", "cache");
-        x.cached = true; x.ms = 0;
+        x.cached = true;
+        x.ms = 0;
         r.write(&x).expect("write");
     }
     let s = r.stats(100).expect("stats");
@@ -319,10 +430,67 @@ fn p50_ignores_cache_hits_because_they_take_no_time() {
     // 混进两条真正翻译的:1000ms 和 3000ms → P50 取中间
     for (ms, rid) in [(1000u64, "real-a"), (3000u64, "real-b")] {
         let mut x = rec(rid, "omp", "free");
-        x.cached = false; x.ms = ms;
+        x.cached = false;
+        x.ms = ms;
         r.write(&x).expect("write");
     }
     let s = r.stats(100).expect("stats");
-    assert_eq!(s.p50_ms, 2000, "只看真正翻译过的:[1000, 3000] 的中位数是平均,不是上沿");
+    assert_eq!(
+        s.p50_ms, 2000,
+        "只看真正翻译过的:[1000, 3000] 的中位数是平均,不是上沿"
+    );
     assert_eq!(s.hit_rate(), 5.0 / 7.0 * 100.0);
+}
+
+#[test]
+fn p50_is_meaningless_when_everything_came_from_cache() {
+    // 全是缓存命中:有记录,但没有任何一次真正翻译 —— p50 不该是 0 ms
+    let dir = tmp_dir("allcached");
+    let r = tcn_gateway::records::Recorder::open(&dir, 1 << 20, 2).expect("recorder");
+    for i in 0..4 {
+        let mut x = rec(&format!("k{i}"), "omp", "cache");
+        x.cached = true;
+        r.write(&x).expect("write");
+    }
+    let s = r.stats(100).expect("stats");
+    assert_eq!(s.total, 4);
+    assert_eq!(s.translated_fresh, 0, "nothing actually hit an engine");
+}
+
+#[test]
+fn p95_is_never_below_p50() {
+    let dir = tmp_dir("p95");
+    let r = tcn_gateway::records::Recorder::open(&dir, 1 << 20, 2).expect("recorder");
+    for (i, ms) in [399u64, 735u64, 1200u64, 90u64, 2400u64, 100u64]
+        .iter()
+        .enumerate()
+    {
+        let mut x = rec(&format!("p{i}"), "omp", "free");
+        x.ms = *ms;
+        r.write(&x).expect("write");
+    }
+    let s = r.stats(100).expect("stats");
+    assert!(
+        s.p95_ms >= s.p50_ms,
+        "p95 {} must be >= p50 {}",
+        s.p95_ms,
+        s.p50_ms
+    );
+    assert_eq!(s.p95_ms, 2400, "6 条的 P95 是最大那条(向上取整)");
+    // 只有两个样本时也不许倒挂
+    let dir2 = tmp_dir("p95two");
+    let r2 = tcn_gateway::records::Recorder::open(&dir2, 1 << 20, 2).expect("recorder");
+    for (i, ms) in [399u64, 735u64].iter().enumerate() {
+        let mut x = rec(&format!("q{i}"), "omp", "free");
+        x.ms = *ms;
+        r2.write(&x).expect("write");
+    }
+    let s2 = r2.stats(100).expect("stats");
+    assert!(
+        s2.p95_ms >= s2.p50_ms,
+        "two samples: p95 {} >= p50 {}",
+        s2.p95_ms,
+        s2.p50_ms
+    );
+    assert_eq!(s2.p95_ms, 735);
 }

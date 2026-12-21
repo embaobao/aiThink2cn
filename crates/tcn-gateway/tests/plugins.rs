@@ -4,7 +4,7 @@
 //! 装了几个、哪个版本不兼容、哪份清单坏了 —— 逐个报出来,不漏、不猜。
 
 use tcn_gateway::plugins::{Doctor, PluginState, Registry};
-use tcn_gateway::semver::{parse as v, VersionReq};
+use tcn_gateway::semver::{VersionReq, parse as v};
 
 fn dir(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("tcn-registry-test-{}-{}", std::process::id(), tag));
@@ -43,8 +43,16 @@ fn missing_dir_is_not_an_error_just_empty() {
 fn finds_every_manifest_in_the_dir() {
     let root = dir("three");
     put(&root, "omp", FINE);
-    put(&root, "codex", r#"{ name: "codex", version: "0.1.0", host: "codex", engine: "^0.2", protocol: 1 }"#);
-    put(&root, "dsh", r#"{ name: "dsh", version: "0.1.0", host: "dsh", engine: ">=0.2.0 <0.4", protocol: 1 }"#);
+    put(
+        &root,
+        "codex",
+        r#"{ name: "codex", version: "0.1.0", host: "codex", engine: "^0.2", protocol: 1 }"#,
+    );
+    put(
+        &root,
+        "dsh",
+        r#"{ name: "dsh", version: "0.1.0", host: "dsh", engine: ">=0.2.0 <0.4", protocol: 1 }"#,
+    );
     let r = Registry::scan(&root).expect("scan");
     assert_eq!(r.plugins().len(), 3);
 }
@@ -65,8 +73,16 @@ fn dir_without_manifest_is_ignored() {
 #[test]
 fn plugins_are_sorted_by_name() {
     let root = dir("order");
-    put(&root, "zeta", r#"{ name: "zeta", version: "0.1.0", host: "z", engine: "^0.2", protocol: 1 }"#);
-    put(&root, "alpha", r#"{ name: "alpha", version: "0.1.0", host: "a", engine: "^0.2", protocol: 1 }"#);
+    put(
+        &root,
+        "zeta",
+        r#"{ name: "zeta", version: "0.1.0", host: "z", engine: "^0.2", protocol: 1 }"#,
+    );
+    put(
+        &root,
+        "alpha",
+        r#"{ name: "alpha", version: "0.1.0", host: "a", engine: "^0.2", protocol: 1 }"#,
+    );
     let r = Registry::scan(&root).expect("scan");
     let names: Vec<&str> = r.plugins().iter().map(|p| p.name()).collect();
     assert_eq!(names, ["alpha", "zeta"], "界面按这个顺序画,必须稳定");
@@ -80,15 +96,27 @@ fn broken_manifest_is_reported_not_skipped() {
     put(&root, "omp", FINE);
     put(&root, "bad", "{ name: , }");
     let r = Registry::scan(&root).expect("scan");
-    assert_eq!(r.plugins().len(), 2, "坏清单也算一个插件,否则用户看不到它坏了");
-    let bad = r.plugins().iter().find(|p| p.dir_name() == "bad").expect("bad");
+    assert_eq!(
+        r.plugins().len(),
+        2,
+        "坏清单也算一个插件,否则用户看不到它坏了"
+    );
+    let bad = r
+        .plugins()
+        .iter()
+        .find(|p| p.dir_name() == "bad")
+        .expect("bad");
     assert!(bad.validate().is_err(), "清单坏了: {:?}", bad.validate());
 }
 
 #[test]
 fn invalid_state_carries_the_error_message() {
     let root = dir("invalid-msg");
-    put(&root, "bad", r#"{ name: "Bad Name", version: "0.1.0", host: "x", engine: "^0.2", protocol: 1 }"#);
+    put(
+        &root,
+        "bad",
+        r#"{ name: "Bad Name", version: "0.1.0", host: "x", engine: "^0.2", protocol: 1 }"#,
+    );
     let r = Registry::scan(&root).expect("scan");
     let msg = r.plugins()[0].validate().expect_err("must be invalid");
     assert!(msg.contains("name"), "告诉用户哪里错了: {msg}");
@@ -98,9 +126,15 @@ fn invalid_state_carries_the_error_message() {
 fn manifest_name_must_match_dir_name() {
     // 目录叫 foo,清单说 name: "bar" —— 装进去的路径和请求里的 plugin 字段会对不上
     let root = dir("mismatch");
-    put(&root, "foo", r#"{ name: "bar", version: "0.1.0", host: "x", engine: "^0.2", protocol: 1 }"#);
+    put(
+        &root,
+        "foo",
+        r#"{ name: "bar", version: "0.1.0", host: "x", engine: "^0.2", protocol: 1 }"#,
+    );
     let r = Registry::scan(&root).expect("scan");
-    let m = r.plugins()[0].validate().expect_err("dir/name mismatch must be invalid");
+    let m = r.plugins()[0]
+        .validate()
+        .expect_err("dir/name mismatch must be invalid");
     assert!(m.contains("foo") && m.contains("bar"), "{m}");
 }
 
@@ -111,7 +145,10 @@ fn compatible_plugin_is_ready() {
     let root = dir("ready");
     put(&root, "omp", FINE);
     let r = Registry::scan(&root).expect("scan");
-    assert_eq!(r.plugins()[0].check(r.is_enabled(r.plugins()[0].name()), &gw(), 1), PluginState::Ready);
+    assert_eq!(
+        r.plugins()[0].check(r.is_enabled(r.plugins()[0].name()), &gw(), 1),
+        PluginState::Ready
+    );
 }
 
 #[test]
@@ -132,9 +169,16 @@ fn engine_too_old_is_incompatible_with_reason() {
 #[test]
 fn protocol_mismatch_is_incompatible() {
     let root = dir("proto");
-    put(&root, "omp", r#"{ name: "omp", version: "0.1.0", host: "omp", engine: "^0.2", protocol: 2 }"#);
+    put(
+        &root,
+        "omp",
+        r#"{ name: "omp", version: "0.1.0", host: "omp", engine: "^0.2", protocol: 2 }"#,
+    );
     let r = Registry::scan(&root).expect("scan");
-    assert!(matches!(r.plugins()[0].check(r.is_enabled(r.plugins()[0].name()), &gw(), 1), PluginState::Incompatible(_)));
+    assert!(matches!(
+        r.plugins()[0].check(r.is_enabled(r.plugins()[0].name()), &gw(), 1),
+        PluginState::Incompatible(_)
+    ));
 }
 
 #[test]
@@ -142,7 +186,10 @@ fn invalid_manifest_stays_invalid_regardless_of_gateway() {
     let root = dir("inv");
     put(&root, "bad", "{ name: , }");
     let r = Registry::scan(&root).expect("scan");
-    assert!(matches!(r.plugins()[0].check(r.is_enabled(r.plugins()[0].name()), &gw(), 1), PluginState::Invalid(_)));
+    assert!(matches!(
+        r.plugins()[0].check(r.is_enabled(r.plugins()[0].name()), &gw(), 1),
+        PluginState::Invalid(_)
+    ));
 }
 
 // ---------- doctor 汇总 ----------
@@ -151,7 +198,11 @@ fn invalid_manifest_stays_invalid_regardless_of_gateway() {
 fn doctor_counts_each_state() {
     let root = dir("doctor");
     put(&root, "omp", FINE);
-    put(&root, "old", r#"{ name: "old", version: "0.1.0", host: "o", engine: "^0.1", protocol: 1 }"#);
+    put(
+        &root,
+        "old",
+        r#"{ name: "old", version: "0.1.0", host: "o", engine: "^0.1", protocol: 1 }"#,
+    );
     put(&root, "bad", "{ name: , }");
     let r = Registry::scan(&root).expect("scan");
     // ^0.1 不匹配 0.2.0,所以 old 是 Incompatible
@@ -181,8 +232,14 @@ fn doctor_report_lists_every_problem_with_its_fix() {
     let d = Doctor::of(&r, &gw(), 1);
     let report = d.report();
     assert!(report.contains("bad"), "点名是哪个插件: {report}");
-    assert!(report.contains("1 ready") && report.contains("1 invalid"), "有计数: {report}");
-    assert!(!report.contains("omp") || report.contains("ready"), "没问题的不用大书特书");
+    assert!(
+        report.contains("1 ready") && report.contains("1 invalid"),
+        "有计数: {report}"
+    );
+    assert!(
+        !report.contains("omp") || report.contains("ready"),
+        "没问题的不用大书特书"
+    );
 }
 
 #[test]
@@ -194,7 +251,12 @@ fn doctor_report_has_only_the_count_when_all_good() {
     let d = Doctor::of(&r, &gw(), 1);
     let report = d.report();
     assert_eq!(report.lines().count(), 1, "只有一行: {report:?}");
-    assert!(report.contains("1 ready") && report.contains("0 incompatible") && report.contains("0 invalid"), "{report}");
+    assert!(
+        report.contains("1 ready")
+            && report.contains("0 incompatible")
+            && report.contains("0 invalid"),
+        "{report}"
+    );
 }
 
 // ---------- 启停 ----------
@@ -205,7 +267,10 @@ fn disabled_plugin_is_not_ready_even_if_compatible() {
     put(&root, "omp", FINE);
     let mut r = Registry::scan(&root).expect("scan");
     r.set_enabled("omp", false).expect("set");
-    assert!(matches!(r.plugins()[0].check(r.is_enabled(r.plugins()[0].name()), &gw(), 1), PluginState::Disabled));
+    assert!(matches!(
+        r.plugins()[0].check(r.is_enabled(r.plugins()[0].name()), &gw(), 1),
+        PluginState::Disabled
+    ));
 }
 
 #[test]
@@ -217,7 +282,13 @@ fn enable_state_roundtrips_through_a_state_file() {
     r.set_enabled("omp", false).expect("set");
     r.save_state().expect("save");
     let r2 = Registry::scan(&root).expect("rescan");
-    assert!(matches!(r2.plugins()[0].check(r2.is_enabled(r2.plugins()[0].name()), &gw(), 1), PluginState::Disabled), "状态落盘了");
+    assert!(
+        matches!(
+            r2.plugins()[0].check(r2.is_enabled(r2.plugins()[0].name()), &gw(), 1),
+            PluginState::Disabled
+        ),
+        "状态落盘了"
+    );
 }
 
 #[test]

@@ -55,7 +55,11 @@ impl Free {
     }
 
     /// 覆盖两个端点的地址(测试指向假上游用;生产用 [`Free::new`])。
-    pub fn with_endpoints(mut self, edge_url: impl Into<String>, google_url: impl Into<String>) -> Self {
+    pub fn with_endpoints(
+        mut self,
+        edge_url: impl Into<String>,
+        google_url: impl Into<String>,
+    ) -> Self {
         self.edge_url = edge_url.into();
         self.google_url = google_url.into();
         self
@@ -100,7 +104,11 @@ impl Free {
         let mut last_failure = None;
         for (i, channel) in candidates.iter().copied().enumerate() {
             let is_last = i + 1 == candidates.len();
-            let limit = if is_last { self.timeout } else { self.timeout.min(FALLBACK_TIMEOUT) };
+            let limit = if is_last {
+                self.timeout
+            } else {
+                self.timeout.min(FALLBACK_TIMEOUT)
+            };
             let result = match channel {
                 Channel::Edge => self.request_edge(masked, limit).await,
                 Channel::GoogleGtx => self.request_google(masked, limit).await,
@@ -122,7 +130,10 @@ impl Free {
         let body = serde_json::to_string(&[html_escape(&normalized)])
             .map_err(|e| AttemptResult::Error(format!("encode: {e}")))?;
         let fut = async {
-            let url = format!("{}?from=&to={EDGE_LANG}&isEnterpriseClient=false", self.edge_url);
+            let url = format!(
+                "{}?from=&to={EDGE_LANG}&isEnterpriseClient=false",
+                self.edge_url
+            );
             let resp = http_client()
                 .post(&url)
                 .header("Content-Type", "application/json")
@@ -142,7 +153,9 @@ impl Free {
                 .await
                 .map_err(|e| AttemptResult::Error(format!("bad_response: {e}")))?;
             let raw = parse_edge(&data).ok_or_else(|| {
-                AttemptResult::Error("Microsoft Edge translate returned an unexpected payload".to_string())
+                AttemptResult::Error(
+                    "Microsoft Edge translate returned an unexpected payload".to_string(),
+                )
             })?;
             Ok(unescape_html_once(&raw))
         };
@@ -162,7 +175,10 @@ impl Free {
             );
             let resp = http_client()
                 .post(&url)
-                .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+                .header(
+                    "Content-Type",
+                    "application/x-www-form-urlencoded;charset=UTF-8",
+                )
                 .header("User-Agent", UA)
                 .body(body)
                 .send()
@@ -179,7 +195,9 @@ impl Free {
                 .await
                 .map_err(|e| AttemptResult::Error(format!("bad_response: {e}")))?;
             parse_google(&data).ok_or_else(|| {
-                AttemptResult::Error("Google GTX translate returned an unexpected payload".to_string())
+                AttemptResult::Error(
+                    "Google GTX translate returned an unexpected payload".to_string(),
+                )
             })
         };
         match tokio::time::timeout(limit, fut).await {
@@ -212,7 +230,9 @@ fn quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for b in text.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             _ => {
                 let _ = write!(out, "%{b:02X}");
             }
@@ -242,20 +262,22 @@ fn parse_google(data: &Value) -> Option<String> {
     let mut out = String::new();
     for segment in first {
         if let Some(pair) = segment.as_array()
-            && let Some(piece) = pair.first().and_then(Value::as_str) {
-                out.push_str(piece);
-            }
+            && let Some(piece) = pair.first().and_then(Value::as_str)
+        {
+            out.push_str(piece);
+        }
     }
     Some(out)
 }
 
 /// 与 Python `_unescape_html_once` 一致:只认具名实体与数字实体,只还原一次。
-static ENTITY_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
-    Regex::new(r"(?i)&(amp|lt|gt|quot|apos|nbsp|#([0-9]+)|#x([0-9a-f]+));").ok()
-});
+static ENTITY_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?i)&(amp|lt|gt|quot|apos|nbsp|#([0-9]+)|#x([0-9a-f]+));").ok());
 
 fn unescape_html_once(text: &str) -> String {
-    let Some(re) = ENTITY_RE.as_ref() else { return text.to_string() };
+    let Some(re) = ENTITY_RE.as_ref() else {
+        return text.to_string();
+    };
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for caps in re.captures_iter(text) {
@@ -265,7 +287,9 @@ fn unescape_html_once(text: &str) -> String {
         let decoded = if let Some(dec) = caps.get(2) {
             dec.as_str().parse::<u32>().ok().and_then(char::from_u32)
         } else if let Some(hex) = caps.get(3) {
-            u32::from_str_radix(hex.as_str(), 16).ok().and_then(char::from_u32)
+            u32::from_str_radix(hex.as_str(), 16)
+                .ok()
+                .and_then(char::from_u32)
         } else {
             match named.to_ascii_lowercase().as_str() {
                 "amp" => Some('&'),

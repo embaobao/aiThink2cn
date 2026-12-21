@@ -20,7 +20,8 @@ const TECHNICAL_FILE_EXTENSIONS: &str = "js|mjs|cjs|ts|tsx|jsx|json|jsonc|jsonl|
 const SCOPED_PACKAGE: &str = r"[a-z0-9][a-z0-9._-]*/[a-z0-9](?:[a-z0-9._-]*[a-z0-9_-])?";
 
 const HAN: &str = r"\u2e80-\u2e99\u2e9b-\u2ef3\u2f00-\u2fd5\u3005\u3007\u3021-\u3029\u3038-\u303b\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufa6d\ufa70-\ufad9\U00016fe2-\U00016fe3\U00016ff0-\U00016ff6\U00020000-\U0002a6df\U0002a700-\U0002b81d\U0002b820-\U0002cead\U0002ceb0-\U0002ebe0\U0002ebf0-\U0002ee5d\U0002f800-\U0002fa1d\U00030000-\U0003134a\U00031350-\U00033479";
-const HIRAGANA: &str = r"\u3041-\u3096\u309d-\u309f\U0001b001-\U0001b11f\U0001b132\U0001b150-\U0001b152\U0001f200";
+const HIRAGANA: &str =
+    r"\u3041-\u3096\u309d-\u309f\U0001b001-\U0001b11f\U0001b132\U0001b150-\U0001b152\U0001f200";
 const KATAKANA: &str = r"\u30a1-\u30fa\u30fd-\u30ff\u31f0-\u31ff\u32d0-\u32fe\u3300-\u3357\uff66-\uff6f\uff71-\uff9d\U0001aff0-\U0001aff3\U0001aff5-\U0001affb\U0001affd-\U0001affe\U0001b000\U0001b120-\U0001b122\U0001b155\U0001b164-\U0001b167";
 const HANGUL: &str = r"\u1100-\u11ff\u302e-\u302f\u3131-\u318e\u3200-\u321e\u3260-\u327e\ua960-\ua97c\uac00-\ud7a3\ud7b0-\ud7c6\ud7cb-\ud7fb\uffa0-\uffbe\uffc2-\uffc7\uffca-\uffcf\uffd2-\uffd7\uffda-\uffdc";
 const CYRILLIC: &str = r"\u0400-\u0484\u0487-\u052f\u1c80-\u1c8a\u1d2b\u1d78\u2de0-\u2dff\ua640-\ua69f\ufe2e-\ufe2f\U0001e030-\U0001e06d\U0001e08f";
@@ -54,8 +55,7 @@ fn technical_token_pattern() -> String {
 static USED_PLACEHOLDER_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{\s*(\d+)\s*\}\}").unwrap());
 static HR_LINE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})[ \t]*\r?$")
-        .unwrap()
+    Regex::new(r"^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})[ \t]*\r?$").unwrap()
 });
 static FENCE_OPEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^([ \t]*)(`{3,}|~{3,})([^\n]*)$").unwrap());
@@ -78,12 +78,10 @@ static POSIX_OR_REL_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
     )))
     .unwrap()
 });
-static ISSUE_REF_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&js(r"(?:^|(?<=[~s~(]))#[0-9]{1,5}(?![0-9A-Za-z_])")).unwrap()
-});
-static SCOPED_PACKAGE_PATH_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!("^{SCOPED_PACKAGE}$")).unwrap()
-});
+static ISSUE_REF_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&js(r"(?:^|(?<=[~s~(]))#[0-9]{1,5}(?![0-9A-Za-z_])")).unwrap());
+static SCOPED_PACKAGE_PATH_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("^{SCOPED_PACKAGE}$")).unwrap());
 static TECHNICAL_TOKEN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&js(&technical_token_pattern())).unwrap());
 static PLACEHOLDER_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -112,11 +110,9 @@ static SPANISH_HINT_RE: LazyLock<Regex> = LazyLock::new(|| {
 static PORTUGUESE_HINT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i:(?<![0-9A-Za-z_])(?:para|como|mais|uma|isso|este|esta|entre|sobre|desde|pelo|pela|dos|das|nos|nas|sem|mas|porque|quando|onde|pode|aqui|fazer|agora|muito|tudo|cada|outro|outra|ainda)(?![0-9A-Za-z_])|(?<![0-9A-Za-z_.])com(?![0-9A-Za-z_]))|[ãõçáéíóúâêôà]").unwrap()
 });
-static VIETNAMESE_UNIQUE_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[ăâđơưĂÂĐƠƯằắẳẵặầấẩẫậềếểễệồốổỗộờớởỡợừứửữự]").unwrap()
-});
-static TURKISH_UNIQUE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[ğĞıİşŞ]").unwrap());
+static VIETNAMESE_UNIQUE_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[ăâđơưĂÂĐƠƯằắẳẵặầấẩẫậềếểễệồốổỗộờớởỡợừứửữự]").unwrap());
+static TURKISH_UNIQUE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ğĞıİşŞ]").unwrap());
 static TURKISH_HINT_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?<!\p{L})(?:ve|ile|bir|bu|için|gibi|olarak|daha|olan|veya|ancak|fakat|çünkü|eğer|değil|üzerinde|sonra|önce|hata|dosya|komut|işlem|kontrol|tamamlandı|güncelleme|ayarlar|başarılı|çalışıyor|bekleniyor|yapılandırma|sonuç)(?!\p{L})").unwrap()
 });
@@ -150,9 +146,10 @@ impl Masker {
         for caps in USED_PLACEHOLDER_RE.captures_iter(text) {
             let caps = caps.unwrap();
             if let Some(m) = caps.get(1)
-                && let Ok(n) = m.as_str().parse::<usize>() {
-                    used.insert(n);
-                }
+                && let Ok(n) = m.as_str().parse::<usize>()
+            {
+                used.insert(n);
+            }
         }
         Self {
             used,
@@ -487,4 +484,3 @@ pub fn should_skip(text: &str, target: &str) -> bool {
     let (restored, _) = unmask(&masked, &technical_tokens);
     is_target_language(&restored, key)
 }
-
