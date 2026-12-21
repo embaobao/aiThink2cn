@@ -1,0 +1,8 @@
+{
+  "min_chars": 6,
+  "min_words": 2,
+  "han_run": 4,
+  "word_run": 3,
+  "request_timeout_s": 8,
+  "element_min_chars": 12
+}

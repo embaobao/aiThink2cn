@@ -1,0 +1,17 @@
+{"label": "长句正文", "text": "The build finished without errors, and all three checks passed as expected.", "want_translate": true, "why": null}
+{"label": "两词短句 Looks good.", "text": "Looks good.", "want_translate": true, "why": null}
+{"label": "两词短句 Sounds right.", "text": "Sounds right.", "want_translate": true, "why": null}
+{"label": "列表项(44 字符)", "text": "- First item in the list of things to verify", "want_translate": true, "why": null}
+{"label": "短列表项", "text": "- Run the checks", "want_translate": true, "why": null}
+{"label": "代码前的引导句(22 字符)", "text": "Run this to reproduce:", "want_translate": true, "why": null}
+{"label": "表格单元格句子", "text": "The cache is keyed by the SHA-256 of the source text.", "want_translate": true, "why": null}
+{"label": "步骤说明", "text": "Step 1: clone the repository and install the dependencies.", "want_translate": true, "why": null}
+{"label": "带行内代码的句子", "text": "Then run `pytest -q` to confirm that everything passes.", "want_translate": true, "why": null}
+{"label": "思考短句", "text": "Let me check the file first.", "want_translate": true, "why": null}
+{"label": "单词碎片 Done.", "text": "Done.", "want_translate": false, "why": "short"}
+{"label": "单词碎片 OK", "text": "OK", "want_translate": false, "why": "short"}
+{"label": "符号", "text": "---", "want_translate": false, "why": "short"}
+{"label": "数字", "text": "42", "want_translate": false, "why": "short"}
+{"label": "已是中文", "text": "这一段已经是中文了所以不需要再翻译成中文。", "want_translate": false, "why": "already_zh"}
+{"label": "纯代码(无长单词)", "text": "{ \"a\": 1, \"b\": [2, 3] }", "want_translate": false, "why": "no_latin_words"}
+{"label": "空", "text": "", "want_translate": false, "why": "short"}

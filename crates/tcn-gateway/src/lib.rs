@@ -1,0 +1,12 @@
+//! tcn 翻译网关的核心库。
+//!
+//! 一个翻译核心 + 七个插件。核心只做翻译,译文永不进入模型上下文。
+//! 这一层只有纯函数和领域类型,不做 I/O —— 能测的东西都在这儿,方便对照 Python 参照实现逐条验证。
+
+pub mod cache;
+pub mod mask;
+pub mod policy;
+
+pub use cache::{cache_key, cache_key_for_version, PIPELINE_VERSION};
+pub use mask::{mask, should_skip, unmask};
+pub use policy::{should_translate, Policy, SkipReason};

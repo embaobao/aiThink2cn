@@ -1,0 +1,58 @@
+{"op": "mask", "text": "Template {{0}} calls `replace(\"$&\", $1)` on C:\\Users\\dev\\app.mjs and lib/ai-provider.mjs.\nCheck https://example.com/docs/v1_(beta). Also keep input/output and HTTP/1.1 untouched.\n---\n```js\nconst price = \"$& $$ $1 {{0}}\";\n```", "target": null, "masked": "Template {{0}} calls {{3}} on {{5}} and {{6}}.\nCheck {{4}}). Also keep input/output and HTTP/1.1 untouched.\n{{1}}\n{{2}}", "tokens": [[1, "---"], [2, "```js\nconst price = \"$& $$ $1 {{0}}\";\n```"], [3, "`replace(\"$&\", $1)`"], [4, "https://example.com/docs/v1_(beta"], [5, "C:\\Users\\dev\\app.mjs"], [6, "lib/ai-provider.mjs"]]}
+{"op": "mask", "text": "Before block.\r\n```js\r\nconst x = 1;\r\n```\r\n---\r\nAfter block prose.", "target": null, "masked": "Before block.\r\n{{0}}\n{{1}}\nAfter block prose.", "tokens": [[0, "```js\r\nconst x = 1;\r\n```\r"], [1, "---\r"]]}
+{"op": "mask", "text": "Check `foo()` and `bar()` now.", "target": null, "masked": "Check {{0}} and {{1}} now.", "tokens": [[0, "`foo()`"], [1, "`bar()`"]]}
+{"op": "mask", "text": "Check these: (package.json, README.md, lib.mjs:42, app.ts#L10-L20, App.tsx:5:8, settings.toml, go.mod, routes.test.ts#L10, parse_config, MAX_RETRY_COUNT, retryErrors, isBufferedTailFlush, --force, --no-ff, --max-old-space-size, $ENV_VAR, $HOME, %APPDATA%, @scope/pkg, @my-scope/pkg.js, obj.method(), fs.statSync(filePath), obj.go(), obj.set({ enabled: true })).", "target": null, "masked": "Check these: ({{0}}, {{1}}, {{2}}, {{3}}, {{4}}, {{5}}, {{6}}, {{7}}, {{8}}, {{9}}, {{10}}, {{11}}, {{12}}, {{13}}, {{14}}, {{15}}, {{16}}, {{17}}, {{18}}, {{19}}, {{20}}, {{21}}, {{22}}, {{23}}).", "tokens": [[0, "package.json"], [1, "README.md"], [2, "lib.mjs:42"], [3, "app.ts#L10-L20"], [4, "App.tsx:5:8"], [5, "settings.toml"], [6, "go.mod"], [7, "routes.test.ts#L10"], [8, "parse_config"], [9, "MAX_RETRY_COUNT"], [10, "retryErrors"], [11, "isBufferedTailFlush"], [12, "--force"], [13, "--no-ff"], [14, "--max-old-space-size"], [15, "$ENV_VAR"], [16, "$HOME"], [17, "%APPDATA%"], [18, "@scope/pkg"], [19, "@my-scope/pkg.js"], [20, "obj.method()"], [21, "fs.statSync(filePath)"], [22, "obj.go()"], [23, "obj.set({ enabled: true })"]]}
+{"op": "mask", "text": "Call obj.method(`README.md`) with lib/file.ts.", "target": null, "masked": "Call obj.method({{0}}) with {{1}}.", "tokens": [[0, "`README.md`"], [1, "lib/file.ts"]]}
+{"op": "mask", "text": "Checking Summary in Antigravity, e.g. i.e. v2.19.7 done.Next, real-time and end-to-end.", "target": null, "masked": "Checking Summary in Antigravity, e.g. i.e. v2.19.7 done.Next, real-time and end-to-end.", "tokens": []}
+{"op": "mask", "text": "profile.jsonish", "target": null, "masked": "profile.jsonish", "tokens": []}
+{"op": "mask", "text": "retryErrors.Next", "target": null, "masked": "retryErrors.Next", "tokens": []}
+{"op": "mask", "text": "word--force", "target": null, "masked": "word--force", "tokens": []}
+{"op": "mask", "text": "créateCache", "target": null, "masked": "créateCache", "tokens": []}
+{"op": "mask", "text": "Dockerfile", "target": null, "masked": "Dockerfile", "tokens": []}
+{"op": "mask", "text": "Review README.md. Then install @scope/pkg...", "target": null, "masked": "Review {{0}}. Then install {{1}}...", "tokens": [[0, "README.md"], [1, "@scope/pkg"]]}
+{"op": "mask", "text": "Run `pytest -q` in packages/cli-sidecar-proxy and check config.yaml.", "target": null, "masked": "Run {{0}} in packages/cli-sidecar-proxy and check {{1}}.", "tokens": [[0, "`pytest -q`"], [1, "config.yaml"]]}
+{"op": "mask", "text": "在README.md中", "target": null, "masked": "在{{0}}中", "tokens": [[0, "README.md"]]}
+{"op": "mask", "text": "中文package.json中文", "target": null, "masked": "中文{{0}}中文", "tokens": [[0, "package.json"]]}
+{"op": "mask", "text": "Open C:\\Users\\dev\\app.mjs then /usr/local/bin/node and ./relative/path/file.py.", "target": null, "masked": "Open {{0}} then {{1}} and {{2}}", "tokens": [[0, "C:\\Users\\dev\\app.mjs"], [1, "/usr/local/bin/node"], [2, "./relative/path/file.py."]]}
+{"op": "mask", "text": "See https://example.com/docs/page), and https://example.com/a.", "target": null, "masked": "See {{0}}), and {{1}}.", "tokens": [[0, "https://example.com/docs/page"], [1, "https://example.com/a"]]}
+{"op": "mask", "text": "```ts\nexport const x = 1;\n```", "target": null, "masked": "{{0}}", "tokens": [[0, "```ts\nexport const x = 1;\n```"]]}
+{"op": "mask", "text": "~~~python\nx = 1\n~~~", "target": null, "masked": "{{0}}", "tokens": [[0, "~~~python\nx = 1\n~~~"]]}
+{"op": "mask", "text": "Use @scope/pkg with @scope/pkg.js today.", "target": null, "masked": "Use {{0}} with {{1}} today.", "tokens": [[0, "@scope/pkg"], [1, "@scope/pkg.js"]]}
+{"op": "mask", "text": "file.jsonish and a.b.c.md and a.b.c.md:12:34 and x.md#L1-L2", "target": null, "masked": "file.jsonish and {{0}} and {{1}} and {{2}}", "tokens": [[0, "a.b.c.md"], [1, "a.b.c.md:12:34"], [2, "x.md#L1-L2"]]}
+{"op": "skip", "text": "Update package.json and fix retryErrors", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "Check README.md and retryErrors.", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "Fix parse_config", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "Fix 文件 retryErrors", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "שלום package.json", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "Die check.json", "target": "en", "skip": false}
+{"op": "skip", "text": "package.json --force", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "package.json --force retryErrors", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "   \n\t  ", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "```ts\nexport const x = 1;\n```", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "12345.67 + 890 = 13235.67", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "---", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "https://example.com/a/b", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "先检查 `lib/proxy.mjs` 中的 HTTP 和 JSON 代理逻辑。", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "這是一段繁體中文思考內容。", "target": "zh-TW", "skip": true}
+{"op": "skip", "text": "Let us inspect the proxy settings carefully.", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "CHECK THE PROXY SETTINGS NOW", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "Let us inspect the proxy settings carefully.", "target": "en", "skip": true}
+{"op": "skip", "text": "先检查代理设置。", "target": "en", "skip": false}
+{"op": "skip", "text": "これは日本語のテスト文章です。", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "これは日本語のテスト文章です。", "target": "ja", "skip": true}
+{"op": "skip", "text": "이것은 한국어 테스트 문장입니다。", "target": "ko", "skip": true}
+{"op": "skip", "text": "これ", "target": "ja", "skip": true}
+{"op": "skip", "text": "한", "target": "ko", "skip": false}
+{"op": "skip", "text": "Vamos verificar a configuração do proxy com cuidado.", "target": "en", "skip": false}
+{"op": "skip", "text": "Vamos verificar a configuracao para fazer tudo agora.", "target": "en", "skip": false}
+{"op": "skip", "text": "Yapılandırma kontrolü başarıyla tamamlandı.", "target": "en", "skip": false}
+{"op": "skip", "text": "Bu dosya ve komut kontrol edildi.", "target": "en", "skip": false}
+{"op": "skip", "text": "I've checked the proxy config carefully.", "target": "en", "skip": true}
+{"op": "skip", "text": "กำลังตรวจสอบการตั้งค่าพร็อกซี", "target": "en", "skip": false}
+{"op": "skip", "text": "在README.md中", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "中文package.json中文", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "更新 README.md 和 config.yaml 后重启。", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "文件 the", "target": "zh-CN", "skip": true}
+{"op": "skip", "text": "文件 check", "target": "zh-CN", "skip": false}
+{"op": "skip", "text": "中文中文中文 the and more", "target": "zh-CN", "skip": false}

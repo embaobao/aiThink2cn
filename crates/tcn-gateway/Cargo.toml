@@ -1,0 +1,30 @@
+[package]
+name = "tcn-gateway"
+description = "tcn 翻译网关:翻译核心 + 插件配置下发。零污染,译文永不进入模型上下文。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "tcn_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tcn-gateway"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs", "io-util"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "gzip"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+sha2 = "0.10"
+regex = "1"
+unicode-width = "0.2"
+tower-http = { version = "0.6", features = ["cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
