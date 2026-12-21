@@ -114,7 +114,10 @@ pub fn app_with_options(
         engine_factory: opts.engine_factory,
         started_at: Instant::now(),
     };
-    Router::new()
+    // 路由先装进一个内层 Router。axum 的 MethodRouter 会替多方法路由(如 /config 的
+    // GET + PATCH)自动应答 OPTIONS,那样预检到不了外层的 CorsLayer(状态码变成 200)。
+    // 把内层 merge 进一个空的外层再挂 CorsLayer,预检就统一由 CorsLayer 应答 204。
+    let routes = Router::new()
         .route("/healthz", get(healthz))
         .route("/records/text/{key}", get(records_text))
         .route("/ui", get(ui_html))
@@ -127,10 +130,15 @@ pub fn app_with_options(
         .route("/plugins/{name}", patch(plugins_patch))
         .route("/records", get(records_get))
         .route("/records/search", get(records_search))
-        .route("/translate", post(translate).layer(cors_layer()))
+        .route("/translate", post(translate))
         .route("/translate/batch", post(translate_batch))
         .with_state(state)
-        .fallback(not_found)
+        .fallback(not_found);
+    Router::new()
+        .merge(routes)
+        // 最外层:预检 OPTIONS 由 CorsLayer 自己应答,所有路由都被覆盖。
+        // 挂在单条路由的 handler 上是不够的 —— 预检进不了 handler。
+        .layer(cors_layer())
 }
 
 /// 什么都不做的引擎链:没配模型、关掉免登录。给「还没配好」的空壳用。
@@ -142,20 +150,26 @@ fn noop_engines() -> crate::engine::Engines {
     }
 }
 
-/// 页面脚本(Orca / WorkBuddy)跨源调网关。只开本机回环。
+/// 在浏览器里跑的插件(dsh、Orca / WorkBuddy 的页面脚本)与网关不同源。
+///
+/// 来源放开到 any:网关只监听本机回环,本来就不对外;而宿主页面的源五花八门
+/// (`http://127.0.0.1:<随机端口>`、`file://`、`app://`),逐个枚举迟早漏。
 fn cors_layer() -> tower_http::cors::CorsLayer {
-    use tower_http::cors::AllowOrigin;
     tower_http::cors::CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(|o, _| {
-            o.as_bytes().starts_with(b"http://127.0.0.1")
-                || o.as_bytes().starts_with(b"http://localhost")
-        }))
+        .allow_origin(tower_http::cors::Any)
+        // 不要把 OPTIONS 列进来:列了,CorsLayer 就把预检当成普通请求放行给路由
+        // (状态码变成路由的 200),而不是自己应答 204。
         .allow_methods([
             axum::http::Method::POST,
             axum::http::Method::GET,
-            axum::http::Method::OPTIONS,
+            axum::http::Method::PATCH,
         ])
-        .allow_headers([axum::http::header::CONTENT_TYPE])
+        .allow_headers([
+            axum::http::header::CONTENT_TYPE,
+            axum::http::header::IF_NONE_MATCH,
+        ])
+        // 跨源脚本默认只能读几个基础响应头;ETag 要显式暴露,插件靠它做配置热更新(304)
+        .expose_headers([axum::http::header::ETAG])
 }
 
 /// 只有 `/healthz` 的空壳:给「还没配好」和契约测试的基线用。

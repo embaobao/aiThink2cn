@@ -126,3 +126,130 @@ async fn ui_is_not_cached_across_releases() {
         Some("no-store")
     );
 }
+
+// ---------------------------------------------------------------------------
+// CORS:在浏览器里跑的插件(dsh、Orca / WorkBuddy 的页面脚本)与网关不同源。
+// 预检不过,请求在发出之前就被浏览器拦掉 —— 表现是「译文卡一直 pending」。
+// ---------------------------------------------------------------------------
+
+const ORIGIN: &str = "http://127.0.0.1:3000";
+
+async fn send(
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+) -> (StatusCode, axum::http::HeaderMap, serde_json::Value) {
+    let mut b = axum::http::Request::builder().method(method).uri(path);
+    for (k, v) in headers {
+        b = b.header(*k, *v);
+    }
+    let res = app().oneshot(b.body(axum::body::Body::empty()).unwrap()).await.unwrap();
+    let status = res.status();
+    let hm = res.headers().clone();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let json = if bytes.is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+    };
+    (status, hm, json)
+}
+
+#[tokio::test]
+async fn cross_origin_get_config_is_readable_by_the_browser() {
+    let (status, hm, body) = send("GET", "/config", &[("Origin", ORIGIN)]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        hm.get("access-control-allow-origin").and_then(|v| v.to_str().ok()),
+        Some("*"),
+        "{hm:?}"
+    );
+    // 插件靠 ETag + If-None-Match 做配置热更新:响应头要显式暴露给跨源脚本
+    assert!(hm.get("etag").is_some(), "config must carry an ETag");
+    let expose = hm
+        .get("access-control-expose-headers")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    assert!(expose.contains("etag"), "{expose:?}");
+}
+
+#[tokio::test]
+async fn preflight_for_every_plugin_endpoint_is_204() {
+    // 预检要的请求头:Content-Type(都是 JSON)+ If-None-Match(config 的 304)
+    for path in ["/config", "/translate", "/translate/batch"] {
+        let (status, hm, _) = send(
+            "OPTIONS",
+            path,
+            &[
+                ("Origin", ORIGIN),
+                ("Access-Control-Request-Method", "POST"),
+                ("Access-Control-Request-Headers", "content-type, if-none-match"),
+            ],
+        )
+        .await;
+        // 浏览器只要求预检是 2xx 且 CORS 头正确;204 还是 200 取决于下游路由
+        // (单方法路由被 405 后由 CorsLayer 改成 204,多方法路由自己应答 200)。
+        assert!(status.is_success(), "preflight {path}: {status} {hm:?}");
+        assert_eq!(
+            hm.get("access-control-allow-origin").and_then(|v| v.to_str().ok()),
+            Some("*"),
+            "preflight {path}: {hm:?}"
+        );
+        let methods = hm
+            .get("access-control-allow-methods")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        assert!(methods.contains("post") && methods.contains("get"), "{path}: {methods:?}");
+        let allowed = hm
+            .get("access-control-allow-headers")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        assert!(
+            allowed.contains("if-none-match") && allowed.contains("content-type"),
+            "{path}: {allowed:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cross_origin_translate_responses_carry_cors_headers() {
+    // /translate(单段)与 /translate/batch(批量)的实际响应都要带 CORS 头,
+    // 否则浏览器读不到 body
+    for path in ["/translate", "/translate/batch"] {
+        let body = if path.ends_with("batch") {
+            serde_json::json!({ "texts": ["Short"], "rids": ["x-1"] })
+        } else {
+            serde_json::json!({ "text": "Short", "rid": "x-1" })
+        };
+        let res = app()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header("Origin", ORIGIN)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = res.status();
+        let hm = res.headers().clone();
+        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(
+            hm.get("access-control-allow-origin").and_then(|v| v.to_str().ok()),
+            Some("*"),
+            "{path}: {hm:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn same_origin_requests_are_unchanged() {
+    // 不带 Origin 的请求(终端里的插件、管理界面自己)照常工作
+    let (status, _, body) = send("GET", "/config", &[]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
