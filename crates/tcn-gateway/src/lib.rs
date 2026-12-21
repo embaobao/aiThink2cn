@@ -4,6 +4,7 @@
 //! 这一层只有纯函数和领域类型,不做 I/O —— 能测的东西都在这儿,方便对照 Python 参照实现逐条验证。
 
 pub mod cache;
+pub mod http;
 pub mod mask;
 pub mod policy;
 
