@@ -1169,3 +1169,80 @@ async fn records_search_still_works_without_a_cache() {
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(body["hits"].as_array().unwrap().len(), 1, "{body}");
 }
+
+// ---------------------------------------------------------------------------
+// 插件契约:七个宿主插件只读 /config 的 policy / display / links / version
+// 四个键(snake_case)。它们不读 registry。这个形状是插件与网关之间唯一的
+// 配置契约,改它之前先让七个插件的读取代码跟上。
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn config_carries_the_plugin_facing_policy_block() {
+    let app = setup("plugin-policy").app;
+    let (status, _, body) = get(&app, "/config").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let policy = &body["policy"];
+    for key in [
+        "min_chars",
+        "min_words",
+        "han_run",
+        "word_run",
+        "element_min_chars",
+        "request_timeout_s",
+    ] {
+        assert!(
+            policy[key].is_number(),
+            "policy.{key} must be a number for plugins, got {policy}"
+        );
+    }
+    assert!(
+        body["version"].is_string() && !body["version"].as_str().unwrap().is_empty(),
+        "version must be a non-empty string, got {}",
+        body["version"]
+    );
+}
+
+#[tokio::test]
+async fn config_carries_the_plugin_facing_display_and_links_blocks() {
+    let app = setup("plugin-display").app;
+    let (_, _, body) = get(&app, "/config").await;
+    let display = &body["display"];
+    for key in [
+        "mode",
+        "style",
+        "translate_code",
+        "translate_thinking",
+        "max_chars",
+    ] {
+        assert!(!display[key].is_null(), "display.{key} missing: {display}");
+    }
+    assert!(
+        matches!(display["mode"].as_str(), Some("bilingual" | "zh_only" | "off")),
+        "display.mode must be one of the three plugin-known values, got {}",
+        display["mode"]
+    );
+    assert!(
+        matches!(display["style"].as_str(), Some("card" | "inline" | "compact")),
+        "display.style must be one of the three plugin-known values, got {}",
+        display["style"]
+    );
+    let links = &body["links"];
+    assert!(links["enabled"].is_boolean(), "{links}");
+    assert!(links["providers"].is_array(), "{links}");
+}
+
+#[tokio::test]
+async fn config_plugin_block_follows_the_config_file() {
+    // 插件读到的值必须跟着配置文件走:改了 min_words,/config 里就是新值。
+    let s = setup("plugin-follows");
+    let (status, body) = patch(
+        &s.app,
+        "/config",
+        json!({ "set": { "policy.min_words": 1, "display.translate_code": true } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, _, body) = get(&s.app, "/config").await;
+    assert_eq!(body["policy"]["min_words"], json!(1), "{body}");
+    assert_eq!(body["display"]["translate_code"], json!(true), "{body}");
+}

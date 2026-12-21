@@ -352,6 +352,12 @@ function field(entry) {
     num.value = cur;
     num.addEventListener("change", () => { const v = Number(num.value); if (v >= k.min && v <= k.max) set(v); else flash(`超出范围 ${k.min}–${k.max}`, true); });
     c.append(num);
+  } else if (entry.control === "list") {
+    // 字符串列表:逗号分隔的输入框,整体编辑。网关负责去空白、去重。
+    const inp = el("input", { type: "text", "aria-label": entry.label, autocomplete: "off" });
+    inp.value = Array.isArray(cur) ? cur.join(", ") : "";
+    inp.addEventListener("change", () => { if (inp.value !== (Array.isArray(cur) ? cur.join(", ") : "")) set(inp.value); });
+    c.append(inp);
   } else {
     const isSecret = entry.secret;
     const inp = el("input", { type: isSecret ? "password" : "text", "aria-label": entry.label, autocomplete: "off" });

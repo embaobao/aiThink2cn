@@ -517,6 +517,7 @@ fn registry_json() -> Value {
                     "options": opts.iter().map(|o| json!({ "value": o.value, "label": o.label })).collect::<Vec<_>>(),
                 }),
                 Kind::Text => json!({ "kind": "text" }),
+                Kind::List => json!({ "kind": "list" }),
             };
             json!({
                 "key": e.key,
@@ -538,7 +539,15 @@ fn config_payload(cfg: &Config) -> Result<(String, Value), Response> {
     let masked = masked_config(cfg)?;
     Ok((
         version.clone(),
-        json!({ "config": masked, "registry": registry_json(), "version": version }),
+        json!({
+            "config": masked,
+            "registry": registry_json(),
+            "version": version,
+            // 插件契约:七个宿主插件只读下面三个块(snake_case),不读 registry。
+            "policy": cfg.policy,
+            "display": cfg.display,
+            "links": cfg.links,
+        }),
     ))
 }
 
@@ -611,6 +620,29 @@ fn validate_value(entry: &Entry, value: &Value) -> Result<String, String> {
             Some(s) => serde_json::to_string(s).map_err(|e| format!("{key}: {e}")),
             None => Err(format!("{key}: expected string")),
         },
+        Kind::List => {
+            // 界面上是逗号分隔的输入框;也接受数组。去空白、去空项、去重,保持顺序。
+            let raw: Vec<String> = match value {
+                Value::String(s) => s.split(',').map(str::to_owned).collect(),
+                Value::Array(items) => items
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_owned)
+                            .ok_or_else(|| format!("{key}: expected a list of names"))
+                    })
+                    .collect::<Result<_, _>>()?,
+                _ => return Err(format!("{key}: expected a comma-separated list")),
+            };
+            let mut names: Vec<String> = Vec::new();
+            for name in raw {
+                let name = name.trim();
+                if !name.is_empty() && !names.iter().any(|n| n == name) {
+                    names.push(name.to_owned());
+                }
+            }
+            serde_json::to_string(&names).map_err(|e| format!("{key}: {e}"))
+        }
     }
 }
 

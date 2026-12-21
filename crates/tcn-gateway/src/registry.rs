@@ -19,6 +19,8 @@ pub enum Kind {
     Number { min: f64, max: f64, step: f64 },
     Choice(Vec<ChoiceOpt>),
     Text,
+    /// 字符串列表。界面上是一个逗号分隔的输入框,整体编辑。
+    List,
 }
 
 /// 下拉选项。
@@ -72,7 +74,7 @@ impl Entry {
 
 /// 全部条目。**顺序就是界面顺序**:按组、再按 rank。同一组的条目必须连在一起。
 pub fn entries() -> Vec<Entry> {
-    use Kind::{Bool, Choice, Number, Text};
+    use Kind::{Bool, Choice, List, Number, Text};
     let c = |v: &str, l: &str| ChoiceOpt {
         value: v.into(),
         label: l.into(),
@@ -144,6 +146,21 @@ pub fn entries() -> Vec<Entry> {
                 max: 100_000.0,
                 step: 100.0,
             },
+        ),
+        // ── 快速跳转 ──────────────────────────────────────────
+        Entry::new(
+            "/links/enabled",
+            "links",
+            "启用快速跳转",
+            "译文卡片上的「跳回原文」等按钮。关掉后卡片只有译文。",
+            Bool,
+        ),
+        Entry::new(
+            "/links/providers",
+            "links",
+            "启用的跳转",
+            "逗号分隔。内置:jump(跳回原文)、url、issue、path。装了新插件后把它的名字加进来。",
+            List,
         ),
         // ── 策略 ──────────────────────────────────────────────
         Entry::new(
@@ -419,6 +436,7 @@ pub fn control_for(e: &Entry) -> &'static str {
         Kind::Number { .. } => "number",
         Kind::Choice(_) => "select",
         Kind::Text => "text",
+        Kind::List => "list",
     }
 }
 
@@ -427,6 +445,7 @@ pub fn group_label(group: &str) -> &'static str {
     match group {
         "gateway" => "网关",
         "display" => "显示",
+        "links" => "快速跳转",
         "policy" => "翻译策略",
         "scheduler" => "调度",
         "translator" => "翻译引擎",

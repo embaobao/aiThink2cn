@@ -82,6 +82,7 @@ pub struct Config {
     pub gateway: Gateway,
     pub display: Display,
     pub policy: Policy,
+    pub links: Links,
     pub scheduler: Scheduler,
     pub translator: Translator,
     pub records: Records,
@@ -147,6 +148,14 @@ pub struct Display {
     pub max_chars: i64,
 }
 
+/// 快速跳转:页面注入类插件(Orca / WorkBuddy)在译文卡片上提供哪些跳转。
+/// 可插拔清单 —— 新增一种跳转只需在插件里加一项,再在这里列出来。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Links {
+    pub enabled: bool,
+    pub providers: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Scheduler {
     pub max_concurrency: i64,
@@ -208,6 +217,10 @@ pub fn defaults() -> Config {
             max_chars: 2000,
         },
         policy: Policy::default(),
+        links: Links {
+            enabled: true,
+            providers: vec!["jump".to_string()],
+        },
         scheduler: Scheduler {
             max_concurrency: 8,
             max_inflight_per_plugin: 4,
@@ -253,9 +266,17 @@ struct RawConfig {
     gateway: RawGateway,
     display: RawDisplay,
     policy: RawPolicy,
+    links: RawLinks,
     scheduler: RawScheduler,
     translator: RawTranslator,
     records: RawRecords,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawLinks {
+    enabled: Option<bool>,
+    providers: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -374,6 +395,10 @@ impl RawConfig {
                     .element_min_chars
                     .unwrap_or(d.policy.element_min_chars),
                 max_chars: self.policy.max_chars.unwrap_or(d.policy.max_chars),
+            },
+            links: Links {
+                enabled: self.links.enabled.unwrap_or(d.links.enabled),
+                providers: self.links.providers.unwrap_or(d.links.providers),
             },
             scheduler: Scheduler {
                 max_concurrency: self
