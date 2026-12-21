@@ -9,8 +9,8 @@
   --paper: #faf9f6;
   --card: #ffffff;
   --ink: #1c1b19;
-  --ink-2: #6b6862;
-  --ink-3: #a8a49c;
+  --ink-2: #5c5954;
+  --ink-3: #6f6b64;  /* 4.9:1 on paper — 层级靠字重和字号拉开,不靠淡到看不清 */
   --line: #e6e3dc;
   --amber: #b8741a;
   --amber-wash: #fbf0e1;
@@ -81,11 +81,11 @@ main::before {
   padding: 14px 0; gap: 6px;
   position: relative; z-index: 2;
 }
-.rail .mark { width: 30px; height: 30px; color: rgba(255, 255, 255, 0.95); margin-bottom: 14px; }
+.rail .mark { width: 30px; height: 30px; color: #ffffff; margin-bottom: 14px; }
 .rail a {
   width: 40px; height: 40px; border-radius: 8px;
   display: grid; place-items: center;
-  color: rgba(255, 255, 255, 0.7);
+  color: rgba(255, 255, 255, 0.93);
   position: relative; cursor: pointer;
   font-size: 15px; text-decoration: none;
 }
@@ -98,7 +98,7 @@ main::before {
   font-size: 12px; padding: 4px 9px; border-radius: 5px; white-space: nowrap;
   opacity: 0; pointer-events: none; transition: opacity 0.12s;
 }
-.rail a:hover span { opacity: 1; }
+.rail a span { opacity: 1; }
 /* 角标:有问题就换色 */
 .rail a i {
   position: absolute; top: 3px; right: 3px;
@@ -107,7 +107,7 @@ main::before {
   padding: 0 4px; border-radius: 6px; line-height: 14px;
 }
 .rail a i.warn { background: #ffd9a8; color: #7a4a08; }
-.rail .foot { margin-top: auto; font: 10px var(--mono); color: rgba(255, 255, 255, 0.55); }
+.rail .foot { margin-top: auto; font: 10px var(--mono); color: rgba(255, 255, 255, 0.93); }
 
 /* ── 主区 ─────────────────────────────────────── */
 main {

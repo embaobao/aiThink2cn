@@ -1,6 +1,6 @@
-/* tcn 管理界面 — 数据 + 渲染。无构建、无依赖。
+/* tcn 管理界面:数据 + 渲染。无构建、无依赖。
    所有数据来自网关:/status /plugins /records /config /translate。
-   设置页的控件按 /config 里的 registry 自动长出来 —— 加一个配置项不用改这里。 */
+   设置页的控件按 /config 里的 registry 自动长出来:加一个配置项不用改这里。 */
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
