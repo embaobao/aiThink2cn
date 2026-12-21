@@ -361,3 +361,31 @@ pub fn check_plugin(name: &str) -> Result<(), String> {
         ))
     }
 }
+
+/// 请求的插件归因。`plugin` 是可选的:协议 1 的七个宿主插件都不发它,只发 `rid`,
+/// 而 `rid` 的前缀就是自己的名字(`omp-text-3`、`hermes-text-1.2`)。
+///
+/// 显式给了就用它(不合法整个拒掉,不清洗);没给就从 `rid` 推断,但只认 `is_known`
+/// 认可的名字 —— 否则网关自己生成的 `gw-8` 会被归给一个不存在的插件 `gw`;
+/// 都推不出来留空 ——
+/// 归因缺了是「未知」,不该让翻译请求失败。
+pub fn resolve_plugin(
+    explicit: Option<String>,
+    rid: &str,
+    is_known: impl Fn(&str) -> bool,
+) -> Result<String, String> {
+    match explicit {
+        Some(p) if !p.is_empty() => {
+            check_plugin(&p)?;
+            Ok(p)
+        }
+        _ => {
+            let head = rid.split('-').next().unwrap_or("");
+            Ok(if name_is_valid(head) && is_known(head) {
+                head.to_owned()
+            } else {
+                String::new()
+            })
+        }
+    }
+}

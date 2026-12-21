@@ -34,7 +34,7 @@ use crate::records::{
     Attempt as RecordAttempt, Outcome, Quality, Record, Recorder, head_of, wants_head,
 };
 use crate::registry::{self, Entry, Kind};
-use crate::router::{Router as Pipeline, Store, Verdict, check_plugin};
+use crate::router::{Router as Pipeline, Store, Verdict};
 use crate::semver::Version;
 
 /// 协议版本。**只在破坏性变更时**升:删字段、改语义。加字段、加端点不升。
@@ -68,6 +68,21 @@ pub struct AppState {
     pub cache_path: Option<PathBuf>,
     pub engine_factory: Option<EngineFactory>,
     started_at: Instant,
+}
+
+impl AppState {
+    /// 这个插件名是否真实存在(插件目录里有一份能解析的清单)。
+    /// 归因推断只认它:没有插件目录时,谁都算不上已知。
+    fn plugin_is_known(&self, name: &str) -> bool {
+        self.plugins_dir
+            .as_deref()
+            .and_then(|dir| crate::plugins::Registry::scan(dir).ok())
+            .is_some_and(|reg| reg.is_known(name))
+    }
+
+    fn resolve_plugin(&self, explicit: Option<String>, rid: &str) -> Result<String, String> {
+        crate::router::resolve_plugin(explicit, rid, |n| self.plugin_is_known(n))
+    }
 }
 
 pub fn app_with(
@@ -236,7 +251,9 @@ async fn not_found() -> (StatusCode, Json<serde_json::Value>) {
 
 #[derive(Deserialize)]
 struct TranslateBody {
-    plugin: String,
+    /// 可选。不给就从 `rid` 前缀推断(见 [`crate::router::resolve_plugin`])。
+    #[serde(default)]
+    plugin: Option<String>,
     text: String,
     #[serde(default)]
     rid: Option<String>,
@@ -244,7 +261,8 @@ struct TranslateBody {
 
 #[derive(Deserialize)]
 struct BatchBody {
-    plugin: String,
+    #[serde(default)]
+    plugin: Option<String>,
     texts: Vec<String>,
     #[serde(default)]
     rids: Option<Vec<String>>,
@@ -405,9 +423,6 @@ async fn translate(
     let Ok(Json(body)) = body else {
         return bad("invalid JSON body");
     };
-    if let Err(e) = check_plugin(&body.plugin) {
-        return bad(e);
-    }
     if body.text.trim().is_empty() {
         return bad("text is required");
     }
@@ -420,8 +435,12 @@ async fn translate(
         r
     });
     let rid = rid.unwrap_or_else(|| format!("gw-{}", crate::router::next_rid()));
+    let plugin = match state.resolve_plugin(body.plugin, &rid) {
+        Ok(p) => p,
+        Err(e) => return bad(e),
+    };
     let v = pipeline.translate(&body.text).await;
-    record_translation(&state, &body.plugin, &rid, &body.text, &v);
+    record_translation(&state, &plugin, &rid, &body.text, &v);
     if v.skip.as_ref() == Some(&crate::policy::SkipReason::TooLong) {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -439,9 +458,6 @@ async fn translate_batch(
     let Ok(Json(body)) = body else {
         return bad("invalid JSON body");
     };
-    if let Err(e) = check_plugin(&body.plugin) {
-        return bad(e);
-    }
     if let Some(rids) = &body.rids
         && rids.len() != body.texts.len()
     {
@@ -453,6 +469,12 @@ async fn translate_batch(
             .map(|_| format!("gw-{}", crate::router::next_rid()))
             .collect()
     });
+    // 归因按第一条的 rid 解析:一次批量请求来自同一个插件
+    let first_rid = rids.first().map(String::as_str).unwrap_or("");
+    let plugin = match state.resolve_plugin(body.plugin, first_rid) {
+        Ok(p) => p,
+        Err(e) => return bad(e),
+    };
     let pipeline = state.pipeline.read().await.clone();
     // 并发处理,保持顺序
     let mut handles = Vec::with_capacity(texts.len());
@@ -468,7 +490,7 @@ async fn translate_batch(
         let (v, text) = h
             .await
             .unwrap_or_else(|_| (Verdict::internal_error(), String::new()));
-        record_translation(&state, &body.plugin, &rid, &text, &v);
+        record_translation(&state, &plugin, &rid, &text, &v);
         items.push(verdict_json(&v, &rid));
     }
     Json(json!({ "items": items })).into_response()
@@ -518,6 +540,7 @@ fn registry_json() -> Value {
                 }),
                 Kind::Text => json!({ "kind": "text" }),
                 Kind::List => json!({ "kind": "list" }),
+                Kind::FileOnly => json!({ "kind": "file-only" }),
             };
             json!({
                 "key": e.key,
@@ -547,6 +570,7 @@ fn config_payload(cfg: &Config) -> Result<(String, Value), Response> {
             "policy": cfg.policy,
             "display": cfg.display,
             "links": cfg.links,
+            "inject": cfg.inject,
         }),
     ))
 }
@@ -643,6 +667,10 @@ fn validate_value(entry: &Entry, value: &Value) -> Result<String, String> {
             }
             serde_json::to_string(&names).map_err(|e| format!("{key}: {e}"))
         }
+        Kind::FileOnly => Err(format!(
+            "{key}: edit this one in the config file ({})",
+            entry.help
+        )),
     }
 }
 

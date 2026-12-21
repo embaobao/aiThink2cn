@@ -16,11 +16,17 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "kind", content = "v", rename_all = "snake_case")]
 pub enum Kind {
     Bool,
-    Number { min: f64, max: f64, step: f64 },
+    Number {
+        min: f64,
+        max: f64,
+        step: f64,
+    },
     Choice(Vec<ChoiceOpt>),
     Text,
     /// 字符串列表。界面上是一个逗号分隔的输入框,整体编辑。
     List,
+    /// 结构太复杂、很少改的项:界面只显示它、说明在哪改,不画控件。
+    FileOnly,
 }
 
 /// 下拉选项。
@@ -74,7 +80,7 @@ impl Entry {
 
 /// 全部条目。**顺序就是界面顺序**:按组、再按 rank。同一组的条目必须连在一起。
 pub fn entries() -> Vec<Entry> {
-    use Kind::{Bool, Choice, List, Number, Text};
+    use Kind::{Bool, Choice, FileOnly, List, Number, Text};
     let c = |v: &str, l: &str| ChoiceOpt {
         value: v.into(),
         label: l.into(),
@@ -161,6 +167,78 @@ pub fn entries() -> Vec<Entry> {
             "启用的跳转",
             "逗号分隔。内置:jump(跳回原文)、url、issue、path。装了新插件后把它的名字加进来。",
             List,
+        ),
+        // ── 页面注入 ──────────────────────────────────────────
+        Entry::new(
+            "/inject/poll_interval_s",
+            "inject",
+            "轮询间隔(秒)",
+            "daemon 多久查一次 Orca / WorkBuddy 的调试端口。",
+            Number {
+                min: 0.1,
+                max: 60.0,
+                step: 0.5,
+            },
+        ),
+        Entry::new(
+            "/inject/hosts",
+            "inject",
+            "要注入的宿主",
+            "每个宿主一项:name、cdp_url(调试端口)、url_match(认领哪些页面)。默认 Orca 和 WorkBuddy。很少改,直接编辑配置文件。",
+            FileOnly,
+        ),
+        Entry::new(
+            "/inject/log/dir",
+            "inject",
+            "daemon 日志目录",
+            "daemon.log 写到这里。相对路径相对配置文件所在目录。",
+            Text,
+        ),
+        Entry::new(
+            "/inject/log/level",
+            "inject",
+            "daemon 日志级别",
+            "页面注入守护进程写到 logs/daemon.log 的详细程度。",
+            Choice(vec![
+                ChoiceOpt {
+                    value: "debug".into(),
+                    label: "调试".into(),
+                },
+                ChoiceOpt {
+                    value: "info".into(),
+                    label: "常规".into(),
+                },
+                ChoiceOpt {
+                    value: "warning".into(),
+                    label: "只看警告以上".into(),
+                },
+                ChoiceOpt {
+                    value: "error".into(),
+                    label: "只看错误".into(),
+                },
+            ]),
+        ),
+        Entry::new(
+            "/inject/log/max_bytes",
+            "inject",
+            "daemon 日志单文件上限",
+            "超过这个大小轮转一份。",
+            Number {
+                min: 100_000.0,
+                max: 50_000_000.0,
+                step: 100_000.0,
+            },
+        ),
+        Entry::new(
+            "/inject/log/backup_count",
+            "inject",
+            "daemon 日志保留份数",
+            "轮转后保留几份旧文件。",
+            Number {
+                min: 0.0,
+                max: 100.0,
+                step: 1.0,
+            },
         ),
         // ── 策略 ──────────────────────────────────────────────
         Entry::new(
@@ -437,6 +515,7 @@ pub fn control_for(e: &Entry) -> &'static str {
         Kind::Choice(_) => "select",
         Kind::Text => "text",
         Kind::List => "list",
+        Kind::FileOnly => "file-only",
     }
 }
 
@@ -446,6 +525,7 @@ pub fn group_label(group: &str) -> &'static str {
         "gateway" => "网关",
         "display" => "显示",
         "links" => "快速跳转",
+        "inject" => "页面注入",
         "policy" => "翻译策略",
         "scheduler" => "调度",
         "translator" => "翻译引擎",

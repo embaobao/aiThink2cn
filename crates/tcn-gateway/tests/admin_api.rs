@@ -1217,12 +1217,18 @@ async fn config_carries_the_plugin_facing_display_and_links_blocks() {
         assert!(!display[key].is_null(), "display.{key} missing: {display}");
     }
     assert!(
-        matches!(display["mode"].as_str(), Some("bilingual" | "zh_only" | "off")),
+        matches!(
+            display["mode"].as_str(),
+            Some("bilingual" | "zh_only" | "off")
+        ),
         "display.mode must be one of the three plugin-known values, got {}",
         display["mode"]
     );
     assert!(
-        matches!(display["style"].as_str(), Some("card" | "inline" | "compact")),
+        matches!(
+            display["style"].as_str(),
+            Some("card" | "inline" | "compact")
+        ),
         "display.style must be one of the three plugin-known values, got {}",
         display["style"]
     );
@@ -1245,4 +1251,223 @@ async fn config_plugin_block_follows_the_config_file() {
     let (_, _, body) = get(&s.app, "/config").await;
     assert_eq!(body["policy"]["min_words"], json!(1), "{body}");
     assert_eq!(body["display"]["translate_code"], json!(true), "{body}");
+}
+
+// 页面注入守护进程(orca-injector 的 daemon.js)不读配置文件,只问网关:
+// 它要的字段由 /config 的 inject 段下发。
+#[tokio::test]
+async fn config_carries_the_injector_daemon_block() {
+    let app = setup("inject-block").app;
+    let (_, _, body) = get(&app, "/config").await;
+    let inject = &body["inject"];
+    let hosts = inject["hosts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("inject.hosts must be an array: {inject}"));
+    assert!(!hosts.is_empty(), "inject.hosts must not be empty");
+    for h in hosts {
+        assert!(h["name"].is_string() && !h["name"].as_str().unwrap().is_empty());
+        assert!(h["cdp_url"].is_string(), "{}", h);
+        assert!(h["url_match"].is_string(), "{}", h);
+    }
+    // 默认清单里有 orca 和 workbuddy:这是 daemon 的两个内置宿主
+    let names: Vec<&str> = hosts.iter().filter_map(|h| h["name"].as_str()).collect();
+    assert!(names.contains(&"orca"), "{names:?}");
+    assert!(names.contains(&"workbuddy"), "{names:?}");
+    assert!(inject["poll_interval_s"].is_number(), "{inject}");
+    // daemon 自己的日志设置也在这一段里
+    assert!(inject["log"]["dir"].is_string(), "{inject}");
+    assert!(inject["log"]["max_bytes"].is_number(), "{inject}");
+}
+
+#[tokio::test]
+async fn inject_host_can_be_changed_through_the_config_file() {
+    let s = setup("inject-patch");
+    let (status, body) = patch(
+        &s.app,
+        "/config",
+        json!({ "set": { "inject.poll_interval_s": 5 } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, _, body) = get(&s.app, "/config").await;
+    let got = body["inject"]["poll_interval_s"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("poll_interval_s must be a number: {body}"));
+    assert_eq!(got, 5.0, "{body}");
+}
+
+#[tokio::test]
+async fn file_only_entry_is_visible_but_rejected_by_patch() {
+    // hosts 是对象数组:界面上显示它、说明在哪改,但不画控件;PATCH 一律 400 并指出路
+    let s = setup("inject-file-only");
+    let (_, _, body) = get(&s.app, "/config").await;
+    let entry = body["registry"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["pointer"] == "/inject/hosts")
+        .expect("hosts must be in the registry (visible)");
+    assert_eq!(entry["control"], json!("file-only"), "{entry}");
+    // 值本身仍然下发:daemon 要读它
+    assert!(body["inject"]["hosts"].is_array(), "{body}");
+
+    let (status, body) = patch(
+        &s.app,
+        "/config",
+        json!({ "set": { "inject.hosts": [{ "name": "x", "cdp_url": "http://127.0.0.1:1", "url_match": "." }] } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"].as_str().unwrap().contains("config file"),
+        "must point at the config file: {body}"
+    );
+    // 文件没被改
+    let (_, _, after) = get(&s.app, "/config").await;
+    let names: Vec<&str> = after["inject"]["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["orca", "workbuddy"], "{after}");
+}
+
+// ---------------------------------------------------------------------------
+// `plugin` 是可选的。协议 1 已定稿:七个宿主插件发 /translate 时都不带 plugin,
+// 只带 rid(前缀是自己的名字)。归因缺了应该记成「未知」,不能让请求失败。
+// ---------------------------------------------------------------------------
+
+const SENTENCE: &str = "The build finished without errors, and all three checks passed.";
+
+async fn translate_body(app: &Router, body: Value) -> (StatusCode, Value) {
+    let (status, _, json) = request(app, Method::POST, "/translate", Some(body), &[]).await;
+    (status, json)
+}
+
+#[tokio::test]
+async fn translate_without_plugin_is_accepted() {
+    // omp / dsh 的页面脚本就是这样发的:{text, rid}
+    let app = setup("plugin-opt").app;
+    let (status, body) = translate_body(
+        &app,
+        json!({ "text": SENTENCE, "rid": "omp-text-3" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["zh"].is_string(), "{body}");
+}
+
+#[tokio::test]
+async fn plugin_is_inferred_from_the_rid_prefix() {
+    // 推断只认插件目录里真实存在的插件:先装上 hermes
+    let s = setup("plugin-infer");
+    put_plugin(&s.plugins_dir, "hermes", &fine("hermes"));
+    let (status, _) = translate_body(
+        &s.app,
+        json!({ "text": SENTENCE, "rid": "hermes-text-1.2" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    // 记录里的 plugin 是从 rid 推出来的,按它过滤能筛到这条
+    let (_, _, recs) = get(&s.app, "/records?plugin=hermes").await;
+    let n = recs["records"].as_array().map(Vec::len).unwrap_or(0);
+    assert_eq!(n, 1, "{recs}");
+    let (_, _, other) = get(&s.app, "/records?plugin=omp").await;
+    assert_eq!(other["records"].as_array().map(Vec::len).unwrap_or(0), 0, "{other}");
+}
+
+#[tokio::test]
+async fn gateway_generated_rid_is_not_attributed_to_a_plugin() {
+    // 没有 rid 时网关自己生成 gw-<n>。`gw` 不是插件,不能被归因。
+    let s = setup("plugin-gw");
+    put_plugin(&s.plugins_dir, "omp", &fine("omp"));
+    let (status, body) = translate_body(&s.app, json!({ "text": SENTENCE })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rid = body["rid"].as_str().unwrap_or("");
+    assert!(rid.starts_with("gw-"), "{body}");
+    let (_, _, recs) = get(&s.app, "/records?plugin=gw").await;
+    assert_eq!(
+        recs["records"].as_array().map(Vec::len).unwrap_or(0),
+        0,
+        "gw-<n> must not be attributed to a plugin called gw: {recs}"
+    );
+    let (_, _, all) = get(&s.app, "/records").await;
+    let attributed: Vec<&str> = all["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["plugin"].as_str().unwrap_or(""))
+        .collect();
+    assert!(attributed.iter().all(|p| p.is_empty()), "{attributed:?}");
+}
+
+#[tokio::test]
+async fn explicit_plugin_wins_over_the_rid_prefix() {
+    let s = setup("plugin-explicit");
+    let (status, _) = translate_body(
+        &s.app,
+        json!({ "plugin": "codex", "text": SENTENCE, "rid": "gw-8" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, recs) = get(&s.app, "/records?plugin=codex").await;
+    assert_eq!(recs["records"].as_array().map(Vec::len).unwrap_or(0), 1, "{recs}");
+}
+
+#[tokio::test]
+async fn unknown_prefix_and_no_plugin_records_nothing() {
+    // 推不出来、也没说:记录里的 plugin 留空,请求照常成功。
+    // 「推不出来」= rid 的前缀不是一个合法插件名(这里含大写和点)。
+    let s = setup("plugin-none");
+    let (status, _) =
+        translate_body(&s.app, json!({ "text": SENTENCE, "rid": "Turn.abc-1" })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status2, _) = translate_body(
+        &s.app,
+        json!({ "text": "A second english sentence, different from the first one." }),
+    )
+    .await;
+    assert_eq!(status2, StatusCode::OK);
+    let (_, _, recs) = get(&s.app, "/records").await;
+    let plugins: Vec<&str> = recs["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["plugin"].as_str().unwrap_or(""))
+        .collect();
+    assert!(plugins.iter().all(|p| p.is_empty()), "{plugins:?}");
+}
+
+#[tokio::test]
+async fn hostile_plugin_name_is_still_rejected() {
+    // 不清洗、不猜测:带非法字符的 plugin 整个拒掉(防日志注入)
+    let app = setup("plugin-hostile").app;
+    let (status, body) = translate_body(
+        &app,
+        json!({ "plugin": "x\"}\n{\"level\":\"error", "text": SENTENCE }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
+async fn batch_without_plugin_is_accepted_and_keeps_rids() {
+    // Codex / Claude / Hermes / dsh 的批量请求:{texts, rids},没有 plugin
+    let app = setup("plugin-opt-batch").app;
+    let (status, _, body) = request(
+        &app,
+        Method::POST,
+        "/translate/batch",
+        Some(json!({
+            "texts": [SENTENCE, "Another english sentence that is long enough to translate."],
+            "rids": ["codex-56ae4beb.1", "codex-56ae4beb.2"]
+        })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = body["items"].as_array().expect("results");
+    assert_eq!(results.len(), 2, "{body}");
+    assert_eq!(results[0]["rid"], json!("codex-56ae4beb.1"), "{body}");
 }

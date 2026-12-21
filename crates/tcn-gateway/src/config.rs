@@ -83,6 +83,7 @@ pub struct Config {
     pub display: Display,
     pub policy: Policy,
     pub links: Links,
+    pub inject: Inject,
     pub scheduler: Scheduler,
     pub translator: Translator,
     pub records: Records,
@@ -156,6 +157,42 @@ pub struct Links {
     pub providers: Vec<String>,
 }
 
+/// 页面注入守护进程(orca-injector 的 daemon.js)的配置。
+/// daemon 不读配置文件,只向网关要 `/config`,所以它的配置住在网关这里。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Inject {
+    /// 要注入的宿主清单。每个宿主一个 CDP 端点。
+    pub hosts: Vec<Host>,
+    /// 轮询宿主的间隔(秒)。
+    pub poll_interval_s: f64,
+    /// daemon 自己的日志设置。
+    pub log: DaemonLog,
+}
+
+/// 一个要注入的宿主。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Host {
+    /// 短名,也是日志里的 `host=`:`orca`、`workbuddy`。
+    pub name: String,
+    /// 该宿主的 Chrome DevTools 端点。
+    pub cdp_url: String,
+    /// 认领页面的正则:页面的 URL 匹配它才注入。`.` = 任何页面。
+    pub url_match: String,
+}
+
+/// daemon 的日志:JSON 行,按大小轮转。
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DaemonLog {
+    /// 日志目录(相对路径相对配置文件所在目录)。
+    pub dir: String,
+    /// `debug` / `info` / `warning` / `error`。
+    pub level: String,
+    /// 单文件轮转阈值(字节)。
+    pub max_bytes: i64,
+    /// 保留几份轮转文件。
+    pub backup_count: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Scheduler {
     pub max_concurrency: i64,
@@ -221,6 +258,27 @@ pub fn defaults() -> Config {
             enabled: true,
             providers: vec!["jump".to_string()],
         },
+        inject: Inject {
+            hosts: vec![
+                Host {
+                    name: "orca".to_string(),
+                    cdp_url: "http://127.0.0.1:9222".to_string(),
+                    url_match: ".".to_string(),
+                },
+                Host {
+                    name: "workbuddy".to_string(),
+                    cdp_url: "http://127.0.0.1:9333".to_string(),
+                    url_match: ".".to_string(),
+                },
+            ],
+            poll_interval_s: 2.0,
+            log: DaemonLog {
+                dir: "logs".to_string(),
+                level: "info".to_string(),
+                max_bytes: 2_000_000,
+                backup_count: 5,
+            },
+        },
         scheduler: Scheduler {
             max_concurrency: 8,
             max_inflight_per_plugin: 4,
@@ -267,9 +325,35 @@ struct RawConfig {
     display: RawDisplay,
     policy: RawPolicy,
     links: RawLinks,
+    inject: RawInject,
     scheduler: RawScheduler,
     translator: RawTranslator,
     records: RawRecords,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawInject {
+    hosts: Option<Vec<RawHost>>,
+    poll_interval_s: Option<f64>,
+    log: RawDaemonLog,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawHost {
+    name: Option<String>,
+    cdp_url: Option<String>,
+    url_match: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct RawDaemonLog {
+    dir: Option<String>,
+    level: Option<String>,
+    max_bytes: Option<i64>,
+    backup_count: Option<i64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -399,6 +483,35 @@ impl RawConfig {
             links: Links {
                 enabled: self.links.enabled.unwrap_or(d.links.enabled),
                 providers: self.links.providers.unwrap_or(d.links.providers),
+            },
+            inject: Inject {
+                hosts: match self.inject.hosts {
+                    Some(hs) if !hs.is_empty() => hs
+                        .into_iter()
+                        .filter_map(|h| {
+                            Some(Host {
+                                name: h.name?,
+                                cdp_url: h.cdp_url?,
+                                url_match: h.url_match.unwrap_or_else(|| ".".to_string()),
+                            })
+                        })
+                        .collect(),
+                    _ => d.inject.hosts,
+                },
+                poll_interval_s: self
+                    .inject
+                    .poll_interval_s
+                    .unwrap_or(d.inject.poll_interval_s),
+                log: DaemonLog {
+                    dir: self.inject.log.dir.unwrap_or(d.inject.log.dir),
+                    level: self.inject.log.level.unwrap_or(d.inject.log.level),
+                    max_bytes: self.inject.log.max_bytes.unwrap_or(d.inject.log.max_bytes),
+                    backup_count: self
+                        .inject
+                        .log
+                        .backup_count
+                        .unwrap_or(d.inject.log.backup_count),
+                },
             },
             scheduler: Scheduler {
                 max_concurrency: self
@@ -634,6 +747,53 @@ pub fn validate(cfg: &Config) -> Vec<String> {
         errs.push(format!(
             "records.backup_count: must be in 0..=100, got {}",
             cfg.records.backup_count
+        ));
+    }
+
+    if !(0.1..=60.0).contains(&cfg.inject.poll_interval_s) {
+        errs.push(format!(
+            "inject.poll_interval_s: must be in 0.1..=60, got {}",
+            cfg.inject.poll_interval_s
+        ));
+    }
+    if cfg.inject.hosts.is_empty() {
+        errs.push("inject.hosts: must list at least one host".to_string());
+    }
+    for (i, h) in cfg.inject.hosts.iter().enumerate() {
+        let at = format!("inject.hosts[{i}]");
+        if h.name.trim().is_empty() {
+            errs.push(format!("{at}: name must not be empty"));
+        }
+        if h.cdp_url.trim().is_empty() {
+            errs.push(format!("{at}: cdp_url must not be empty ({})", h.name));
+        }
+        // url_match 是正则:坏正则到 daemon 那边才会跳过这个宿主,不如在这里就报出来
+        if regex::Regex::new(&h.url_match).is_err() {
+            errs.push(format!(
+                "{at}: url_match is not a valid regex: {:?} ({})",
+                h.url_match, h.name
+            ));
+        }
+    }
+    if !matches!(
+        cfg.inject.log.level.as_str(),
+        "debug" | "info" | "warning" | "error"
+    ) {
+        errs.push(format!(
+            "inject.log.level: expected debug | info | warning | error, got {}",
+            cfg.inject.log.level
+        ));
+    }
+    if !(1..=(1 << 30)).contains(&cfg.inject.log.max_bytes) {
+        errs.push(format!(
+            "inject.log.max_bytes: must be in 1..=1073741824, got {}",
+            cfg.inject.log.max_bytes
+        ));
+    }
+    if !(0..=100).contains(&cfg.inject.log.backup_count) {
+        errs.push(format!(
+            "inject.log.backup_count: must be in 0..=100, got {}",
+            cfg.inject.log.backup_count
         ));
     }
 

@@ -87,7 +87,12 @@ fn each_entry_has_what_a_control_needs() {
         assert!(
             matches!(
                 e.kind,
-                Kind::Bool | Kind::Number { .. } | Kind::Choice(_) | Kind::Text | Kind::List
+                Kind::Bool
+                    | Kind::Number { .. }
+                    | Kind::Choice(_)
+                    | Kind::Text
+                    | Kind::List
+                    | Kind::FileOnly
             ),
             "{} has unknown kind",
             e.key
