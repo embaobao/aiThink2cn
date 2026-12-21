@@ -74,7 +74,7 @@ async def translate(request: Request):
     text = str(body.get("text", ""))
     _RID[0] += 1
     rid = str(body.get("rid") or "")[:64] or f"gw-{_RID[0]}"
-    zh, cached = await request.app.state.translator.translate_rid(text, rid)
+    zh, cached = await request.app.state.translator.translate_rid(text, rid, str(body.get("plugin") or ""))
     return JSONResponse({"zh": zh, "cached": cached, "rid": rid}, headers=CORS)
 
 
@@ -90,7 +90,7 @@ async def translate_batch(request: Request):
     if rids is not None and (not isinstance(rids, list) or len(rids) != len(texts)):
         return JSONResponse({"error": "rids must match texts in length"}, status_code=400, headers=CORS)
     results = await request.app.state.translator.translate_batch(
-        texts, [str(r)[:64] for r in rids] if rids else None,
+        texts, [str(r)[:64] for r in rids] if rids else None, str(body.get("plugin") or ""),
     )
     out_rids = [str(r)[:64] for r in rids] if rids else [f"gw-{i + 1}" for i in range(len(texts))]
     items = [{"zh": zh, "cached": cached, "rid": rid} for (zh, cached), rid in zip(results, out_rids)]

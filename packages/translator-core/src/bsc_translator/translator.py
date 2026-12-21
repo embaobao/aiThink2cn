@@ -211,6 +211,24 @@ def validate_display(d: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_PLUGIN_NAME = re.compile(r"[A-Za-z0-9_-]+")  # 合法的插件名:整个名字只能是这些字符
+KNOWN_PLUGINS = frozenset({"omp", "codex", "claude", "hermes", "dsh", "orca", "workbuddy", "proxy", "ui"})
+
+
+def normalize_plugin(raw: Any, rid: str) -> str:
+    """把请求里的 plugin 字段洗成能安全进日志的名字;没带就从 rid 前缀推断。
+
+    名字只能含 [A-Za-z0-9_-]、最长 32 字符。含任何别的字符就整个丢弃(不"清洗"):日志是 JSONL,
+    名字里混进换行或引号能伪造一行;而把攻击载荷洗成一个看着合法的名字,比丢掉更糟。
+    推断规则:rid 的第一段(按 '-' 切)若是已知插件名就用它;gw- 开头的是网关自己生成的,不归任何插件。
+    """
+    s = str(raw or "")
+    if s and len(s) <= 32 and _PLUGIN_NAME.fullmatch(s):
+        return s
+    head = rid.split("-", 1)[0]
+    return head if head in KNOWN_PLUGINS else ""
+
+
 def wrap_source(text: str) -> str:
     return "<source_text>\n" + _CLOSE_TAG.sub("\\1\u200b\\2", text) + "\n</source_text>"
 
@@ -343,9 +361,9 @@ class Translator:
         """返回 (译文, 是否命中缓存)。"""
         return await self.translate_rid(text, rid="")
 
-    async def translate_rid(self, text: str, rid: str = "") -> tuple[str | None, bool]:
+    async def translate_rid(self, text: str, rid: str = "", plugin: str = "") -> tuple[str | None, bool]:
         """同 translate(),并按请求 ID rid 记日志:translate.start → 每档结果 → translate.ok / translate.miss。"""
-        x = {"rid": rid}
+        x = {"rid": rid, "plugin": normalize_plugin(plugin, rid)}
         if not text.strip():
             log.info("translate.start", extra={**x, "chars": 0, "skip": "empty"})
             return None, False
@@ -367,14 +385,14 @@ class Translator:
             log.info("translate.ok", extra={**x, "ms": _ms(started), "cached": cached})
         return zh, cached
 
-    async def translate_batch(self, texts: list[str], rids: list[str] | None = None) -> list[tuple[str | None, bool]]:
+    async def translate_batch(self, texts: list[str], rids: list[str] | None = None, plugin: str = "") -> list[tuple[str | None, bool]]:
         """一次请求里的多段并发翻译(受 max_concurrency 约束);按传入顺序返回。
 
         回答结束型宿主(Hermes / Codex)一次要译整篇:一段一个 HTTP 往返会让首字延迟随段数线性涨,
         一次批量并发只付一趟网络 + 各段翻译时间。
         """
         rids = rids or [f"{i + 1}" for i in range(len(texts))]
-        return await asyncio.gather(*(self.translate_rid(t, r) for t, r in zip(texts, rids)))
+        return await asyncio.gather(*(self.translate_rid(t, r, plugin) for t, r in zip(texts, rids)))
 
     async def _translate(self, text: str, x: dict[str, Any]) -> tuple[str | None, bool]:
         fb = self.cfg["fallback"]

@@ -374,6 +374,7 @@ def main() -> int:
     try:
         wait_ready(GATEWAY_PORT, g)
         run_gateway_checks()
+        run_plugin_attribution_checks(GATEWAY_PORT)
     finally:
         stop(g)
         mock.shutdown()
@@ -621,6 +622,66 @@ def run_bypass_checks(port: int, log: Path) -> None:
     rids = [r.get("rid") for r in parsed if r.get("msg") == "translate.ok"]
     check("log stream is JSON lines, translate.ok rows carry rid", bool(rids) and all(r for r in rids), f"{len(rids)} translate.ok rows")
     check("proxy-generated rids reach the shared log", any(str(r).startswith("proxy-") for r in rids), str(sorted({str(r).rsplit("-", 1)[0] for r in rids})))
+
+
+def run_plugin_attribution_checks(gateway_port: int) -> None:
+    """翻译记录要能回答「哪个插件用的」。
+
+    plugin 由请求显式带来;没带时从 rid 前缀推断(现有 7 个插件不改代码也能被归因);
+    推断不出来就留空,不瞎猜。断言读真实请求写出的日志行,不是 mock。
+    """
+    c = f"http://127.0.0.1:{gateway_port}"
+    log_path = SCRATCH / "logs" / "bsc.log"
+    tag = f"attr{time.time_ns() % 1_000_000:06d}"  # 本次运行专属前缀,日志是累积的
+    text = "Plugin attribution check sentence long enough to pass the policy."
+
+    def post(payload: dict, path: str = "/translate") -> httpx.Response:
+        return httpx.post(f"{c}{path}", json=payload, timeout=10)
+
+    def plugin_of(rid: str, msg: str = "translate.ok") -> object:
+        """这条请求记在日志里的 plugin 字段;没这行就返回 sentinel(区别于「有行但 plugin 为空」)。"""
+        for line in log_path.read_text(encoding="utf-8").splitlines():
+            r = json.loads(line)
+            if r.get("msg") == msg and r.get("rid") == rid:
+                return r.get("plugin", "")
+        return "<no log row>"
+
+    # 1. 显式带 plugin → 原样记进翻译记录(start 和 ok 两行都带)
+    rid_a = f"{tag}-a"
+    r1 = post({"text": text, "rid": rid_a, "plugin": "my-plugin"})
+    check("plugin accepted in request", r1.status_code == 200, r1.text[:120])
+    check("explicit plugin recorded on translate.ok", plugin_of(rid_a) == "my-plugin", repr(plugin_of(rid_a)))
+    check("explicit plugin recorded on translate.start", plugin_of(rid_a, "translate.start") == "my-plugin", repr(plugin_of(rid_a, "translate.start")))
+
+    # 2. 没带 plugin → 从 rid 前缀推断
+    rid_b = f"omp-text-{tag}"
+    post({"text": text, "rid": rid_b})
+    check("plugin inferred from rid prefix", plugin_of(rid_b) == "omp", repr(plugin_of(rid_b)))
+
+    # 3. 推断不出来 → 留空
+    rid_c = f"gw-{tag}"
+    post({"text": text, "rid": rid_c})
+    check("unknown rid prefix yields empty plugin", plugin_of(rid_c) == "", repr(plugin_of(rid_c)))
+
+    # 4. 不安全的 plugin 名(换行、花括号)→ 不能进日志(防日志注入)
+    rid_d = f"{tag}-d"
+    hostile = 'x"}\n{"level":"error","msg":"forged'
+    r4 = post({"text": text, "rid": rid_d, "plugin": hostile})
+    raw = log_path.read_text(encoding="utf-8")
+    check("hostile plugin name never reaches the log verbatim", hostile not in raw, "found verbatim in log")
+    check("hostile plugin name yields no forged row", not any(json.loads(l).get("msg") == "forged" for l in raw.splitlines() if l.strip()))
+    check("hostile plugin name is sanitized or rejected", r4.status_code in (200, 400) and plugin_of(rid_d) in ("", "x", "<no log row>"), f"status={r4.status_code} plugin={plugin_of(rid_d)!r}")
+
+    # 5. 超长 plugin 名 → 截到 32 字符
+    rid_e = f"{tag}-e"
+    post({"text": text, "rid": rid_e, "plugin": "z" * 200})
+    got = plugin_of(rid_e)
+    check("plugin name capped at 32 chars", got == "<no log row>" or len(str(got)) <= 32, f"len={len(str(got))}")
+
+    # 6. 批量接口同样带 plugin
+    rid_f = f"{tag}-f"
+    b = post({"texts": [text], "rids": [rid_f], "plugin": "batch-plugin"}, "/translate/batch")
+    check("batch request carries plugin too", b.status_code == 200 and plugin_of(rid_f) == "batch-plugin", f"status={b.status_code} plugin={plugin_of(rid_f)!r}")
 
 
 if __name__ == "__main__":
