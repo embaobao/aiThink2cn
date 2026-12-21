@@ -16,6 +16,12 @@ pub struct Version {
     pub patch: u64,
 }
 
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Error {
     BadVersion(String),
@@ -84,6 +90,8 @@ impl Cmp {
 #[derive(Debug, Clone, PartialEq)]
 pub struct VersionReq {
     alternatives: Vec<Vec<Cmp>>,
+    /// 用户写的原文。报错和显示都用它 —— 从结构反推范围既难读又容易漏。
+    raw: String,
 }
 
 fn cmp_version(s: &str) -> Result<Version, Error> {
@@ -148,7 +156,7 @@ impl VersionReq {
             }
             alternatives.push(cmps);
         }
-        let req = Self { alternatives };
+        let req = Self { alternatives, raw: s.to_owned() };
         // 下界高于上界这类:合法语法但永远不成立 —— 当成错,免得写错的范围静默拒绝一切
         if !req.is_satisfiable() {
             return Err(Error::BadReq(s.to_owned()));
@@ -216,6 +224,12 @@ fn split_comparators(s: &str) -> Result<Vec<String>, Error> {
         return Err(Error::BadReq(s.to_owned()));
     }
     Ok(out)
+}
+
+impl fmt::Display for VersionReq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.raw)
+    }
 }
 
 pub fn satisfies(v: &Version, req: &VersionReq) -> bool {
