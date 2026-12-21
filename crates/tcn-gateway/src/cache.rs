@@ -71,6 +71,22 @@ impl Cache {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
     }
 
+    /// 同时取原文和译文。记录页 / 读数卡靠它:记录里只有哈希键,内容在这里。
+    pub fn get_both(&self, key: &str) -> rusqlite::Result<Option<(String, String)>> {
+        let cutoff = Self::now() - self.ttl_days * 86_400.0;
+        let r = self.conn.query_row(
+            "SELECT src, zh FROM cache WHERE key = ?1 AND created >= ?2",
+            rusqlite::params![key, cutoff],
+            |row| Ok((row.get::<_, Option<String>>(0)?, row.get::<_, String>(1)?)),
+        );
+        match r {
+            Ok((Some(src), zh)) => Ok(Some((src, zh))),
+            Ok(_) => Ok(None), // 没有原文的旧条目:当查不到
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// 查缓存。过期或不存在返回 None。
     pub fn get(&self, key: &str) -> rusqlite::Result<Option<String>> {
         let cutoff = Self::now() - self.ttl_days * 86_400.0;

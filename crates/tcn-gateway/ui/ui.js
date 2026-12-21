@@ -1,0 +1,376 @@
+/* tcn 管理界面 — 数据 + 渲染。无构建、无依赖。
+   所有数据来自网关:/status /plugins /records /config /translate。
+   设置页的控件按 /config 里的 registry 自动长出来 —— 加一个配置项不用改这里。 */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null) continue;
+    if (k === "class") n.className = v;
+    else if (k === "text") n.textContent = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else n.setAttribute(k, v);
+  }
+  for (const k of kids.flat()) if (k != null) n.append(k.nodeType ? k : document.createTextNode(k));
+  return n;
+};
+
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const body = r.status === 204 ? null : await r.json().catch(() => null);
+  if (!r.ok) throw new Error((body && body.error) || `${r.status}`);
+  return body;
+}
+
+const state = { status: null, plugins: null, records: null, config: null, registry: null, last: null, view: "overview" };
+
+// ── 工具 ──────────────────────────────────────────
+const fmtInt = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
+const fmtMs = (ms) => {
+  if (ms == null) return "—";
+  return ms >= 1000 ? `${(ms / 1000).toFixed(ms >= 10000 ? 0 : 1)} s` : `${Math.round(ms)} ms`;
+};
+const fmtUp = (s) => {
+  if (s == null) return "—";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `up ${h}h ${m}m` : `up ${m}m`;
+};
+const ago = (ts) => {
+  const d = Date.now() / 1000 - ts;
+  if (d < 60) return `${Math.max(0, Math.round(d))}s`;
+  if (d < 3600) return `${Math.round(d / 60)}m`;
+  return `${(d / 3600).toFixed(1)}h`;
+};
+const hms = (ts) => new Date(ts * 1000).toTimeString().slice(0, 8);
+// 按指针路径取值:/policy/min_chars → config.policy.min_chars
+const at = (obj, pointer) => pointer.split("/").slice(1).reduce((o, k) => (o == null ? undefined : o[k]), obj);
+
+// ── 侧栏 ──────────────────────────────────────────
+function nav(view) {
+  state.view = view;
+  $$(".rail a").forEach((a) => a.classList.toggle("on", a.dataset.view === view));
+  $$(".view").forEach((v) => v.classList.toggle("on", v.id === `view-${view}`));
+  if (view === "records") loadRecords();
+  if (view === "settings") loadConfig();
+  if (view === "plugins") loadPlugins();
+}
+$$(".rail a").forEach((a) => a.addEventListener("click", () => nav(a.dataset.view)));
+$("#refresh").addEventListener("click", () => refreshAll(true));
+
+function badge(id, n, warn) {
+  const b = $("#" + id);
+  if (!n) { b.hidden = true; return; }
+  b.hidden = false; b.textContent = n; b.classList.toggle("warn", !!warn);
+}
+
+// ── 概览 ──────────────────────────────────────────
+function spark(el_, values, { hi = 4 } = {}) {
+  el_.replaceChildren();
+  if (!values.length) { el_.append(el("i", { style: "height:4px" })); return; }
+  const max = Math.max(...values, 1);
+  values.slice(-12).forEach((v, i, arr) => {
+    const isHi = i >= arr.length - hi;
+    el_.append(el("i", { class: isHi ? "hi" : "", style: `height:${Math.max(6, Math.round((v / max) * 100))}%` }));
+  });
+}
+
+async function loadStatus() {
+  try {
+    state.status = await api("/status");
+    $("#down").hidden = true;
+    $("#dot").className = "dot";
+  } catch (e) {
+    $("#down").hidden = false;
+    $("#dot").className = "dot down";
+    return;
+  }
+  const s = state.status;
+  $("#v-version").textContent = s.gateway.version;
+  $("#v-proto").textContent = `protocol ${s.gateway.protocol}`;
+  $("#v-uptime").textContent = fmtUp(s.gateway.uptime_s);
+  const g = s.plugins;
+  badge("b-plugins", g.count, !g.all_good);
+  badge("b-records", s.records.count);
+  badge("b-overview", s.records.count);
+  const problems = g.incompatible + g.invalid;
+  if (problems) { $("#dot").className = "dot degraded"; }
+  $("#p-sub").textContent = `${g.ready} ready · ${g.incompatible} incompatible · ${g.invalid} invalid · ${g.disabled} disabled`;
+  $("#v-addr").textContent = s.gateway.addr || "";
+  // 三个数:来自最近 100 条的统计
+  const ov = s.overview || {};
+  $("#n-total").replaceChildren(document.createTextNode(fmtInt(ov.total)));
+  $("#n-hit").replaceChildren(document.createTextNode(ov.total ? `${Math.round(ov.hit_rate)}` : "—"), ov.total ? el("small", { text: "%" }) : null);
+  const p50 = $("#n-p50");
+  p50.replaceChildren();
+  p50.append(document.createTextNode(ov.p50_ms == null ? "—" : fmtMs(ov.p50_ms)));
+  // 量值条:记录里最近 12 条译出条目的耗时 / 命中
+  const recs = (s.recent || []);
+  spark($("#s-total"), recs.map((r) => 1), { hi: 12 });
+  spark($("#s-hit"), recs.map((r) => (r.cached ? 2 : 1)), { hi: 12 });
+  spark($("#s-p50"), recs.filter((r) => r.ms > 0).map((r) => r.ms), { hi: 4 });
+  // 读数卡:最近一条
+  renderLast(s.last);
+}
+
+function renderLast(rec) {
+  const live = $("#g-live");
+  if (!rec) { live.textContent = "idle"; live.className = "live mono"; return; }
+  const kind = rec.outcome ? rec.outcome.kind : rec.zh ? "ok" : "skip";
+  const reason = rec.outcome && rec.outcome.reason;
+  live.textContent = `${ago(rec.ts)} ago`;
+  live.className = kind === "ok" ? "live mono" : "live mono bad";
+  $("#g-src").textContent = rec.src || "—";
+  const zh = $("#g-zh");
+  if (kind === "ok" && rec.zh) { zh.textContent = rec.zh; zh.className = "zh"; }
+  else {
+    zh.textContent = kind === "skip" ? `不需要译（${reason || "—"}）` : kind === "miss" ? `没译出来（${reason || "—"}）` : "—";
+    zh.className = "zh empty";
+  }
+  $("#g-meta").replaceChildren(
+    el("span", {}, "plugin ", el("b", { text: rec.plugin })),
+    el("span", {}, "engine ", el("b", { text: rec.engine || "—" })),
+    el("span", {}, el("b", { text: String(rec.ms ?? "—") }), " ms"),
+    rec.rid ? el("span", {}, "rid ", el("b", { text: rec.rid })) : null,
+  );
+}
+
+// ── 插件线路图（招牌:插件 = 线路,核心 = 换乘站） ──
+const STATE_LABEL = { ready: "ready", incompatible: "incompatible", invalid: "invalid", disabled: "disabled" };
+
+function renderPlugins(p) {
+  const box = $("#p-lines");
+  box.replaceChildren();
+  if (!p.plugins.length) {
+    box.append(el("div", { class: "empty" }, el("b", { text: "还没有插件" }), "装第一个：", el("code", { class: "mono", text: "tcn plugin add <name>" })));
+  }
+  for (const pl of p.plugins) {
+    const st = pl.state === "ready" ? "st" : pl.state === "disabled" ? "st off" : pl.state === "invalid" ? "st none" : "st bad";
+    box.append(el("div", { class: `pl ${pl.state === "ready" ? "" : pl.state === "disabled" ? "off" : "bad"}` },
+      el("span", { class: st }),
+      el("span", { class: "n", text: pl.name }),
+      el("span", { class: "m", text: `${pl.host} · ${pl.version}` }),
+    ));
+    if (pl.problem) box.append(el("div", { class: "why", text: pl.problem }));
+  }
+  const d = p.doctor;
+  $("#p-core").replaceChildren(el("b", { text: "核心" }), document.createTextNode(`${d.ready} ready · ${d.incompatible} incompatible · ${d.invalid} invalid · ${d.disabled} disabled`));
+}
+
+async function loadPlugins() {
+  try {
+    state.plugins = await api("/plugins");
+  } catch { return; }
+  renderPlugins(state.plugins);
+  renderPluginList(state.plugins);
+  const sel = $("#r-plugin");
+  const cur = sel.value;
+  sel.replaceChildren(el("option", { value: "" }, "全部插件"), ...state.plugins.plugins.map((p) => el("option", { value: p.name }, p.name)));
+  sel.value = cur;
+}
+
+function renderPluginList(p) {
+  const box = $("#pl-list");
+  box.replaceChildren();
+  $("#pl-sub").textContent = `网关 ${p.gateway.version} · protocol ${p.gateway.protocol}`;
+  if (!p.plugins.length) { box.append(el("div", { class: "empty" }, el("b", { text: "还没有插件" }), "每个插件一个目录，里面一份 tcn-plugin.json5。")); return; }
+  const card = el("div", { class: "lines" });
+  for (const pl of p.plugins) {
+    const row = el("div", { class: `pl ${pl.state === "ready" ? "" : pl.state === "disabled" ? "off" : "bad"}` },
+      el("span", { class: pl.state === "ready" ? "st" : pl.state === "disabled" ? "st off" : pl.state === "invalid" ? "st none" : "st bad" }),
+      el("span", { class: "n" }, pl.name, el("div", { class: "m", style: "font-weight:400", text: `${pl.dir} · host ${pl.host} · ${pl.translate_mode}` })),
+      el("span", { class: "m" }, `engine ${pl.engine} · protocol ${pl.protocol}`),
+    );
+    // 启停:清单坏了的没有开关
+    if (pl.state !== "invalid") {
+      const btn = el("button", { class: "sw", text: pl.enabled ? "停用" : "启用" }, );
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try { await api(`/plugins/${encodeURIComponent(pl.name)}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled: !pl.enabled }) }); }
+        catch (e) { alert(`改不了：${e.message}`); }
+        await loadPlugins();
+      });
+      row.lastChild.append(btn);
+    }
+    card.append(row);
+    if (pl.problem) card.append(el("div", { class: "why", text: pl.problem }));
+  }
+  box.append(card);
+}
+
+// ── 记录 ──────────────────────────────────────────
+function recRow(r, head) {
+  const cls = head ? "rec head" : "rec";
+  return el("div", { class: cls },
+    el("span", { text: head ? "时间" : hms(r.ts) }),
+    el("span", { text: head ? "插件" : r.plugin }),
+    el("span", { class: "e", text: head ? "引擎" : r.engine || "—" }),
+    el("span", { class: "r", text: head ? "毫秒" : String(r.ms ?? "—") }),
+    el("span", { class: "src", text: head ? "原文" : r.src || "—" }),
+    el("span", { class: "zh", text: head ? "译文" : r.zh || (r.skip ? `— skip ${r.skip}` : r.miss ? `— miss ${r.miss}` : "—") }),
+    el("span", { class: r.miss ? "miss" : r.skip ? "skip" : "", text: head ? "状态" : r.miss ? `miss` : r.skip ? "skip" : "ok" }),
+  );
+}
+
+async function loadRecords() {
+  const q = $("#r-q").value.trim(), plugin = $("#r-plugin").value, limit = $("#r-limit").value;
+  const box = $("#r-list");
+  try {
+    const data = q
+      ? await api(`/records/search?q=${encodeURIComponent(q)}&limit=${limit}`)
+      : await api(`/records?plugin=${encodeURIComponent(plugin)}&limit=${limit}`);
+    const list = data.hits || data.records || [];
+    if (data.unavailable) { box.replaceChildren(el("div", { class: "empty" }, el("b", { text: "记录不可用" }), data.unavailable)); return; }
+    box.replaceChildren();
+    if (!list.length) { box.append(el("div", { class: "empty" }, el("b", { text: q ? "没有匹配" : "还没有记录" }), q ? "换个关键词试试。" : "翻译一句之后这里会出现。")); return; }
+    box.append(recRow(null, true), ...list.map((r) => recRow(r)));
+    $("#r-sub").textContent = q ? `${list.length} 条匹配` : `${data.total ?? list.length} 条`;
+    state.last = list[0];
+    renderLast(state.last);
+  } catch (e) {
+    box.replaceChildren(el("div", { class: "empty" }, el("b", { text: "读取失败" }), e.message));
+  }
+}
+let rTimer;
+$("#r-q").addEventListener("input", () => { clearTimeout(rTimer); rTimer = setTimeout(loadRecords, 250); });
+$("#r-plugin").addEventListener("change", loadRecords);
+$("#r-limit").addEventListener("change", loadRecords);
+
+// ── 翻译:试译 + 引擎链 ────────────────────────────
+async function tryTranslate(text) {
+  $("#t-src").textContent = text;
+  const zh = $("#t-zh");
+  zh.textContent = "…"; zh.className = "zh empty";
+  $("#t-meta").replaceChildren();
+  try {
+    const v = await api("/translate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ plugin: "tcn-ui", text, rid: `ui-${Date.now() % 100000}` }) });
+    if (v.zh) { zh.textContent = v.zh; zh.className = "zh"; }
+    else { zh.textContent = v.skip ? `不需要译（${v.skip}）` : v.miss ? `没译出来（${v.miss}）` : "—"; }
+    const meta = $("#t-meta");
+    meta.append(el("span", {}, "engine ", el("b", { text: v.engine || "—" })), el("span", {}, el("b", { text: String(v.ms ?? 0) }), " ms"));
+    if (v.cached) meta.append(el("span", { text: "cached" }));
+    for (const a of v.attempts || []) meta.append(el("span", { class: "mono", text: `${a.engine} ${a.result} ${a.ms}ms` }));
+    renderChain(v.attempts || []);
+  } catch (e) {
+    zh.textContent = `失败：${e.message}`;
+  }
+  await refreshAll(false);
+}
+
+function renderChain(attempts) {
+  const box = $("#t-chain");
+  box.replaceChildren();
+  const c = state.config ? state.config.translator : null;
+  const tiers = [
+    ["自有模型", c && c.base_url ? `${c.model || "model"} @ ${c.base_url}` : "未配置", "openai"],
+    ["回退模型", c && c.fallback.base_url ? `${c.fallback.model} @ ${c.fallback.base_url}` : "未配置", "fallback"],
+    ["免登录", c && c.free ? "Edge → Google" : "已关闭", "free"],
+  ];
+  for (const [name, detail, key] of tiers) {
+    const a = attempts.find((x) => x.engine === key);
+    const st = a ? (a.result === "ok" ? "st" : "st bad") : "st off";
+    const m = a ? `${a.result} · ${a.ms} ms` : detail;
+    box.append(el("div", { class: `pl ${a && a.result !== "ok" ? "bad" : ""}` }, el("span", { class: st }), el("span", { class: "n", text: name }), el("span", { class: "m", text: m })));
+  }
+}
+let tTimer;
+$("#t-in").addEventListener("input", (e) => { clearTimeout(tTimer); tTimer = setTimeout(() => tryTranslate(e.target.value.trim() || DEFAULT_SAMPLE), 350); });
+const DEFAULT_SAMPLE = "The build finished without errors, and all three checks passed.";
+
+// ── 设置:按 registry 自动长出来 ───────────────────
+async function loadConfig() {
+  try {
+    const d = await api("/config");
+    state.config = d.config; state.registry = d.registry;
+  } catch (e) {
+    $("#g-body").replaceChildren(el("div", { class: "empty" }, el("b", { text: "读不到配置" }), e.message));
+    return;
+  }
+  renderSettings();
+  renderChain([]);
+}
+
+function renderSettings() {
+  const navBox = $("#g-nav"), body = $("#g-body");
+  navBox.replaceChildren(); body.replaceChildren();
+  const groups = state.registry.groups;
+  const byGroup = {};
+  for (const e of state.registry.entries) (byGroup[e.group] ||= []).push(e);
+  let first = true;
+  for (const [gid, glabel] of groups) {
+    const a = el("a", { text: glabel, class: first ? "on" : "" });
+    a.addEventListener("click", () => { $$(".gnav a").forEach((x) => x.classList.remove("on")); a.classList.add("on"); $$("section.group", body).forEach((s) => s.classList.toggle("on", s.dataset.g === gid)); });
+    navBox.append(a);
+    const sec = el("section", { class: `group ${first ? "on" : ""}`, "data-g": gid });
+    for (const entry of byGroup[gid] || []) sec.append(field(entry));
+    body.append(sec);
+    first = false;
+  }
+}
+
+function field(entry) {
+  const cur = at(state.config, entry.pointer);
+  const c = el("div", { class: "c" });
+  const set = async (value) => {
+    try {
+      const d = await api("/config", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ set: { [entry.key]: value } }) });
+      state.config = d.config;
+      flash("已保存");
+      await refreshAll(false);
+      return true;
+    } catch (e) { flash(`没保存：${e.message}`, true); return false; }
+  };
+  const k = entry.kind;
+  if (entry.control === "toggle") {
+    const inp = el("input", { type: "checkbox", "aria-label": entry.label });
+    inp.checked = !!cur;
+    inp.addEventListener("change", () => set(inp.checked));
+    c.append(el("label", { class: "tgl", title: entry.help }, inp, el("i")));
+  } else if (entry.control === "select") {
+    const sel = el("select", { "aria-label": entry.label });
+    for (const o of k.options) sel.append(el("option", { value: o.value }, o.label));
+    sel.value = cur;
+    sel.addEventListener("change", () => set(sel.value));
+    c.append(sel);
+  } else if (entry.control === "number") {
+    const num = el("input", { type: "number", "aria-label": entry.label, min: k.min, max: k.max, step: k.step });
+    num.value = cur;
+    num.addEventListener("change", () => { const v = Number(num.value); if (v >= k.min && v <= k.max) set(v); else flash(`超出范围 ${k.min}–${k.max}`, true); });
+    c.append(num);
+  } else {
+    const isSecret = entry.secret;
+    const inp = el("input", { type: isSecret ? "password" : "text", "aria-label": entry.label, autocomplete: "off" });
+    // 密钥显示 ***:留空不动,填了才替换
+    inp.value = isSecret ? "" : cur ?? "";
+    inp.placeholder = isSecret ? (cur ? "已设置（填新的才替换）" : "未设置") : "";
+    inp.addEventListener("change", () => { if (inp.value !== (cur ?? "")) set(inp.value); });
+    c.append(inp);
+  }
+  return el("div", { class: "field" },
+    el("div", { class: "t" }, el("label", { text: entry.label }), el("small", { text: entry.help }), el("code", { text: entry.key })),
+    c,
+  );
+}
+
+let sTimer;
+function flash(msg, err) {
+  const m = $("#save-msg");
+  m.textContent = msg; m.className = `save mono on ${err ? "err" : ""}`;
+  clearTimeout(sTimer);
+  sTimer = setTimeout(() => m.classList.remove("on"), 1800);
+}
+
+// ── 刷新 ──────────────────────────────────────────
+async function refreshAll(full) {
+  await loadStatus();
+  if (full) { await loadPlugins(); if (state.view === "records") await loadRecords(); }
+}
+
+// 启动:先拉状态和配置,再试译一句
+(async () => {
+  await refreshAll(true);
+  await loadConfig();
+  await tryTranslate(DEFAULT_SAMPLE);
+  setInterval(() => refreshAll(false), 5000);
+})();

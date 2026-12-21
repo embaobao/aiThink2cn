@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tcn</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -2 100 100'%3E%3Cpath d='M 50 22 L 80 72 L 20 72 Z' fill='%231f7a6d' fill-rule='evenodd'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Noto+Sans+SC:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/ui.css">
+</head>
+<body>
+<div class="down" id="down" hidden>网关没有响应。界面显示的是最后一次拿到的数据；<code>tcn-gateway</code> 起来后会自动恢复。</div>
+
+<header class="bar">
+  <span class="dot" id="dot"></span>
+  <b>tcn <span id="v-version">—</span></b>
+  <span class="mono" id="v-proto">protocol —</span>
+  <span class="mono" id="v-addr">—</span>
+  <span class="mono" id="v-uptime">—</span>
+  <span class="grow"></span>
+  <button id="refresh" title="重新拉取">刷新</button>
+</header>
+
+<nav class="rail" aria-label="工作区">
+  <svg class="mark" viewBox="0 -2 100 100" aria-label="若山">
+    <defs><mask id="rs"><rect width="100" height="100" fill="white"/><circle cx="68" cy="30" r="13" fill="black"/></mask></defs>
+    <path d="M 50 22 L 80 72 L 20 72 Z" fill="currentColor" mask="url(#rs)"/>
+    <circle cx="68" cy="30" r="6" fill="currentColor"/>
+  </svg>
+  <a data-view="overview" class="on"><span>概览</span>◫<i id="b-overview" hidden></i></a>
+  <a data-view="plugins"><span>插件</span>⚙<i id="b-plugins" hidden></i></a>
+  <a data-view="translate"><span>翻译</span>文<i id="b-translate" hidden></i></a>
+  <a data-view="records"><span>记录</span>≡<i id="b-records" hidden></i></a>
+  <a data-view="settings"><span>设置</span>⋮<i id="b-settings" hidden></i></a>
+  <span class="foot mono" id="v-count">—</span>
+</nav>
+
+<main>
+  <!-- 概览:读数 + 插件线路 -->
+  <section class="view on" id="view-overview" style="--vc:var(--c-overview)">
+    <h1>核心 <span class="mono" id="ov-sub">最近一条译文</span></h1>
+    <div class="cols">
+      <div>
+        <div class="gauge">
+          <span class="live mono" id="g-live">live</span>
+          <div class="src" id="g-src">—</div>
+          <div class="zh empty" id="g-zh">还没有译文。下面输入一句英文试试。</div>
+          <div class="meta" id="g-meta"></div>
+        </div>
+        <div class="nums">
+          <div class="num"><div class="k">译文</div><div class="v" id="n-total">—</div><div class="spark" id="s-total"></div></div>
+          <div class="num"><div class="k">缓存命中</div><div class="v" id="n-hit">—</div><div class="spark" id="s-hit"></div></div>
+          <div class="num"><div class="k">P50 耗时</div><div class="v" id="n-p50">—</div><div class="spark" id="s-p50"></div></div>
+        </div>
+      </div>
+      <div>
+        <h1>插件 <span class="mono" id="p-sub"></span></h1>
+        <div class="lines" id="p-lines"></div>
+        <div class="core" id="p-core"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 插件:完整注册表 -->
+  <section class="view" id="view-plugins" style="--vc:var(--c-plugins)">
+    <h1>插件 <span class="mono" id="pl-sub"></span></h1>
+    <div id="pl-list"></div>
+  </section>
+
+  <!-- 翻译:试译 + 引擎链 -->
+  <section class="view" id="view-translate" style="--vc:var(--c-translate)">
+    <h1>翻译 <span class="mono">改了设置,下面的读数会重新翻译</span></h1>
+    <div class="cols">
+      <div>
+        <div class="gauge">
+          <div class="src" id="t-src">The build finished without errors, and all three checks passed.</div>
+          <div class="zh empty" id="t-zh">—</div>
+          <div class="meta" id="t-meta"></div>
+          <input id="t-in" placeholder="换一句英文试试…" aria-label="要翻译的英文">
+        </div>
+      </div>
+      <div>
+        <h1>引擎链 <span class="mono">逐档降级</span></h1>
+        <div class="lines" id="t-chain"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 记录 -->
+  <section class="view" id="view-records" style="--vc:var(--c-records)">
+    <h1>记录 <span class="mono" id="r-sub"></span></h1>
+    <div class="filters">
+      <input id="r-q" placeholder="搜原文 / 译文…" aria-label="搜索">
+      <select id="r-plugin" aria-label="按插件筛选"><option value="">全部插件</option></select>
+      <select id="r-limit" aria-label="条数"><option>50</option><option>100</option><option>200</option></select>
+    </div>
+    <div id="r-list"></div>
+  </section>
+
+  <!-- 设置:按 registry 自动长出来 -->
+  <section class="view" id="view-settings" style="--vc:var(--c-settings)">
+    <h1>设置 <span class="mono">改了即保存;带 <code>***</code> 的是密钥,不会显示</span><span class="save" id="save-msg"></span></h1>
+    <div class="groups">
+      <nav class="gnav" id="g-nav" aria-label="配置分组"></nav>
+      <div id="g-body"></div>
+    </div>
+  </section>
+</main>
+
+<script src="/ui.js"></script>
+</body>
+</html>

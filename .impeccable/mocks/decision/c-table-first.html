@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>C · 表格优先</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Noto+Sans+SC:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--jade:#1f7a6d;--jade-ink:#0f4c43;--paper:#faf9f6;--ink:#1c1b19;--ink-2:#6b6862;--ink-3:#a8a49c;--line:#e6e3dc;--amber:#b8741a;--grid:rgba(28,27,25,.045)}
+*{box-sizing:border-box;margin:0}
+body{width:1440px;height:900px;overflow:hidden;background:var(--paper);color:var(--ink);font:13px/1.45 "JetBrains Mono","Noto Sans SC",monospace;font-variant-numeric:tabular-nums;display:flex;flex-direction:column}
+.mono{font-family:"JetBrains Mono",monospace}
+/* 表头上的紧凑读数 */
+.head{display:flex;align-items:center;gap:0;border-bottom:2px solid var(--ink);padding:0 20px;height:64px}
+.head .brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;margin-right:28px}
+.head .brand svg{width:20px;height:20px}
+.kpi{display:flex;flex-direction:column;padding:0 18px;border-left:1px solid var(--line)}
+.kpi .k{font-size:10px;color:var(--ink-3);letter-spacing:.08em}
+.kpi .v{font-size:19px;font-weight:500}
+.kpi .v small{font-size:11px;color:var(--ink-3);font-weight:400}
+.kpi .v em{font-style:normal;font-size:11px;margin-left:4px}
+.kpi .v em.up{color:var(--jade-ink)}.kpi .v em.dn{color:var(--amber)}
+.head .nav{margin-left:auto;display:flex;gap:0;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.head .nav a{padding:6px 14px;font-size:12px;color:var(--ink-2);border-right:1px solid var(--line)}
+.head .nav a:last-child{border-right:0}
+.head .nav a.on{background:var(--ink);color:var(--paper)}
+/* 子导航:视图切换 */
+.sub{display:flex;align-items:center;gap:14px;padding:10px 20px;border-bottom:1px solid var(--line);font-size:12px;color:var(--ink-2)}
+.sub .v{display:flex;gap:2px}
+.sub .v a{padding:4px 10px;border-radius:4px}
+.sub .v a.on{background:var(--jade);color:#fff}
+.sub .f{margin-left:auto;display:flex;gap:8px}
+.sub .f span{border:1px solid var(--line);border-radius:4px;padding:3px 8px;color:var(--ink-3)}
+.sub .f span.on{border-color:var(--ink);color:var(--ink)}
+/* 大表 */
+table{flex:1;width:100%;border-collapse:collapse;position:relative}
+body::before{content:"";position:absolute;inset:64px 0 0;background:linear-gradient(var(--grid) 1px,transparent 1px);background-size:100% 32px;pointer-events:none}
+th{text-align:left;font-weight:500;font-size:10px;color:var(--ink-3);letter-spacing:.08em;padding:10px 14px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--paper);z-index:1}
+th.r,td.r{text-align:right}
+td{padding:8px 14px;border-bottom:1px solid var(--line);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+td:first-child{color:var(--ink-3)}
+tr:hover td{background:#fff}
+.st{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--jade);margin-right:8px;vertical-align:middle}
+.st.bad{background:var(--amber);border-radius:1px;transform:rotate(45deg) scale(.8)}
+.st.off{background:transparent;border:2px solid var(--ink-3);width:6px;height:6px}
+tr.bad td{color:var(--amber)}
+.e{color:var(--jade-ink)}
+.zh{font-family:"Noto Sans SC",sans-serif;color:var(--ink)}
+.foot{display:flex;gap:18px;padding:8px 20px;border-top:1px solid var(--line);font-size:11px;color:var(--ink-3)}
+.foot b{color:var(--ink);font-weight:500}
+</style></head><body>
+<header class="head">
+<div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 19l6-10 4 6 3-4 5 8z"/><circle cx="17" cy="6" r="3" fill="currentColor" stroke="none"/></svg>tcn</div>
+<div class="kpi"><span class="k">译文</span><span class="v">1,284<em class="up">▲12</em></span></div>
+<div class="kpi"><span class="k">缓存命中</span><span class="v">38<small>%</small><em class="dn">▼4</em></span></div>
+<div class="kpi"><span class="k">P50</span><span class="v">1.1<small>s</small></span></div>
+<div class="kpi"><span class="k">P95</span><span class="v">2.9<small>s</small></span></div>
+<div class="kpi"><span class="k">插件</span><span class="v">6<small>/8</small></span></div>
+<nav class="nav"><a class="on">记录</a><a>插件</a><a>配置</a></nav>
+</header>
+<div class="sub"><div class="v"><a class="on">全部</a><a>已译</a><a>跳过</a><a>失败</a></div><span>引擎</span><span class="mono">free · openai · fallback</span><div class="f"><span class="on">最近 1 小时</span><span>24 小时</span><span>7 天</span></div></div>
+<table><thead><tr><th>时间</th><th>插件</th><th>引擎</th><th class="r">毫秒</th><th>原文</th><th>译文</th><th>状态</th></tr></thead><tbody>
+<tr><td>14:02:11</td><td><span class="st"></span>omp</td><td class="e">free</td><td class="r">1146</td><td>The build finished without errors, and all three checks passed.</td><td class="zh">构建顺利完成，三项检查均通过。</td><td>ok</td></tr>
+<tr><td>14:02:11</td><td><span class="st"></span>omp</td><td class="e">free</td><td class="r">242</td><td>Below is the command that reproduces the verification locally:</td><td class="zh">以下是在本地复现验证的命令：</td><td>ok</td></tr>
+<tr><td>14:02:12</td><td><span class="st"></span>omp</td><td class="e">free</td><td class="r">0</td><td>npm run check</td><td class="zh">—</td><td>skip · short</td></tr>
+<tr><td>14:01:48</td><td><span class="st"></span>codex</td><td class="e">free</td><td class="r">1180</td><td>Next I will run the browser check on a real page, then commit the result.</td><td class="zh">接下来我会在真实页面上运行浏览器检查，然后提交结果。</td><td>ok</td></tr>
+<tr><td>14:01:48</td><td><span class="st"></span>codex</td><td class="e">free</td><td class="r">0</td><td>这一段已经是中文了。</td><td class="zh">—</td><td>skip · already_zh</td></tr>
+<tr><td>13:58:20</td><td><span class="st"></span>hermes</td><td class="e">free</td><td class="r">1302</td><td>The user greeted me. I should reply briefly and show how the build went.</td><td class="zh">用户向我打招呼。我应该简短回复，并说明构建的情况。</td><td>ok</td></tr>
+<tr><td>13:58:21</td><td><span class="st"></span>hermes</td><td class="e">free</td><td class="r">1044</td><td>Let me outline the result first, then give the next step.</td><td class="zh">让我先概述结果，然后给出下一步。</td><td>ok</td></tr>
+<tr><td>13:55:03</td><td><span class="st"></span>dsh</td><td class="e">free</td><td class="r">980</td><td>Run this to reproduce:</td><td class="zh">运行此程序以复现：</td><td>ok</td></tr>
+<tr><td>13:52:40</td><td><span class="st"></span>omp</td><td class="e">free</td><td class="r">1210</td><td># Install all the dependencies before you run the test suite.</td><td class="zh"># 在运行测试套件之前安装所有依赖项。</td><td>ok</td></tr>
+<tr class="bad"><td>13:49:15</td><td><span class="st bad"></span>claude</td><td class="e">free</td><td class="r">8003</td><td>A paragraph that the free channel could not translate in time.</td><td class="zh">—</td><td>miss · timeout</td></tr>
+<tr><td>13:49:16</td><td><span class="st"></span>claude</td><td class="e">free</td><td class="r">1150</td><td>Finished ok, here is the summary of what changed.</td><td class="zh">完成了，这是改动内容的摘要。</td><td>ok</td></tr>
+<tr><td>13:47:02</td><td><span class="st off"></span>workbuddy</td><td>—</td><td class="r">—</td><td>—</td><td class="zh">—</td><td>disabled</td></tr>
+<tr><td>13:45:58</td><td><span class="st"></span>omp</td><td class="e">free</td><td class="r">1120</td><td>Looks good. The daemon reconnects on its own after a restart.</td><td class="zh">看起来不错。重启后守护进程会自动重新连接。</td><td>ok</td></tr>
+</tbody></table>
+<footer class="foot"><span><b>1,284</b> 条</span><span><b>1,102</b> 已译</span><span><b>164</b> 跳过</span><span><b>18</b> 失败</span><span class="mono">free 98% · openai 2%</span><span style="margin-left:auto">rid omp-text-3 → 3 attempts</span></footer>
+</body></html>

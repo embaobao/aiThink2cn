@@ -1,0 +1,272 @@
+/* tcn 管理界面 — 仪器面板。
+   视觉世界:暖白底 + 极淡刻度网格;青玉窄栏;数据全等宽右对齐;状态有形状,颜色只是辅助。
+   加一个配置项不用改这里:控件按 registry 自动长出来。 */
+
+:root {
+  --jade: #1f7a6d;
+  --jade-ink: #0f4c43;
+  --jade-wash: #e7f1ee;
+  --paper: #faf9f6;
+  --card: #ffffff;
+  --ink: #1c1b19;
+  --ink-2: #6b6862;
+  --ink-3: #a8a49c;
+  --line: #e6e3dc;
+  --amber: #b8741a;
+  --amber-wash: #fbf0e1;
+  --red: #b3382c;
+  --grid: rgba(28, 27, 25, 0.045);
+  /* 每个工作区一块自己的色(侧栏角标 / 视图标题) */
+  --c-overview: #1f7a6d;
+  --c-plugins: #2f5f9e;
+  --c-translate: #8a5a12;
+  --c-records: #6a4a8e;
+  --c-settings: #5b5a56;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --sans: "Noto Sans SC", -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+  --rail: 56px;
+  --top: 34px;
+}
+
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px/1.5 var(--sans);
+  display: grid;
+  grid-template-columns: var(--rail) 1fr;
+  grid-template-rows: var(--top) 1fr;
+  overflow: hidden;
+}
+/* 刻度网格:只在主区 */
+main::before {
+  content: ""; position: absolute; inset: 0;
+  background:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  pointer-events: none;
+}
+.mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+/* ── 顶条 ─────────────────────────────────────── */
+.bar {
+  grid-column: 1 / -1;
+  display: flex; align-items: center; gap: 14px;
+  padding: 0 16px;
+  font: 12px var(--mono);
+  color: var(--ink-2);
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  position: relative; z-index: 2;
+}
+.bar b { color: var(--ink); font-weight: 500; }
+.bar .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--jade); }
+.bar .dot.down { background: var(--red); }
+.bar .dot.degraded { background: var(--amber); }
+.bar .grow { flex: 1; }
+.bar button {
+  font: 11px var(--mono); color: var(--ink-2);
+  background: none; border: 1px solid var(--line); border-radius: 5px;
+  padding: 2px 8px; cursor: pointer;
+}
+.bar button:hover { border-color: var(--ink-3); color: var(--ink); }
+
+/* ── 侧栏:青玉,只图标 + 角标 ───────────────────── */
+.rail {
+  grid-row: 2;
+  background: var(--jade);
+  display: flex; flex-direction: column; align-items: center;
+  padding: 14px 0; gap: 6px;
+  position: relative; z-index: 2;
+}
+.rail .mark { width: 30px; height: 30px; color: rgba(255, 255, 255, 0.95); margin-bottom: 14px; }
+.rail a {
+  width: 40px; height: 40px; border-radius: 8px;
+  display: grid; place-items: center;
+  color: rgba(255, 255, 255, 0.7);
+  position: relative; cursor: pointer;
+  font-size: 15px; text-decoration: none;
+}
+.rail a:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
+.rail a.on { background: rgba(255, 255, 255, 0.18); color: #fff; }
+/* 悬停展开的标签 */
+.rail a span {
+  position: absolute; left: 48px; top: 50%; transform: translateY(-50%);
+  background: var(--ink); color: var(--paper);
+  font-size: 12px; padding: 4px 9px; border-radius: 5px; white-space: nowrap;
+  opacity: 0; pointer-events: none; transition: opacity 0.12s;
+}
+.rail a:hover span { opacity: 1; }
+/* 角标:有问题就换色 */
+.rail a i {
+  position: absolute; top: 3px; right: 3px;
+  font: 10px var(--mono); font-style: normal;
+  background: rgba(255, 255, 255, 0.92); color: var(--jade-ink);
+  padding: 0 4px; border-radius: 6px; line-height: 14px;
+}
+.rail a i.warn { background: #ffd9a8; color: #7a4a08; }
+.rail .foot { margin-top: auto; font: 10px var(--mono); color: rgba(255, 255, 255, 0.55); }
+
+/* ── 主区 ─────────────────────────────────────── */
+main {
+  grid-row: 2; grid-column: 2;
+  overflow: auto; position: relative;
+  padding: 26px 30px 40px;
+}
+.view { display: none; max-width: 1320px; }
+.view.on { display: block; }
+h1 {
+  font-size: 13px; font-weight: 500; color: var(--ink-2);
+  letter-spacing: 0.05em; margin-bottom: 12px;
+  display: flex; align-items: center; gap: 10px;
+}
+h1::before { content: ""; width: 10px; height: 2px; background: var(--vc, var(--jade)); }
+h1 .mono { color: var(--ink-3); letter-spacing: 0; font-weight: 400; font-size: 12px; }
+
+/* ── 读数卡:招牌 ─────────────────────────────── */
+.gauge {
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: 20px 24px 16px; position: relative;
+}
+.gauge .live {
+  position: absolute; top: 16px; right: 20px;
+  font: 11px var(--mono); color: var(--jade-ink);
+  display: flex; align-items: center; gap: 6px;
+}
+.gauge .live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--jade); }
+.gauge .live.bad { color: var(--amber); } .gauge .live.bad::before { background: var(--amber); }
+.gauge .src { color: var(--ink-2); font-size: 15px; margin-bottom: 7px; }
+.gauge .zh {
+  font-size: 22px; line-height: 1.45;
+  padding-left: 14px; border-left: 3px solid var(--jade);
+}
+.gauge .zh.empty { color: var(--ink-3); border-left-color: var(--line); font-size: 16px; }
+.gauge .meta { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 14px; font: 12px var(--mono); color: var(--ink-3); }
+.gauge .meta b { color: var(--jade-ink); font-weight: 500; }
+.gauge input {
+  width: 100%; margin-top: 16px;
+  font: 14px var(--sans); color: var(--ink);
+  background: var(--paper); border: 1px solid var(--line); border-radius: 7px;
+  padding: 8px 11px;
+}
+.gauge input:focus { outline: none; border-color: var(--jade); }
+
+/* ── 三个数 ───────────────────────────────────── */
+.nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 16px; }
+.num { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 15px 18px 13px; }
+.num .k { font-size: 11px; color: var(--ink-3); letter-spacing: 0.06em; }
+.num .v { font: 500 30px/1.2 var(--mono); letter-spacing: -0.02em; margin: 3px 0 9px; }
+.num .v small { font-size: 14px; color: var(--ink-3); font-weight: 400; margin-left: 2px; }
+.num .v em { font-style: normal; font-size: 12px; margin-left: 8px; }
+.num .v em.up { color: var(--jade-ink); } .num .v em.dn { color: var(--amber); }
+.spark { display: flex; gap: 2px; align-items: flex-end; height: 22px; }
+.spark i { flex: 1; background: var(--jade); opacity: 0.32; border-radius: 1px; min-height: 2px; }
+.spark i.hi { opacity: 0.9; }
+
+/* ── 两栏:读数 | 插件线路 ─────────────────────── */
+.cols { display: grid; grid-template-columns: 1.6fr 1fr; gap: 24px; align-items: start; }
+@media (max-width: 1100px) { .cols { grid-template-columns: 1fr; } }
+
+/* ── 插件线路图:插件 = 线路,核心 = 换乘站 ─────── */
+.lines { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 16px 14px; }
+.pl {
+  display: grid; grid-template-columns: 14px 1fr auto; align-items: center; gap: 10px;
+  padding: 7px 4px; border-bottom: 1px dashed var(--line); font-size: 13px;
+}
+.pl:last-of-type { border-bottom: 0; }
+.pl .st { width: 12px; height: 12px; border-radius: 50%; background: var(--jade); }
+.pl .st.off { background: transparent; border: 2px solid var(--jade); }
+.pl .st.bad { background: var(--amber); border-radius: 2px; transform: rotate(45deg) scale(0.85); }
+.pl .st.none { background: var(--ink-3); }
+.pl .n { font-weight: 500; }
+.pl .m { font: 11px var(--mono); color: var(--ink-3); }
+.pl.bad .n, .pl.bad .m { color: var(--amber); }
+.pl .sw {
+  font: 11px var(--mono); border: 1px solid var(--line); background: none; border-radius: 5px;
+  padding: 2px 8px; cursor: pointer; color: var(--ink-2); margin-left: 8px;
+}
+.pl .sw:hover { border-color: var(--ink-3); }
+.why { grid-column: 1 / -1; font-size: 11px; color: var(--amber); padding: 0 4px 6px 28px; }
+/* 核心 = 换乘站:所有线路在这里汇合 */
+.core {
+  margin: 12px 4px 0; padding-top: 12px; border-top: 2px solid var(--ink);
+  display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--ink-2);
+}
+.core::before { content: ""; width: 11px; height: 11px; background: var(--ink); transform: rotate(45deg); }
+.core b { font: 500 12px var(--mono); color: var(--ink); }
+
+/* ── 记录:等宽流水 ────────────────────────────── */
+.filters { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.filters input, .filters select {
+  font: 12px var(--mono); color: var(--ink);
+  background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+  padding: 5px 9px;
+}
+.filters input:focus, .filters select:focus { outline: none; border-color: var(--jade); }
+.rec {
+  display: grid; grid-template-columns: 66px 84px 84px 70px 1fr 1.4fr 130px;
+  gap: 12px; align-items: baseline;
+  font: 12px var(--mono); color: var(--ink-2);
+  padding: 6px 10px; border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+.rec:hover { background: #fcfcfa; }
+.rec.head { color: var(--ink-3); font-size: 10px; letter-spacing: 0.08em; position: sticky; top: 0; background: var(--paper); }
+.rec .r { text-align: right; }
+.rec .e { color: var(--jade-ink); }
+.rec .zh { font-family: var(--sans); color: var(--ink); }
+.rec .skip, .rec .miss { color: var(--amber); }
+.rec .src, .rec .zh { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty { padding: 40px; text-align: center; color: var(--ink-3); font-size: 13px; border: 1px dashed var(--line); border-radius: 10px; }
+.empty b { display: block; color: var(--ink-2); font-weight: 500; margin-bottom: 4px; }
+
+/* ── 设置:按 registry 自动长出来 ──────────────── */
+.groups { display: grid; grid-template-columns: 220px 1fr; gap: 28px; align-items: start; }
+.gnav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; }
+.gnav a {
+  font-size: 13px; color: var(--ink-2); text-decoration: none;
+  padding: 7px 10px; border-radius: 6px; border-left: 2px solid transparent; cursor: pointer;
+}
+.gnav a.on { color: var(--ink); background: var(--jade-wash); border-left-color: var(--jade); }
+.field {
+  display: grid; grid-template-columns: 300px 1fr; gap: 20px; align-items: start;
+  padding: 14px 0; border-bottom: 1px solid var(--line);
+}
+.field .t label { font-size: 14px; font-weight: 500; display: block; }
+.field .t small { display: block; color: var(--ink-2); font-size: 12.5px; line-height: 1.55; margin-top: 3px; }
+.field .t code { font: 11px var(--mono); color: var(--ink-3); }
+.field .c { display: flex; align-items: center; gap: 10px; justify-content: flex-end; }
+.field .c input[type=text], .field .c input[type=password], .field .c select {
+  font: 13px var(--mono); color: var(--ink);
+  background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+  padding: 7px 10px; width: 280px;
+}
+.field .c input:focus, .field .c select:focus { outline: none; border-color: var(--jade); }
+.field .c input[type=number] { width: 120px; text-align: right; font: 13px var(--mono); padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); color: var(--ink); }
+.field .c input[type=range] { width: 180px; accent-color: var(--jade); }
+.field .c .range-v { font: 13px var(--mono); min-width: 56px; text-align: right; }
+/* 开关 */
+.tgl { position: relative; width: 36px; height: 20px; cursor: pointer; }
+.tgl input { opacity: 0; width: 0; height: 0; position: absolute; }
+.tgl i { position: absolute; inset: 0; background: var(--ink-3); border-radius: 10px; transition: background 0.15s; }
+.tgl i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: left 0.15s; }
+.tgl input:checked + i { background: var(--jade); }
+.tgl input:checked + i::after { left: 19px; }
+.tgl input:focus-visible + i { outline: 2px solid var(--jade); outline-offset: 2px; }
+/* 保存状态 */
+.save { font: 12px var(--mono); color: var(--jade-ink); margin-left: 8px; opacity: 0; transition: opacity 0.2s; }
+.save.on { opacity: 1; }
+.save.err { color: var(--red); }
+section.group { display: none; } section.group.on { display: block; }
+
+/* ── 横幅:网关不在 ────────────────────────────── */
+.down {
+  grid-column: 1 / -1;
+  background: var(--amber-wash); color: #7a4a08;
+  font-size: 13px; padding: 9px 16px; border-bottom: 1px solid #efd9b8;
+}
+.down code { font: 12px var(--mono); }
+
+[hidden] { display: none !important; }

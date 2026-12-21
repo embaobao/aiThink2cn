@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>A · 侧栏 + 读数领先</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Noto+Sans+SC:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--jade:#1f7a6d;--jade-ink:#0f4c43;--paper:#faf9f6;--ink:#1c1b19;--ink-2:#6b6862;--ink-3:#a8a49c;--line:#e6e3dc;--amber:#b8741a;--red:#b3382c;--grid:rgba(28,27,25,.045)}
+*{box-sizing:border-box;margin:0}
+body{width:1440px;height:900px;overflow:hidden;background:var(--paper);color:var(--ink);font:14px/1.5 "Noto Sans SC",sans-serif;display:grid;grid-template-columns:56px 1fr;grid-template-rows:34px 1fr;position:relative}
+body::before{content:"";position:absolute;inset:34px 0 0 56px;background:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px;pointer-events:none}
+.mono{font-family:"JetBrains Mono",monospace;font-variant-numeric:tabular-nums}
+/* 顶条 */
+.bar{grid-column:1/-1;background:var(--paper);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:14px;padding:0 16px;font-size:12px;color:var(--ink-2)}
+.bar b{color:var(--ink);font-weight:500}.bar .dot{width:7px;height:7px;border-radius:50%;background:var(--jade)}
+/* 侧栏 */
+.rail{background:var(--jade);grid-row:2;display:flex;flex-direction:column;align-items:center;padding-top:18px;gap:6px}
+.rail a{width:40px;height:40px;border-radius:8px;display:grid;place-items:center;color:rgba(255,255,255,.72);position:relative;font-size:13px}
+.rail a.on{background:rgba(255,255,255,.16);color:#fff}
+.rail a i{position:absolute;top:4px;right:4px;font:10px "JetBrains Mono";background:#fff;color:var(--jade-ink);padding:0 4px;border-radius:6px;font-style:normal}
+.rail a u{position:absolute;left:-999px;text-decoration:none}
+.rail a:nth-child(3) i{background:#ffd9a8;color:#7a4a08}
+/* 主区 */
+main{grid-row:2;grid-column:2;padding:28px 32px;display:grid;grid-template-columns:1.6fr 1fr;gap:24px;align-content:start}
+h1{font-size:13px;font-weight:500;color:var(--ink-2);letter-spacing:.04em;margin-bottom:10px}
+/* 读数卡 */
+.gauge{background:#fff;border:1px solid var(--line);border-radius:10px;padding:22px 24px 18px;position:relative}
+.gauge .src{color:var(--ink-2);font-size:15px;margin-bottom:6px}
+.gauge .zh{font-size:22px;line-height:1.45;padding-left:14px;border-left:3px solid var(--jade)}
+.gauge .meta{display:flex;gap:16px;margin-top:14px;font-size:12px;color:var(--ink-3)}
+.gauge .meta b{color:var(--jade-ink);font-weight:500}
+.gauge .live{position:absolute;top:16px;right:20px;font-size:11px;color:var(--jade-ink);display:flex;align-items:center;gap:6px}
+.gauge .live::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--jade)}
+/* 三个数 */
+.nums{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.num{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+.num .k{font-size:11px;color:var(--ink-3);letter-spacing:.06em}
+.num .v{font:500 30px "JetBrains Mono";margin:2px 0 8px;letter-spacing:-.02em}
+.num .v small{font-size:14px;color:var(--ink-3);font-weight:400;margin-left:2px}
+.num .v em{font-style:normal;font-size:13px;margin-left:8px}
+.num .v em.up{color:var(--jade-ink)}.num .v em.dn{color:var(--amber)}
+.spark{display:flex;gap:2px;align-items:flex-end;height:22px}
+.spark i{flex:1;background:var(--jade);opacity:.35;border-radius:1px}
+.spark i:nth-child(-n+4){opacity:.9}
+/* 插件线路图 */
+.side h1{margin-bottom:10px}
+.lines{background:#fff;border:1px solid var(--line);border-radius:10px;padding:16px;display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+.pl{display:grid;grid-template-columns:14px 1fr auto;align-items:center;gap:10px;padding:6px 4px;border-bottom:1px dashed var(--line)}
+.pl:last-child{border-bottom:0}
+.pl .st{width:12px;height:12px;border-radius:50%;background:var(--jade)}
+.pl.off .st{background:transparent;border:2px solid var(--jade)}
+.pl.bad .st{background:var(--amber);border-radius:2px;transform:rotate(45deg) scale(.85)}
+.pl .n{font-size:13px}.pl .m{font:11px "JetBrains Mono";color:var(--ink-3)}
+.pl.bad .n{color:var(--amber)}
+.why{grid-column:1/-1;font-size:11px;color:var(--amber);margin-top:-4px;padding-left:24px}
+.core{margin-top:14px;display:flex;align-items:center;gap:10px;font-size:11px;color:var(--ink-2)}
+.core b{font:500 12px "JetBrains Mono";color:var(--jade-ink)}
+</style></head><body>
+<div class="bar"><span class="dot"></span><b>tcn 0.2.0</b><span class="mono">protocol 1</span><span class="mono">127.0.0.1:18080</span><span class="mono">up 2h 14m</span></div>
+<nav class="rail">
+<a class="on"><u>概览</u>◫</a>
+<a><u>插件</u>⚙<i>7</i></a>
+<a><u>翻译</u>文<i>3</i></a>
+<a><u>记录</u>≡</a>
+<a><u>设置</u>⋮</a>
+</nav>
+<main>
+<section>
+<h1>读数 · 最近一条</h1>
+<div class="gauge">
+<span class="live mono">live</span>
+<div class="src">The build finished without errors, and all three checks passed.</div>
+<div class="zh">构建顺利完成，三项检查均通过。</div>
+<div class="meta mono"><span>plugin <b>omp</b></span><span>engine <b>free</b></span><span><b>1146</b> ms</span><span>rid <b>omp-text-3</b></span></div>
+</div>
+<div class="nums" style="margin-top:16px">
+<div class="num"><div class="k">译文</div><div class="v">1,284<em class="up">▲ 12</em></div><div class="spark"><i style="height:30%"></i><i style="height:44%"></i><i style="height:38%"></i><i style="height:62%"></i><i style="height:55%"></i><i style="height:70%"></i><i style="height:48%"></i><i style="height:80%"></i><i style="height:66%"></i><i style="height:90%"></i><i style="height:74%"></i><i style="height:100%"></i></div></div>
+<div class="num"><div class="k">缓存命中</div><div class="v">38<small>%</small><em class="dn">▼ 4</em></div><div class="spark"><i style="height:60%"></i><i style="height:55%"></i><i style="height:58%"></i><i style="height:50%"></i><i style="height:52%"></i><i style="height:46%"></i><i style="height:48%"></i><i style="height:44%"></i><i style="height:42%"></i><i style="height:40%"></i><i style="height:38%"></i><i style="height:38%"></i></div></div>
+<div class="num"><div class="k">P50 耗时</div><div class="v">1.1<small>s</small></div><div class="spark"><i style="height:70%"></i><i style="height:66%"></i><i style="height:72%"></i><i style="height:64%"></i><i style="height:60%"></i><i style="height:58%"></i><i style="height:62%"></i><i style="height:56%"></i><i style="height:54%"></i><i style="height:50%"></i><i style="height:52%"></i><i style="height:48%"></i></div></div>
+</div>
+</section>
+<aside class="side">
+<h1>插件 · 7 条线路</h1>
+<div class="lines">
+<div class="pl"><span class="st"></span><span class="n">omp</span><span class="m">ready</span></div>
+<div class="pl"><span class="st"></span><span class="n">codex</span><span class="m">ready</span></div>
+<div class="pl"><span class="st"></span><span class="n">claude</span><span class="m">ready</span></div>
+<div class="pl"><span class="st"></span><span class="n">hermes</span><span class="m">ready</span></div>
+<div class="pl"><span class="st"></span><span class="n">dsh</span><span class="m">ready</span></div>
+<div class="pl bad"><span class="st"></span><span class="n">orca</span><span class="m">incompatible</span></div>
+<div class="why">needs engine ^0.3, this tcn is 0.2.0 — upgrade tcn</div>
+<div class="pl off"><span class="st"></span><span class="n">workbuddy</span><span class="m">disabled</span></div>
+</div>
+<div class="core"><b>◆ 核心</b><span>6 ready · 1 incompatible · 1 disabled</span></div>
+</aside>
+</main></body></html>

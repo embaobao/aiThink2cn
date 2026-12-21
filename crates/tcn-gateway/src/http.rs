@@ -30,7 +30,7 @@ use tokio::sync::RwLock;
 use crate::cache::Cache;
 use crate::config::Config;
 use crate::plugins::{Doctor, Plugin as PluginEntry, PluginState, Registry as PluginRegistry};
-use crate::records::{Attempt as RecordAttempt, Quality, Record, Recorder};
+use crate::records::{Attempt as RecordAttempt, Quality, Record, Recorder, Outcome, head_of, wants_head };
 use crate::registry::{self, Entry, Kind};
 use crate::router::{check_plugin, Router as Pipeline, Store, Verdict};
 use crate::semver::Version;
@@ -87,6 +87,11 @@ pub fn app_with_options(cfg: Arc<Config>, engine: Arc<dyn crate::router::Engine>
     };
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/records/text/{key}", get(records_text))
+        .route("/ui", get(ui_html))
+        .route("/ui/", get(ui_html))
+        .route("/ui.css", get(ui_css))
+        .route("/ui.js", get(ui_js))
         .route("/status", get(status))
         .route("/config", get(config_get).patch(config_patch))
         .route("/plugins", get(plugins_get))
@@ -131,6 +136,37 @@ fn resolve_against(base: &Path, value: &str) -> String {
         value.to_string()
     } else {
         base.join(p).to_string_lossy().into_owned()
+    }
+}
+
+// 管理界面编进二进制:发布物就是一个可执行文件,不依赖工作目录。
+const UI_HTML: &str = include_str!("../ui/index.html");
+const UI_CSS: &str = include_str!("../ui/ui.css");
+const UI_JS: &str = include_str!("../ui/ui.js");
+
+fn no_store(body: &'static str, ct: &'static str) -> ([(header::HeaderName, &'static str); 2], &'static str) {
+    // 升级网关 = 换了界面,不能让浏览器拿着旧版本
+    ([(header::CACHE_CONTROL, "no-store"), (header::CONTENT_TYPE, ct)], body)
+}
+async fn ui_html() -> ([(header::HeaderName, &'static str); 2], &'static str) {
+    no_store(UI_HTML, "text/html; charset=utf-8")
+}
+async fn ui_css() -> ([(header::HeaderName, &'static str); 2], &'static str) {
+    no_store(UI_CSS, "text/css; charset=utf-8")
+}
+async fn ui_js() -> ([(header::HeaderName, &'static str); 2], &'static str) {
+    no_store(UI_JS, "text/javascript; charset=utf-8")
+}
+
+/// 按缓存键取「原文 → 译文」。记录页和读数卡靠它;记录本身不存内容。
+async fn records_text(State(state): State<AppState>, axum::extract::Path(key): axum::extract::Path<String>) -> Response {
+    let store = match state.pipeline.try_read() {
+        Ok(p) => p.store.clone(),
+        Err(_) => return internal("pipeline busy"),
+    };
+    match store.text(&key) {
+        Some((src, zh)) => Json(json!({ "src": src, "zh": zh })).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "not in cache" }))).into_response(),
     }
 }
 
@@ -195,7 +231,7 @@ fn now_ts() -> f64 {
 fn record_translation(state: &AppState, plugin: &str, rid: &str, text: &str, v: &Verdict) {
     let Some(recorder) = &state.records else { return };
     let engine = v.engine.clone().unwrap_or_else(|| if v.cached { "cache".into() } else { "none".into() });
-    let record = Record {
+    let mut record = Record {
         ts: now_ts(),
         rid: rid.to_owned(),
         plugin: plugin.to_owned(),
@@ -213,7 +249,19 @@ fn record_translation(state: &AppState, plugin: &str, rid: &str, text: &str, v: 
             .iter()
             .map(|a| RecordAttempt { engine: a.engine.clone(), ms: a.ms, result: a.result.clone() })
             .collect(),
+        // 和路由层同一个算法(router.rs 里缓存查的就是这个键),界面拿它去缓存库取原文 / 译文
+        cache_key: v.zh.as_ref().map(|_| crate::cache::cache_key("v1", text.trim())),
+        outcome: if let Some(r) = &v.skip {
+            Outcome::Skip(r.as_str().to_owned())
+        } else if let Some(m) = &v.miss {
+            Outcome::Miss(m.clone())
+        } else {
+            Outcome::Ok
+        },
+        src_head: None,
     };
+    let outcome = record.outcome.clone();
+    record.src_head = wants_head(&outcome).then(|| head_of(text).to_owned());
     if let Err(e) = recorder.write(&record) {
         tracing::warn!("failed to write translation record: {e}");
     }
@@ -863,6 +911,31 @@ async fn status(State(state): State<AppState>) -> Response {
         Err(r) => return r,
     };
     let config_path = state.config_path.as_ref().map(|p| p.display().to_string());
+    // 概览页首屏要的:最近 100 条的统计 + 最近一条。记录不可用时是空的。
+    let (overview, last) = match &state.records {
+        Some(r) => {
+            let s = r.stats(100).unwrap_or_default();
+            let total = s.total;
+            let last = r.recent(1).ok().and_then(|v| v.into_iter().next()).map(|rec| {
+                let (src, zh) = rec.cache_key.as_deref().and_then(|k| state.pipeline.try_read().ok().and_then(|p| p.store.text(k))).map(|(s, z)| (json!(s), json!(z))).unwrap_or((Value::Null, Value::Null));
+                // 译出来的:原文和译文从缓存库取。跳过 / 失败的:只有记录里那一小段原文。
+                let src = if src.is_null() { rec.src_head.clone().map(|h| json!(h)).unwrap_or(Value::Null) } else { src };
+                json!({ "ts": rec.ts, "rid": rec.rid, "plugin": rec.plugin, "engine": rec.engine, "ms": rec.ms,
+                        "cached": rec.cached, "outcome": rec.outcome, "src": src, "zh": zh })
+            }).unwrap_or(Value::Null);
+            (json!({
+                "total": total,
+                "translated": s.translated(),
+                "skipped": s.skipped,
+                "missed": s.missed,
+                "cached": s.cached,
+                "hit_rate": s.hit_rate(),
+                "p50_ms": if total > 0 { json!(s.p50_ms) } else { Value::Null },
+                "p95_ms": if total > 0 { json!(s.p95_ms) } else { Value::Null },
+            }), last)
+        }
+        None => (json!({ "total": 0, "translated": 0, "skipped": 0, "missed": 0, "cached": 0, "hit_rate": 0.0, "p50_ms": Value::Null, "p95_ms": Value::Null }), Value::Null),
+    };
 
     let (plugins_dir, plugin_counts) = match &state.plugins_dir {
         Some(dir) => match PluginRegistry::scan(dir) {
@@ -911,10 +984,14 @@ async fn status(State(state): State<AppState>) -> Response {
     }
 
     Json(json!({
+        "overview": overview,
+        "last": last,
+        "recent": match &state.records { Some(r) => json!(r.recent(12).unwrap_or_default()), None => json!([]) },
         "gateway": {
             "version": env!("CARGO_PKG_VERSION"),
             "protocol": PROTOCOL,
             "uptime_s": state.started_at.elapsed().as_secs_f64(),
+            "addr": format!("{}:{}", cfg.gateway.host, cfg.gateway.port),
         },
         "config": { "version": version, "path": config_path },
         "plugins": plugins,

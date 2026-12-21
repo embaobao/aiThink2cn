@@ -167,6 +167,9 @@ async fn patch(app: &Router, path: &str, body: Value) -> (StatusCode, Value) {
 
 fn rec(rid: &str, plugin: &str, engine: &str) -> Record {
     Record {
+        cache_key: None,
+        outcome: tcn_gateway::records::Outcome::Ok,
+        src_head: None,
         ts: 1734500000.123,
         rid: rid.to_string(),
         plugin: plugin.to_string(),
@@ -539,4 +542,86 @@ async fn patching_non_engine_config_does_not_rebuild_the_engine() {
     let (status, _) = patch(&app, "/config", serde_json::json!({ "set": { "policy.min_chars": 9 } })).await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(built.load(Ordering::SeqCst), 0, "只改策略 → 不重建引擎");
+}
+
+// ---------- /status 要带概览页首屏要的全部东西 ----------
+// 概览页一打开就要:三个数(译文总数 / 缓存命中率 / P50 耗时)+ 最近一条译文。不该让界面再拼三个请求。
+
+#[tokio::test]
+async fn status_carries_overview_numbers_and_last_record() {
+    let dir = std::env::temp_dir().join(format!("tcn-status-ov-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mut cfg = tcn_gateway::config::Config::default();
+    cfg.translator.free = false;
+    cfg.translator.base_url = String::new();
+    let rec = tcn_gateway::records::Recorder::open(&dir.join("rec"), 1 << 20, 2).expect("recorder");
+    let opts = tcn_gateway::http::AppOptions { records: Some(Arc::new(rec)), ..Default::default() };
+    let engine: Arc<dyn tcn_gateway::router::Engine> = Arc::new(FakeEngine);
+    let app = tcn_gateway::http::app_with_options(Arc::new(cfg), engine, tcn_gateway::router::Store::ephemeral(), opts);
+
+    // 三条:两条译出(一条命中缓存)、一条跳过
+    let t1 = "The build finished without errors, and all three checks passed.";
+    let t2 = "Below is the command that reproduces the verification locally:";
+    post_t(&app, "omp", t1).await;
+    post_t(&app, "omp", t2).await;
+    post_t(&app, "omp", "已经是中文的段落。").await;
+
+    let (_, _, body) = get(&app, "/status").await;
+    let ov = &body["overview"];
+    assert_eq!(ov["total"], 3, "total records: {ov}");
+    assert_eq!(ov["translated"], 2);
+    assert_eq!(ov["skipped"], 1);
+    assert_eq!(ov["missed"], 0);
+    assert_eq!(ov["cached"], 0, "ephemeral store never caches: {ov}");
+    assert!(ov["hit_rate"].is_number(), "hit_rate is a number: {ov}");
+    assert!(ov["p50_ms"].is_u64(), "p50: {ov}");
+    let last = &body["last"];
+    assert!(last.is_object(), "status carries the last record: {body}");
+    assert_eq!(last["plugin"], "omp");
+    // 最后一条是被跳过的(中文):没有译文,所以也不指向缓存
+    assert!(last["cache_key"].is_null(), "a skipped record has no cache_key: {last}");
+    assert!(last["outcome"]["kind"] == "skip", "the last one was skipped: {last}");
+    assert!(last["src"].is_string(), "…but the status still tells you what it was: {last}");
+}
+
+#[tokio::test]
+async fn status_with_no_records_has_zeros_and_null_last() {
+    let dir = std::env::temp_dir().join(format!("tcn-status-empty-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let mut cfg = tcn_gateway::config::Config::default();
+    cfg.translator.free = false;
+    let rec = tcn_gateway::records::Recorder::open(&dir.join("rec"), 1 << 20, 2).expect("recorder");
+    let opts = tcn_gateway::http::AppOptions { records: Some(Arc::new(rec)), ..Default::default() };
+    let app = tcn_gateway::http::app_with_options(Arc::new(cfg.clone()), Arc::new(tcn_gateway::engine::engines_for(&cfg)), tcn_gateway::router::Store::ephemeral(), opts);
+    let (_, _, body) = get(&app, "/status").await;
+    let ov = &body["overview"];
+    assert_eq!(ov["total"], 0);
+    assert_eq!(ov["p50_ms"], serde_json::Value::Null, "no records → no p50");
+    assert!(body["last"].is_null(), "no records → last is null");
+}
+
+async fn post_t(app: &Router, plugin: &str, text: &str) {
+    let (_, _, _) = request(app, Method::POST, "/translate", Some(serde_json::json!({ "plugin": plugin, "text": text })), &[]).await;
+}
+
+/// 按缓存键取「原文 → 译文」:记录页和读数卡靠它。
+#[tokio::test]
+async fn text_by_cache_key_returns_source_and_translation() {
+    let dir = std::env::temp_dir().join(format!("tcn-text-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let cache = tcn_gateway::Cache::open(&dir.join("c.db"), 30.0).expect("cache");
+    let src = "A sentence that lives in the cache, long enough to be translated.";
+    let key = tcn_gateway::cache_key("v1", src);
+    cache.put(&key, "free", "存在缓存里的译文。", src).expect("put");
+    let store = tcn_gateway::router::Store::persistent(cache);
+    let cfg = Arc::new(tcn_gateway::config::Config::default());
+    let engine = Arc::new(tcn_gateway::engine::engines_for(&cfg));
+    let opts = tcn_gateway::http::AppOptions { ..Default::default() };
+    let app = tcn_gateway::http::app_with_options(cfg, engine, store, opts);
+    let (status, _, body) = get(&app, &format!("/records/text/{key}")).await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["src"], src);
+    assert_eq!(body["zh"], "存在缓存里的译文。");
+    let (status, _, _) = get(&app, "/records/text/does-not-exist").await;
+    assert_eq!(status, axum::http::StatusCode::NOT_FOUND);
 }

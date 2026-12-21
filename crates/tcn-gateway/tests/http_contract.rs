@@ -39,3 +39,51 @@ async fn unknown_path_is_404_json_not_html() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(body.is_object(), "错误也要是 JSON,插件好解析:got {body}");
 }
+
+// ---------- 管理界面:编进二进制,不依赖文件系统 ----------
+
+async fn get_raw(path: &str) -> (StatusCode, String, String) {
+    let res = app().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
+    let ct = res.headers().get("content-type").map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, String::from_utf8_lossy(&bytes).into_owned(), ct)
+}
+
+#[tokio::test]
+async fn ui_is_served_at_root_and_slash_ui() {
+    for p in ["/ui", "/ui/"] {
+        let (status, body, ct) = get_raw(p).await;
+        assert_eq!(status, StatusCode::OK, "{p}");
+        assert!(ct.starts_with("text/html"), "{p}: {ct}");
+        assert!(body.contains("<title>tcn</title>"), "{p} must be the tcn shell");
+    }
+}
+
+#[tokio::test]
+async fn ui_assets_are_served_with_their_content_types() {
+    let (s, _, ct) = get_raw("/ui.css").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(ct.starts_with("text/css"), "{ct}");
+    let (s, js, ct) = get_raw("/ui.js").await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(ct.starts_with("text/javascript") || ct.starts_with("application/javascript"), "{ct}");
+    // 界面只依赖这四个端点 —— 多了就是越界
+    for ep in ["/status", "/plugins", "/records", "/config", "/translate"] {
+        assert!(js.contains(ep), "ui.js is expected to call {ep}");
+    }
+}
+
+#[tokio::test]
+async fn ui_carries_the_brand_and_no_secret() {
+    let (_, html, _) = get_raw("/ui").await;
+    assert!(html.contains("tcn"), "product name");
+    assert!(html.contains("若山"), "brand mark is present");
+    assert!(!html.to_lowercase().contains("api_key"), "no secret material in the shell");
+}
+
+#[tokio::test]
+async fn ui_is_not_cached_across_releases() {
+    let res = app().oneshot(Request::get("/ui").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.headers().get("cache-control").map(|v| v.to_str().unwrap()), Some("no-store"));
+}

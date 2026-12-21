@@ -111,6 +111,11 @@ impl Store {
         self.cache.as_ref().and_then(|c| c.lock().expect("cache lock poisoned").get(key).ok().flatten())
     }
 
+    /// 按缓存键取原文和译文。记录里只有哈希键,内容在这里。
+    pub fn text(&self, key: &str) -> Option<(String, String)> {
+        self.cache.as_ref().and_then(|c| c.lock().expect("cache lock poisoned").get_both(key).ok().flatten())
+    }
+
     fn cache_put(&self, key: &str, model: &str, zh: &str, src: &str) {
         if let Some(c) = &self.cache {
             // 写失败只影响下次的命中率,不影响这次返回译文

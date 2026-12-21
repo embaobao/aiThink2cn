@@ -16,6 +16,9 @@ fn tmp_dir(tag: &str) -> PathBuf {
 
 fn rec(rid: &str, plugin: &str, engine: &str) -> Record {
     Record {
+        cache_key: None,
+        outcome: tcn_gateway::records::Outcome::Ok,
+        src_head: None,
         ts: 1734500000.123,
         rid: rid.to_string(),
         plugin: plugin.to_string(),
@@ -168,20 +171,158 @@ async fn concurrent_writes_do_not_lose_lines_or_corrupt_json() {
 
 #[test]
 fn source_text_never_appears_in_a_record_or_its_json() {
-    // 哨兵模拟「原文」:Record 里没有任何字段能承载它,序列化后必须查不到
+    // 记录文件会长期保留、轮转、可能被复制去排查问题 —— 里面不放整段会话内容。
+    // 译出来的:原文和译文只在缓存库(有 TTL、可一键清),记录靠 `cache_key` 指过去。
+    // 跳过 / 失败的:没有缓存键可指,只留 ≤120 字符的 `src_head` 让人知道跳过的是什么。
     const SENTINEL: &str = "The build finished without errors, sentinel-source-9f3a.";
-    let record = rec("codex-a1.1", "codex", "free");
+    let mut record = rec("codex-a1.1", "codex", "free");
+    record.cache_key = Some(tcn_gateway::cache_key("free", SENTINEL));
+    record.src_head = None; // 译出来了:原文在缓存库,记录里不放
     let json = serde_json::to_string(&record).expect("serialize record");
     assert!(!json.contains(SENTINEL), "原文不能出现在记录里: {json}");
     let v = serde_json::to_value(&record).expect("to value");
     let keys: HashSet<&str> = v.as_object().expect("object").keys().map(String::as_str).collect();
-    let expected: HashSet<&str> = [
-        "ts", "rid", "plugin", "engine", "ms", "cached", "chars", "quality", "attempts",
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(keys, expected, "记录字段只有元数据,没有 src / zh / text");
+    let expected: HashSet<&str> = ["ts", "rid", "plugin", "engine", "ms", "cached", "chars", "quality", "attempts", "cache_key", "outcome"].into_iter().collect();
+    assert_eq!(keys, expected, "成功条目的记录:只有元数据 + 缓存键(src_head 为空时不输出)");
     for forbidden in ["src", "zh", "text", "source"] {
         assert!(!keys.contains(forbidden), "记录不得含字段 {forbidden}");
     }
+
+    // 跳过的条目:有 src_head,但它是有界的,且不是完整原文
+    let long = format!("{SENTINEL} {}", "z".repeat(300));
+    let mut skipped = rec("codex-a1.2", "codex", "");
+    skipped.outcome = tcn_gateway::records::Outcome::Skip("short".into());
+    skipped.src_head = Some(tcn_gateway::records::head_of(&long).to_owned());
+    let v = serde_json::to_value(&skipped).expect("to value");
+    assert_eq!(v["src_head"].as_str().map(str::chars).map(|c| c.count()), Some(120), "src_head 是有界的");
+    assert!(!v["src_head"].as_str().unwrap().contains(&"z".repeat(130)), "只留前 120 字符");
+}
+
+#[test]
+fn cache_key_lets_you_find_the_text_in_the_cache() {
+    // 记录 → cache_key → 缓存库里查到原文和译文。界面靠这条链显示「原文 → 译文」。
+    let dir = tmp_dir("lookup");
+    let cache = tcn_gateway::Cache::open(&dir.join("cache.db"), 30.0).expect("cache");
+    let src = "A sentence the record points at through its cache key, long enough.";
+    let key = tcn_gateway::cache_key("free", src);
+    cache.put(&key, "free", "这句话通过缓存键找到。", src).expect("put");
+    let mut r = rec("x.1", "omp", "free");
+    r.cache_key = Some(key.clone());
+    let got = cache.get(r.cache_key.as_deref().expect("has key")).expect("get");
+    assert_eq!(got.as_deref(), Some("这句话通过缓存键找到。"), "记录的 cache_key 必须能在缓存库里查到译文");
+}
+
+#[test]
+fn outcome_field_records_skip_and_miss_without_text() {
+    // 不译 / 译不出也要记 —— 但只记原因,不记原文
+    let mut r = rec("x.2", "omp", "");
+    r.outcome = tcn_gateway::records::Outcome::Skip("already_zh".into());
+    let j = serde_json::to_string(&r).unwrap();
+    assert!(j.contains("already_zh") && j.contains("skip"), "{j}");
+    r.outcome = tcn_gateway::records::Outcome::Miss("timeout".into());
+    let j = serde_json::to_string(&r).unwrap();
+    assert!(j.contains("timeout") && j.contains("miss"), "{j}");
+}
+
+// ---------- 概览要的统计:只读最近 N 条,不读全文件 ----------
+
+#[test]
+fn stats_reads_the_most_recent_n_and_counts_outcomes() {
+    let dir = tmp_dir("stats");
+    let r = tcn_gateway::records::Recorder::open(&dir, 1 << 20, 3).expect("recorder");
+    let mut base = 1_700_000_000.0;
+    for i in 0..250 {
+        let mut x = rec(&format!("s{i}"), "omp", "free");
+        x.ts = base; base += 1.0;
+        x.cached = i % 4 == 0;
+        x.ms = 1000 + (i % 5) as u64 * 100;
+        x.outcome = if i % 10 == 9 { tcn_gateway::records::Outcome::Skip("short".into()) }
+                    else if i % 25 == 24 { tcn_gateway::records::Outcome::Miss("timeout".into()) }
+                    else { tcn_gateway::records::Outcome::Ok };
+        r.write(&x).expect("write");
+    }
+    let s = r.stats(100).expect("stats");
+    assert_eq!(s.total, 100, "只看最近 100 条(i = 150..=249)");
+    // 判定顺序是 skip 先于 miss,所以同时满足两者的 i 算 skip:
+    //   skip: i % 10 == 9  → 159,169,…,249(10 个)
+    //   miss: i % 25 == 24 → 174,199,224,249;其中 199、249 已被 skip 拿走 → 2 个
+    assert_eq!(s.skipped, 10);
+    assert_eq!(s.missed, 2);
+    assert_eq!(s.translated(), 88);
+    assert_eq!(s.cached, 25, "i % 4 == 0:152,156,…,248 → 25 个");
+    assert!((24.9..=25.1).contains(&s.hit_rate()), "命中率 = cached / total = 25%: {}", s.hit_rate());
+    assert!((1000..=1400).contains(&s.p50_ms), "p50 在 ms 范围内: {}", s.p50_ms);
+}
+
+#[test]
+fn recent_returns_newest_first() {
+    let dir = tmp_dir("recent");
+    let r = tcn_gateway::records::Recorder::open(&dir, 1 << 20, 3).expect("recorder");
+    for (i, ts) in [1.0, 2.0, 3.0].iter().enumerate() {
+        let mut x = rec(&format!("r{i}"), "omp", "free");
+        x.ts = *ts;
+        r.write(&x).expect("write");
+    }
+    let recs = r.recent(2).expect("recent");
+    assert_eq!(recs.len(), 2);
+    assert_eq!(recs[0].rid, "r2", "最新在前");
+    assert_eq!(recs[1].rid, "r1");
+}
+
+#[test]
+fn cache_get_both_returns_source_and_translation() {
+    let dir = tmp_dir("both");
+    let c = tcn_gateway::Cache::open(&dir.join("c.db"), 30.0).expect("cache");
+    let k = tcn_gateway::cache_key("free", "A sentence that is stored with its source, long enough.");
+    assert_eq!(c.get_both(&k).expect("get"), None, "not there yet");
+    c.put(&k, "free", "带着原文一起存。", "A sentence that is stored with its source, long enough.").expect("put");
+    let (src, zh) = c.get_both(&k).expect("get").expect("present");
+    assert_eq!(src, "A sentence that is stored with its source, long enough.");
+    assert_eq!(zh, "带着原文一起存。");
+}
+
+
+#[test]
+fn src_head_is_bounded_and_only_for_skip_and_miss() {
+    // 跳过 / 失败的条目没有缓存键可指 —— 记录留一小段原文,让人知道「跳过的是什么」。
+    // 有界(≤120 字符);译出来的条目不放(原文在缓存库)。
+    let long = "x".repeat(500);
+    let h = tcn_gateway::records::head_of(&long);
+    assert_eq!(h.chars().count(), 120, "capped at 120 chars");
+    assert_eq!(tcn_gateway::records::head_of("short"), "short");
+    assert_eq!(tcn_gateway::records::head_of(""), "");
+
+    let mut r = rec("x", "omp", "");
+    r.outcome = tcn_gateway::records::Outcome::Skip("already_zh".into());
+    assert!(tcn_gateway::records::wants_head(&r.outcome), "skip keeps a head");
+    r.outcome = tcn_gateway::records::Outcome::Miss("timeout".into());
+    assert!(tcn_gateway::records::wants_head(&r.outcome), "miss keeps a head");
+    r.outcome = tcn_gateway::records::Outcome::Ok;
+    assert!(!tcn_gateway::records::wants_head(&r.outcome), "ok: the full source is in the cache, no head needed");
+}
+
+#[test]
+fn p50_ignores_cache_hits_because_they_take_no_time() {
+    // 全是缓存命中 → 没有任何一次真正翻译 → P50 无值(不是 0 ms,那会误导成「快得离谱」)
+    let dir = tmp_dir("p50cached");
+    let r = tcn_gateway::records::Recorder::open(&dir, 1 << 20, 2).expect("recorder");
+    for i in 0..5 {
+        let mut x = rec(&format!("c{i}"), "omp", "cache");
+        x.cached = true; x.ms = 0;
+        r.write(&x).expect("write");
+    }
+    let s = r.stats(100).expect("stats");
+    assert_eq!(s.translated(), 5);
+    assert_eq!(s.p50_ms, 0, "没有真正翻译过的条目");
+    assert_eq!(s.hit_rate(), 100.0);
+
+    // 混进两条真正翻译的:1000ms 和 3000ms → P50 取中间
+    for (ms, rid) in [(1000u64, "real-a"), (3000u64, "real-b")] {
+        let mut x = rec(rid, "omp", "free");
+        x.cached = false; x.ms = ms;
+        r.write(&x).expect("write");
+    }
+    let s = r.stats(100).expect("stats");
+    assert_eq!(s.p50_ms, 2000, "只看真正翻译过的:[1000, 3000] 的中位数是平均,不是上沿");
+    assert_eq!(s.hit_rate(), 5.0 / 7.0 * 100.0);
 }

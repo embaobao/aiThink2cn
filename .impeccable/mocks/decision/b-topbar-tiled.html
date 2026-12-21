@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>B · 顶栏 + 工作区平铺</title>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Noto+Sans+SC:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--jade:#1f7a6d;--jade-ink:#0f4c43;--paper:#faf9f6;--ink:#1c1b19;--ink-2:#6b6862;--ink-3:#a8a49c;--line:#e6e3dc;--amber:#b8741a;--grid:rgba(28,27,25,.045)}
+*{box-sizing:border-box;margin:0}
+body{width:1440px;height:900px;overflow:hidden;background:var(--paper);color:var(--ink);font:14px/1.5 "Noto Sans SC",sans-serif;display:flex;flex-direction:column;position:relative}
+body::before{content:"";position:absolute;inset:0;background:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px;pointer-events:none}
+.mono{font-family:"JetBrains Mono",monospace;font-variant-numeric:tabular-nums}
+/* 顶栏:品牌 + 命令 + 标签 */
+.top{height:58px;background:var(--jade);color:#fff;display:flex;align-items:center;padding:0 20px;gap:18px;position:relative;z-index:1}
+.brand{display:flex;align-items:center;gap:10px;font-weight:500;letter-spacing:.02em}
+.brand svg{width:22px;height:22px}
+.cmd{flex:1;max-width:520px;background:rgba(255,255,255,.14);border-radius:8px;padding:7px 12px;font:13px "JetBrains Mono";color:rgba(255,255,255,.8);display:flex;justify-content:space-between}
+.cmd kbd{background:rgba(255,255,255,.2);border-radius:4px;padding:0 6px;font-size:11px}
+.tabs{margin-left:auto;display:flex;gap:2px}
+.tabs a{padding:6px 12px;border-radius:6px;color:rgba(255,255,255,.75);font-size:13px;position:relative}
+.tabs a.on{background:rgba(255,255,255,.18);color:#fff}
+.tabs a i{position:absolute;top:2px;right:2px;font:9px "JetBrains Mono";background:#ffd9a8;color:#7a4a08;padding:0 3px;border-radius:5px;font-style:normal}
+/* 工作区:三等分 */
+.work{flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);position:relative;z-index:1}
+.w{background:var(--paper);padding:20px 22px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.w h2{font-size:12px;font-weight:500;color:var(--ink-2);letter-spacing:.06em;display:flex;justify-content:space-between}
+.w h2 .mono{color:var(--ink-3);letter-spacing:0}
+/* 读数:压缩成一块 */
+.gz{background:#fff;border:1px solid var(--line);border-radius:8px;padding:14px 16px}
+.gz .src{color:var(--ink-2);font-size:13px;margin-bottom:4px}
+.gz .zh{font-size:17px;padding-left:10px;border-left:2px solid var(--jade);line-height:1.4}
+.gz .m{font-size:11px;color:var(--ink-3);margin-top:8px}
+.row{display:flex;justify-content:space-between;align-items:baseline;padding:7px 0;border-bottom:1px dashed var(--line);font-size:13px}
+.row:last-child{border-bottom:0}
+.row .v{font:500 15px "JetBrains Mono"}
+.row .v.up{color:var(--jade-ink)}.row .v.dn{color:var(--amber)}
+.bars{display:flex;gap:3px;height:34px;align-items:flex-end;margin-top:auto}
+.bars i{flex:1;background:var(--jade);opacity:.3;border-radius:1px 1px 0 0}
+.bars i:nth-child(3n){opacity:.85}
+/* 插件:堆叠条 */
+.stack{display:flex;height:14px;border-radius:3px;overflow:hidden;margin:4px 0 10px}
+.stack i{height:100%}
+.stack .r{background:var(--jade)}.stack .b{background:var(--amber)}.stack .d{background:var(--ink-3)}
+.pl{display:grid;grid-template-columns:12px 1fr auto;gap:10px;align-items:center;padding:5px 0;font-size:13px}
+.pl .st{width:10px;height:10px;border-radius:50%;background:var(--jade)}
+.pl.bad .st{background:var(--amber);border-radius:1px;transform:rotate(45deg) scale(.8)}
+.pl.off .st{background:transparent;border:2px solid var(--ink-3)}
+.pl .m{font:11px "JetBrains Mono";color:var(--ink-3)}
+.pl.bad .n{color:var(--amber)}
+/* 记录:流水 */
+.rec{display:grid;grid-template-columns:52px 60px 1fr 44px;gap:8px;font:12px "JetBrains Mono";padding:4px 0;color:var(--ink-2);border-bottom:1px dashed var(--line)}
+.rec .e{color:var(--jade-ink)}.rec .ms{text-align:right}
+.rec.f{color:var(--amber)}
+</style></head><body>
+<div class="top">
+<div class="brand"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 19l6-10 4 6 3-4 5 8z"/><circle cx="17" cy="6" r="3" fill="currentColor" stroke="none"/></svg>tcn</div>
+<div class="cmd"><span>跳到插件、改设置、搜记录…</span><kbd>⌘K</kbd></div>
+<nav class="tabs"><a class="on">概览</a><a>插件<i>1</i></a><a>翻译</a><a>记录</a><a>设置</a></nav>
+</div>
+<div class="work">
+<section class="w"><h2>核心读数 <span class="mono">live</span></h2>
+<div class="gz"><div class="src">The build finished without errors, and all three checks passed.</div><div class="zh">构建顺利完成，三项检查均通过。</div><div class="m mono">omp · free · 1146 ms</div></div>
+<div class="row"><span>译文</span><span class="v">1,284</span></div>
+<div class="row"><span>缓存命中</span><span class="v dn">38%</span></div>
+<div class="row"><span>P50 耗时</span><span class="v">1.1 s</span></div>
+<div class="bars"><i style="height:30%"></i><i style="height:50%"></i><i style="height:40%"></i><i style="height:66%"></i><i style="height:52%"></i><i style="height:70%"></i><i style="height:58%"></i><i style="height:82%"></i><i style="height:64%"></i><i style="height:90%"></i><i style="height:72%"></i><i style="height:100%"></i></div>
+</section>
+<section class="w"><h2>插件 <span class="mono">6/8</span></h2>
+<div class="stack"><i class="r" style="flex:6"></i><i class="b" style="flex:1"></i><i class="d" style="flex:1"></i></div>
+<div class="pl"><span class="st"></span><span class="n">omp</span><span class="m">ready</span></div>
+<div class="pl"><span class="st"></span><span class="n">codex</span><span class="m">ready</span></div>
+<div class="pl"><span class="st"></span><span class="n">claude</span><span class="m">ready</span></div>
+<div class="pl"><span class="st"></span><span class="n">hermes</span><span class="m">ready</span></div>
+<div class="pl"><span class="st"></span><span class="n">dsh</span><span class="m">ready</span></div>
+<div class="pl bad"><span class="st"></span><span class="n">orca</span><span class="m">incompatible</span></div>
+<div class="pl off"><span class="st"></span><span class="n">workbuddy</span><span class="m">disabled</span></div>
+</section>
+<section class="w"><h2>记录 <span class="mono">最近</span></h2>
+<div class="rec"><span>14:02</span><span>omp</span><span class="e">free</span><span class="ms">1146</span></div>
+<div class="rec"><span>14:02</span><span>omp</span><span class="e">free</span><span class="ms">242</span></div>
+<div class="rec"><span>14:01</span><span>codex</span><span class="e">free</span><span class="ms">1180</span></div>
+<div class="rec f"><span>14:01</span><span>codex</span><span class="e">skip</span><span class="ms">—</span></div>
+<div class="rec"><span>13:58</span><span>hermes</span><span class="e">free</span><span class="ms">1302</span></div>
+<div class="rec"><span>13:57</span><span>hermes</span><span class="e">free</span><span class="ms">1044</span></div>
+<div class="rec"><span>13:55</span><span>dsh</span><span class="e">free</span><span class="ms">980</span></div>
+<div class="rec"><span>13:52</span><span>omp</span><span class="e">free</span><span class="ms">1210</span></div>
+<div class="rec"><span>13:49</span><span>claude</span><span class="e">free</span><span class="ms">1150</span></div>
+<div class="rec"><span>13:47</span><span>claude</span><span class="e">free</span><span class="ms">1120</span></div>
+</section>
+</div></body></html>

@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 
 /// 控件类型。界面按这个选 widget;校验按这个判合法性。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+// 相邻标签:{"kind":"choice","options":[…]}。带数据的变体用内部标签会和 serde_json 冲突。
+#[serde(tag = "kind", content = "v", rename_all = "snake_case")]
 pub enum Kind {
     Bool,
     Number { min: f64, max: f64, step: f64 },

@@ -25,6 +25,63 @@ pub struct Record {
     pub chars: usize,
     pub quality: Quality,
     pub attempts: Vec<Attempt>,
+    /// 指向缓存库的哈希键。记录本身不放原文和译文(记录文件会长期保留、轮转、被复制去排查);
+    /// 界面靠它去缓存库取「原文 → 译文」。没进缓存的(跳过 / 失败)为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_key: Option<String>,
+    /// 这一段的结果。只记原因,不记内容。
+    pub outcome: Outcome,
+    /// 原文的前 ≤120 个字符。**只在跳过 / 失败时记**(它们没有缓存键可指,排障需要知道跳过的是什么)。
+    /// 译出来的条目为 None —— 原文在缓存库。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub src_head: Option<String>,
+}
+
+/// `src_head` 的上限(字符数)。
+pub const HEAD_CHARS: usize = 120;
+
+pub fn head_of(src: &str) -> &str {
+    let mut end = src.char_indices().nth(HEAD_CHARS).map(|(i, _)| i).unwrap_or(src.len());
+    end = end.min(src.len());
+    &src[..end]
+}
+
+/// 这条记录需不需要留一段原文。
+pub fn wants_head(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Skip(_) | Outcome::Miss(_))
+}
+
+/// 最近 n 条的统计。
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Stats {
+    pub total: usize,
+    pub translated_count: usize,
+    pub skipped: usize,
+    pub missed: usize,
+    pub cached: usize,
+    pub p50_ms: u64,
+    pub p95_ms: u64,
+}
+
+impl Stats {
+    pub fn translated(&self) -> usize { self.translated_count }
+    /// 命中率(0–100)。
+    pub fn hit_rate(&self) -> f64 {
+        if self.total == 0 { 0.0 } else { self.cached as f64 / self.total as f64 * 100.0 }
+    }
+}
+
+/// 一段原文的结局。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// 相邻标签:序列化成 {"kind":"skip","reason":"…"}。字符串新类型变体不能用内部标签(JSON 里没法给字符串打标签)。
+#[serde(tag = "kind", content = "reason", rename_all = "snake_case")]
+pub enum Outcome {
+    /// 译出来了。
+    Ok,
+    /// 不需要译(策略拦下)。带原因。
+    Skip(String),
+    /// 译不出来(引擎全败)。带原因。
+    Miss(String),
 }
 
 /// 零成本的自动质量信号(不调用模型打分)。
@@ -159,6 +216,54 @@ impl Recorder {
     }
 
     /// 当前 + 保留的轮转文件里,每个插件多少条记录。
+    /// 最近 n 条,新的在前。只读文件尾部(按块倒着读),不把整个文件读进内存。
+    pub fn recent(&self, n: usize) -> io::Result<Vec<Record>> {
+        let _g = self.lock.lock().expect("records lock poisoned");
+        let path = self.dir.join("records.jsonl");
+        let Ok(mut f) = std::fs::File::open(&path) else { return Ok(vec![]) };
+        use std::io::{Read, Seek, SeekFrom};
+        let size = f.metadata()?.len();
+        // 每行约 400 字节;多读一些再丢掉最前面被截断的那行
+        let want = (n as u64 * 1024 + 4096).min(size);
+        f.seek(SeekFrom::Start(size - want))?;
+        let mut buf = Vec::with_capacity(want as usize);
+        f.read_to_end(&mut buf)?;
+        let text = String::from_utf8_lossy(&buf);
+        let lines: Vec<&str> = text.lines().collect();
+        let start = if want < size && !lines.is_empty() { 1 } else { 0 };
+        let mut out: Vec<Record> = lines[start..].iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        if out.len() > n {
+            out.drain(..out.len() - n);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// 最近 n 条的统计。概览页首屏的三个数从这来。
+    pub fn stats(&self, n: usize) -> io::Result<Stats> {
+        let recs = self.recent(n)?;
+        let mut s = Stats { total: recs.len(), ..Stats::default() };
+        let mut ms: Vec<u64> = Vec::new();
+        for r in &recs {
+            match &r.outcome {
+                // 耗时只算真正打过引擎的;命中缓存的 ms≈0,算进去会把 P50 拉成 0
+                Outcome::Ok => { s.translated_count += 1; if !r.cached { ms.push(r.ms); } }
+                Outcome::Skip(_) => s.skipped += 1,
+                Outcome::Miss(_) => s.missed += 1,
+            }
+            if r.cached { s.cached += 1; }
+        }
+        ms.sort_unstable();
+        // 偶数个取中间两个的平均 —— 取上沿会让「典型耗时」系统性偏慢
+        s.p50_ms = match ms.len() {
+            0 => 0,
+            n if n % 2 == 0 => (ms[n / 2 - 1] + ms[n / 2]) / 2,
+            n => ms[n / 2],
+        };
+        s.p95_ms = if ms.is_empty() { 0 } else { ms[(ms.len() - 1) * 95 / 100] };
+        Ok(s)
+    }
+
     pub fn by_plugin(&self) -> io::Result<HashMap<String, u64>> {
         let mut counts = HashMap::new();
         self.read_newest_first(|rec| {
