@@ -123,14 +123,15 @@ impl Cache {
 
     /// 在原文和译文里找关键词(不分大小写),最近的在前。
     pub fn search(&self, query: &str, limit: usize) -> rusqlite::Result<Vec<(String, String)>> {
-        let pat = format!("%{}%", query);
+        // 只转义用户输入里的通配符,再包 %…% —— 先包再转义会把 % 本身也转掉,结果什么都搜不到
+        let pat = format!("%{}%", like_escape(query));
         let mut stmt = self.conn.prepare(
             "SELECT src, zh FROM cache
              WHERE (src LIKE ?1 ESCAPE '\\' OR zh LIKE ?1 ESCAPE '\\') AND created >= ?2
              ORDER BY created DESC LIMIT ?3",
         )?;
         let cutoff = Self::now() - self.ttl_days * 86_400.0;
-        let rows = stmt.query_map(rusqlite::params![like_escape(&pat), cutoff, limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let rows = stmt.query_map(rusqlite::params![pat, cutoff, limit as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
         let mut out = vec![];
         for row in rows {
             let (src, zh) = row?;
@@ -139,6 +140,14 @@ impl Cache {
             }
         }
         Ok(out)
+    }
+
+    /// 只给测试用:直接执行 SQL(比如把条目的 created 改到 31 天前,验证过期)。
+    /// 集成测试是独立 crate,`cfg(test)` 管不到它们,所以这个钩子在所有构建里都在 ——
+    /// 它只是 `execute_batch` 的转发,没有额外能力;`doc(hidden)` 让它不出现在文档里。
+    #[doc(hidden)]
+    pub fn conn_execute_for_test(&self, sql: &str) -> rusqlite::Result<()> {
+        self.conn.execute_batch(sql)
     }
 }
 

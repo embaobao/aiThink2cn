@@ -7,6 +7,6 @@ pub mod cache;
 pub mod mask;
 pub mod policy;
 
-pub use cache::{cache_key, cache_key_for_version, PIPELINE_VERSION};
+pub use cache::{cache_key, cache_key_for_version, Cache, PIPELINE_VERSION};
 pub use mask::{mask, should_skip, unmask};
 pub use policy::{should_translate, Policy, SkipReason};
