@@ -241,11 +241,10 @@ fn parse_google(data: &Value) -> Option<String> {
     let first = data.as_array()?.first()?.as_array()?;
     let mut out = String::new();
     for segment in first {
-        if let Some(pair) = segment.as_array() {
-            if let Some(piece) = pair.first().and_then(Value::as_str) {
+        if let Some(pair) = segment.as_array()
+            && let Some(piece) = pair.first().and_then(Value::as_str) {
                 out.push_str(piece);
             }
-        }
     }
     Some(out)
 }

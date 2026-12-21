@@ -12,6 +12,7 @@ pub mod manifest;
 pub mod mask;
 pub mod policy;
 pub mod records;
+pub mod router;
 pub mod registry;
 pub mod semver;
 

@@ -132,11 +132,10 @@ impl Recorder {
                     continue;
                 }
                 // 轮转瞬间可能留下残行:跳过坏行,不因一行损坏丢掉全部检索结果
-                if let Ok(rec) = serde_json::from_str::<Record>(line) {
-                    if !f(rec) {
+                if let Ok(rec) = serde_json::from_str::<Record>(line)
+                    && !f(rec) {
                         return Ok(());
                     }
-                }
             }
         }
         Ok(())

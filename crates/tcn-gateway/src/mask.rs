@@ -149,11 +149,10 @@ impl Masker {
         let mut used = HashSet::new();
         for caps in USED_PLACEHOLDER_RE.captures_iter(text) {
             let caps = caps.unwrap();
-            if let Some(m) = caps.get(1) {
-                if let Ok(n) = m.as_str().parse::<usize>() {
+            if let Some(m) = caps.get(1)
+                && let Ok(n) = m.as_str().parse::<usize>() {
                     used.insert(n);
                 }
-            }
         }
         Self {
             used,

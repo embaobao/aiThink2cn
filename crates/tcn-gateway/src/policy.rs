@@ -62,12 +62,15 @@ pub enum SkipReason {
     AlreadyZh,
     /// 英文单词不够(纯代码 / 数字 / 符号 / 单词碎片)
     NoLatinWords,
+    /// 超过单段上限。路由层回 413,不是 200+skip
+    TooLong,
 }
 
 impl SkipReason {
     pub fn as_str(self) -> &'static str {
         match self {
             SkipReason::Short => "short",
+            SkipReason::TooLong => "too_long",
             SkipReason::AlreadyZh => "already_zh",
             SkipReason::NoLatinWords => "no_latin_words",
         }
