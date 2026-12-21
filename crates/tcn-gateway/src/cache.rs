@@ -64,14 +64,6 @@ impl Cache {
                  src     TEXT
              );",
         )?;
-        // Python 版早期没有 src 列;两边共用库文件,所以这里也要能升级旧库
-        let has_src: bool = conn
-            .query_row("SELECT COUNT(*) FROM pragma_table_info('cache') WHERE name = 'src'", [], |r| r.get::<_, i64>(0))
-            .map(|n| n > 0)
-            .unwrap_or(false);
-        if !has_src {
-            conn.execute_batch("ALTER TABLE cache ADD COLUMN src TEXT")?;
-        }
         Ok(Self { conn, ttl_days })
     }
 

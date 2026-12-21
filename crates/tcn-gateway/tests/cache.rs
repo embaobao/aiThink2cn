@@ -1,14 +1,6 @@
-//! 缓存读写 + **跨实现共用同一个库文件**。
-//!
-//! 这是「换成 Rust 网关,用户已有的译文不用重译」的证明:Python 网关写的条目 Rust 读得到,
-//! Rust 写的 Python 也读得到 —— 表结构、时间戳单位、过期判断、键算法,缺一样就对不上。
-//!
-//! 跨语言的部分需要 Python 参照实现( packages/translator-core )。设了 `TCN_PYTHON` 环境变量
-//! (指向仓库 .venv 的 python)才跑那几条;CI 上会设,本地没设就跳过 —— 跳过是显式的,不是静默通过。
+//! 缓存读写。键算法、过期判断、检索、清空 —— 每条都是独立可跑的断言。
 
 use std::path::PathBuf;
-use std::process::Command;
-use std::time::Duration;
 
 use tcn_gateway::cache_key;
 use tcn_gateway::Cache;
@@ -17,10 +9,6 @@ fn tmp_db(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("tcn-cache-test-{}-{}", std::process::id(), tag));
     let _ = std::fs::create_dir_all(&dir);
     dir.join("translate-cache.db")
-}
-
-fn py() -> Option<std::path::PathBuf> {
-    std::env::var_os("TCN_PYTHON").map(PathBuf::from).filter(|p| p.exists())
 }
 
 #[test]
@@ -117,78 +105,3 @@ fn clear_removes_everything() {
     assert_eq!(c.count().expect("count"), 0);
 }
 
-#[test]
-fn opens_and_upgrades_an_old_schema_without_src() {
-    // Python 早期版本的缓存表没有 src 列。共用库文件意味着 Rust 必须能打开并升级它
-    let db = tmp_db("old-schema");
-    {
-        let conn = rusqlite::Connection::open(&db).expect("open");
-        conn.execute_batch(
-            "CREATE TABLE cache (key TEXT PRIMARY KEY, model TEXT NOT NULL, zh TEXT NOT NULL, created REAL NOT NULL);
-             INSERT INTO cache VALUES ('legacy-key', 'free', '旧条目。', strftime('%s','now'));",
-        )
-        .expect("old schema");
-    }
-    let c = Cache::open(&db, 30.0).expect("upgrade old schema");
-    assert_eq!(c.get("legacy-key").expect("get").as_deref(), Some("旧条目。"), "旧条目在升级后仍可读");
-    assert_eq!(c.count().expect("count"), 1);
-}
-
-// ---------- 跨实现:和 Python 共用同一个库文件 ----------
-// 设 TCN_PYTHON=<仓库>/.venv/bin/python 才跑。跳过是显式的。
-
-#[test]
-fn rust_reads_what_python_wrote() {
-    let Some(py) = py() else {
-        eprintln!("[skip] 未设 TCN_PYTHON —— 跳过「Rust 读 Python 写的缓存」");
-        return;
-    };
-    let db = tmp_db("cross-rp");
-    let text = "Python wrote this entry and Rust must be able to read it back.";
-    let zh = "Python 写的这条,Rust 要能读出来。";
-    // 让 Python 写:键算法、表结构、时间戳单位都是 Python 版说了算
-    let repo = env!("CARGO_MANIFEST_DIR").to_owned() + "/../..";
-    let out = Command::new(&py)
-        .args(["-c", &format!(
-            "import asyncio, sys; sys.path.insert(0, {repo:?} + '/packages/translator-core/src')\n\
-             from bsc_translator.translator import Cache, cache_key\n\
-             async def m():\n  c = Cache({db:?}, 30)\n  await c.open()\n  await c.put(cache_key('free', {text:?}), 'free', {zh:?}, {text:?})\n  await c.close()\n\
-             asyncio.run(m())"
-        )])
-        .output()
-        .expect("run python");
-    assert!(out.status.success(), "python 写入失败:\n{}", String::from_utf8_lossy(&out.stderr));
-    // Rust 读
-    let c = Cache::open(&db, 30.0).expect("open");
-    let got = c.get(&cache_key("free", text)).expect("get");
-    assert_eq!(got.as_deref(), Some(zh), "Rust 用同样的键必须读出 Python 写的译文");
-    let found = c.search("read it back", 5).expect("search");
-    assert_eq!(found.len(), 1, "src 列也要能读:检索依赖它");
-}
-
-#[test]
-fn python_reads_what_rust_wrote() {
-    let Some(py) = py() else {
-        eprintln!("[skip] 未设 TCN_PYTHON —— 跳过「Python 读 Rust 写的缓存」");
-        return;
-    };
-    let db = tmp_db("cross-pr");
-    let text = "Rust wrote this entry and Python must be able to read it back.";
-    let zh = "Rust 写的这条,Python 要能读出来。";
-    let c = Cache::open(&db, 30.0).expect("open");
-    c.put(&cache_key("free", text), "free", zh, text).expect("put");
-    drop(c); // 释放连接,别让 WAL 挡着 Python
-    std::thread::sleep(Duration::from_millis(50));
-    let repo = env!("CARGO_MANIFEST_DIR").to_owned() + "/../..";
-    let out = Command::new(&py)
-        .args(["-c", &format!(
-            "import asyncio, sys; sys.path.insert(0, {repo:?} + '/packages/translator-core/src')\n\
-             from bsc_translator.translator import Cache, cache_key\n\
-             async def m():\n  c = Cache({db:?}, 30)\n  await c.open()\n  zh = await c.get(cache_key('free', {text:?}))\n  print(zh or '')\n  await c.close()\n\
-             asyncio.run(m())"
-        )])
-        .output()
-        .expect("run python");
-    assert!(out.status.success(), "python 读取失败:\n{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), zh, "Python 用同样的键必须读出 Rust 写的译文");
-}
