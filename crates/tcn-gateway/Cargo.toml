@@ -28,3 +28,4 @@ unicode-width = "0.2"
 tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+fancy-regex = "0.21"
