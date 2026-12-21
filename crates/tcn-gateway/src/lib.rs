@@ -4,9 +4,14 @@
 //! 这一层只有纯函数和领域类型,不做 I/O —— 能测的东西都在这儿,方便对照 Python 参照实现逐条验证。
 
 pub mod cache;
+pub mod config;
+pub mod guard;
 pub mod http;
 pub mod mask;
 pub mod policy;
+pub mod records;
+pub mod registry;
+pub mod semver;
 
 pub use cache::{cache_key, cache_key_for_version, Cache, PIPELINE_VERSION};
 pub use mask::{mask, should_skip, unmask};

@@ -23,6 +23,9 @@ pub struct Policy {
     /// 在元素这一层需要比段落更高的门槛。内核自己不用
     #[serde(default = "default_element_min_chars")]
     pub element_min_chars: usize,
+    /// 单段原文上限(字符数)。超过拒绝翻译(413),不是截断
+    #[serde(default = "default_max_chars")]
+    pub max_chars: usize,
 }
 
 fn default_request_timeout_s() -> f64 {
@@ -31,10 +34,21 @@ fn default_request_timeout_s() -> f64 {
 fn default_element_min_chars() -> usize {
     12
 }
+fn default_max_chars() -> usize {
+    8000
+}
 
 impl Default for Policy {
     fn default() -> Self {
-        Self { min_chars: 6, min_words: 2, han_run: 4, word_run: 3, request_timeout_s: 8.0, element_min_chars: 12 }
+        Self {
+            min_chars: 6,
+            min_words: 2,
+            han_run: 4,
+            word_run: 3,
+            request_timeout_s: 8.0,
+            element_min_chars: 12,
+            max_chars: 8000,
+        }
     }
 }
 
