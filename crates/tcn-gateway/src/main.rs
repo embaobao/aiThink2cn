@@ -2,14 +2,11 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tcn_gateway::cache::Cache;
 use tcn_gateway::config::{self, Config, ConfigError};
-use tcn_gateway::engine::free::Free;
-use tcn_gateway::engine::openai::OpenAi;
-use tcn_gateway::engine::Engines;
-use tcn_gateway::http::app_with;
+use tcn_gateway::http::{app_with_options, resolve_relative_paths, AppOptions};
+use tcn_gateway::records::Recorder;
 use tcn_gateway::registry;
 use tcn_gateway::router::{Engine, Store};
 
@@ -161,61 +158,6 @@ fn write_defaults_cli(path: &Path) -> ExitCode {
 
 // ===== 服务启动 =====
 
-/// 相对路径的 `cache_path` / `records.dir` 相对配置文件所在目录解析。
-fn resolve_relative_paths(cfg: &mut Config, config_path: &Path) {
-    let base = config_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    cfg.translator.cache_path = resolve_against(base, &cfg.translator.cache_path);
-    cfg.records.dir = resolve_against(base, &cfg.records.dir);
-}
-
-fn resolve_against(base: &Path, value: &str) -> String {
-    let p = Path::new(value);
-    if p.is_absolute() {
-        value.to_string()
-    } else {
-        base.join(p).to_string_lossy().into_owned()
-    }
-}
-
-fn seconds_or(secs: f64, fallback: f64) -> Duration {
-    Duration::try_from_secs_f64(secs).unwrap_or_else(|_| Duration::from_secs_f64(fallback))
-}
-
-fn build_engines(cfg: &Config) -> Engines {
-    let openai = |base_url: &str, model: &str, api_key: &str, timeout_s: f64| -> Option<OpenAi> {
-        if base_url.trim().is_empty() {
-            return None;
-        }
-        Some(OpenAi {
-            base_url: base_url.to_string(),
-            model: model.to_string(),
-            api_key: api_key.to_string(),
-            timeout: seconds_or(timeout_s, 8.0),
-        })
-    };
-    Engines {
-        openai: openai(
-            &cfg.translator.base_url,
-            &cfg.translator.model,
-            &cfg.translator.api_key,
-            cfg.translator.timeout_s,
-        ),
-        fallback: openai(
-            &cfg.translator.fallback.base_url,
-            &cfg.translator.fallback.model,
-            &cfg.translator.fallback.api_key,
-            cfg.translator.timeout_s,
-        ),
-        free: cfg
-            .translator
-            .free
-            .then(|| Free::new(seconds_or(cfg.translator.free_timeout_s, 8.0))),
-    }
-}
-
 async fn serve() -> ExitCode {
     let path = config_path();
     let mut cfg = match config::load(&path) {
@@ -227,17 +169,44 @@ async fn serve() -> ExitCode {
     };
     resolve_relative_paths(&mut cfg, &path);
 
-    let store = match Cache::open(Path::new(&cfg.translator.cache_path), cfg.translator.cache_ttl_days) {
-        Ok(cache) => Store::persistent(cache),
+    let (store, cache_path) = match Cache::open(Path::new(&cfg.translator.cache_path), cfg.translator.cache_ttl_days) {
+        Ok(cache) => (Store::persistent(cache), Some(PathBuf::from(&cfg.translator.cache_path))),
         Err(e) => {
             eprintln!("tcn-gateway warning: cache disabled: {e}");
-            Store::ephemeral()
+            (Store::ephemeral(), None)
         }
     };
 
+    let records_dir = Path::new(&cfg.records.dir);
+    let (records, records_unavailable) = match Recorder::open(
+        records_dir,
+        cfg.records.max_bytes.max(0) as u64,
+        cfg.records.backup_count.max(0) as u32,
+    ) {
+        Ok(r) => (Some(Arc::new(r)), None),
+        Err(e) => (None, Some(format!("cannot open records dir {}: {e}", records_dir.display()))),
+    };
+
+    let plugins_dir = std::env::var_os("TCN_PLUGINS")
+        .map(PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| {
+            let base = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            base.join("plugins")
+        });
+
     let cfg = Arc::new(cfg);
-    let engine: Arc<dyn Engine> = Arc::new(build_engines(&cfg));
-    let app = app_with(cfg.clone(), engine, store);
+    let engine: Arc<dyn Engine> = Arc::new(tcn_gateway::engine::engines_for(&cfg));
+    let opts = AppOptions {
+        config_path: Some(path.clone()),
+        plugins_dir: Some(plugins_dir),
+        records,
+        records_unavailable,
+        cache_path,
+        // 改了 translator.* 后按新配置重建引擎
+        engine_factory: Some(Arc::new(|c: &Config| Arc::new(tcn_gateway::engine::engines_for(c)) as Arc<dyn Engine>)),
+    };
+    let app = app_with_options(cfg.clone(), engine, store, opts);
 
     let addr = format!("{}:{}", cfg.gateway.host, cfg.gateway.port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {

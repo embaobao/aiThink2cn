@@ -3,7 +3,7 @@
 //! 每档统一走:遮罩 → 请求 → 剥拒答 → 还原 → 守卫。任何一步不过就记下原因换下一档;
 //! 全败返回 `zh: None`。缓存与去重由调用方负责,这里只做翻译本身。
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::guard::{guard, strip_refusal};
 use crate::mask::{mask, unmask};
@@ -144,4 +144,41 @@ impl Engines {
 pub(crate) fn http_client() -> &'static reqwest::Client {
     static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(reqwest::Client::new);
     &CLIENT
+}
+
+/// 两份配置会不会造出**不同的**引擎链。
+/// 只看真正喂给引擎的字段 —— `cache_path` / `cache_ttl_days` 在 `translator` 段里,但和引擎无关,
+/// 比上它们会让「相对路径被解析成绝对路径」这种事触发无谓的重建。
+pub fn config_changes_engines(a: &crate::config::Config, b: &crate::config::Config) -> bool {
+    let (x, y) = (&a.translator, &b.translator);
+    x.base_url != y.base_url
+        || x.model != y.model
+        || x.api_key != y.api_key
+        || x.timeout_s != y.timeout_s
+        || x.free != y.free
+        || x.free_timeout_s != y.free_timeout_s
+        || x.fallback.base_url != y.fallback.base_url
+        || x.fallback.model != y.fallback.model
+        || x.fallback.api_key != y.fallback.api_key
+}
+
+/// 配置 → 引擎链。`base_url` 空的档不建;`free=false` 不建免登录。
+/// 启动和配置热重载都走这里 —— 改了配置重建,用的就是新值。
+pub fn engines_for(cfg: &crate::config::Config) -> Engines {
+    let t = &cfg.translator;
+    let openai = |base_url: &str, model: &str, api_key: &str, timeout_s: f64| -> Option<OpenAi> {
+        if base_url.trim().is_empty() {
+            return None;
+        }
+        Some(OpenAi { base_url: base_url.to_owned(), model: model.to_owned(), api_key: api_key.to_owned(), timeout: seconds_or(timeout_s, 8.0) })
+    };
+    Engines {
+        openai: openai(&t.base_url, &t.model, &t.api_key, t.timeout_s),
+        fallback: openai(&t.fallback.base_url, &t.fallback.model, &t.fallback.api_key, t.timeout_s),
+        free: t.free.then(|| Free::new(seconds_or(t.free_timeout_s, 8.0))),
+    }
+}
+
+fn seconds_or(s: f64, default: f64) -> Duration {
+    if s.is_finite() && s > 0.0 { Duration::from_secs_f64(s) } else { Duration::from_secs_f64(default) }
 }

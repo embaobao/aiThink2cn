@@ -389,3 +389,37 @@ async fn free_is_used_when_both_model_tiers_fail() {
     assert_eq!(out.attempts[2].engine, "free");
     assert_eq!(out.attempts[2].result, AttemptResult::Ok);
 }
+
+// ---------- 引擎工厂:配置 → 引擎链。改了配置重建,必须用新值 ----------
+
+#[test]
+fn engines_for_config_follows_the_config() {
+    let mut cfg = tcn_gateway::config::Config::default();
+    cfg.translator.base_url = "http://127.0.0.1:1/v1".into();
+    cfg.translator.model = "m1".into();
+    cfg.translator.free = false;
+    let e = tcn_gateway::engine::engines_for(&cfg);
+    let o = e.openai.as_ref().expect("configured base_url gives an engine");
+    assert_eq!(o.base_url, "http://127.0.0.1:1/v1");
+    assert_eq!(o.model, "m1");
+    assert!(e.free.is_none(), "free=false → no free engine");
+
+    // 改了地址和模型,重建 → 新值
+    cfg.translator.base_url = "http://127.0.0.1:2/v1".into();
+    cfg.translator.model = "m2".into();
+    cfg.translator.free = true;
+    let e2 = tcn_gateway::engine::engines_for(&cfg);
+    assert_eq!(e2.openai.as_ref().unwrap().base_url, "http://127.0.0.1:2/v1");
+    assert_eq!(e2.openai.as_ref().unwrap().model, "m2");
+    assert!(e2.free.is_some(), "free=true → free engine");
+}
+
+#[test]
+fn engines_for_config_with_nothing_configed_is_empty() {
+    let mut cfg = tcn_gateway::config::Config::default();
+    cfg.translator.base_url = "  ".into();
+    cfg.translator.fallback.base_url = String::new();
+    cfg.translator.free = false;
+    let e = tcn_gateway::engine::engines_for(&cfg);
+    assert!(e.openai.is_none() && e.fallback.is_none() && e.free.is_none());
+}
