@@ -59,6 +59,8 @@ pub struct Stats {
     pub skipped: usize,
     pub missed: usize,
     pub cached: usize,
+    /// 真正打过引擎的次数(未命中缓存)。耗时统计只看这些;为 0 时 p50 / p95 没有意义。
+    pub translated_fresh: usize,
     pub p50_ms: u64,
     pub p95_ms: u64,
 }

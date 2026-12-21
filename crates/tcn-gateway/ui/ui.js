@@ -101,10 +101,17 @@ async function loadStatus() {
   // 三个数:来自最近 100 条的统计
   const ov = s.overview || {};
   $("#n-total").replaceChildren(document.createTextNode(fmtInt(ov.total)));
-  $("#n-hit").replaceChildren(document.createTextNode(ov.total ? `${Math.round(ov.hit_rate)}` : "—"), ov.total ? el("small", { text: "%" }) : null);
-  const p50 = $("#n-p50");
-  p50.replaceChildren();
-  p50.append(document.createTextNode(ov.p50_ms == null ? "—" : fmtMs(ov.p50_ms)));
+  // 没有记录时显示「—」,不要把 null 拼成「—null」
+  const setNum = (id, text, unit) => {
+    const n = $(id);
+    n.replaceChildren();
+    if (text == null) { n.append(document.createTextNode("—")); return; }
+    n.append(document.createTextNode(text));
+    if (unit) n.append(el("small", { text: unit }));
+  };
+  setNum("#n-total", ov.total == null ? null : fmtInt(ov.total));
+  setNum("#n-hit", ov.total ? `${Math.round(ov.hit_rate)}` : null, "%");
+  setNum("#n-p50", ov.p50_ms == null ? null : fmtMs(ov.p50_ms));
   // 量值条:记录里最近 12 条译出条目的耗时 / 命中
   const recs = (s.recent || []);
   spark($("#s-total"), recs.map((r) => 1), { hi: 12 });
@@ -200,16 +207,23 @@ function renderPluginList(p) {
 }
 
 // ── 记录 ──────────────────────────────────────────
-function recRow(r, head) {
-  const cls = head ? "rec head" : "rec";
-  return el("div", { class: cls },
-    el("span", { text: head ? "时间" : hms(r.ts) }),
-    el("span", { text: head ? "插件" : r.plugin }),
-    el("span", { class: "e", text: head ? "引擎" : r.engine || "—" }),
-    el("span", { class: "r", text: head ? "毫秒" : String(r.ms ?? "—") }),
-    el("span", { class: "src", text: head ? "原文" : r.src || "—" }),
-    el("span", { class: "zh", text: head ? "译文" : r.zh || (r.skip ? `— skip ${r.skip}` : r.miss ? `— miss ${r.miss}` : "—") }),
-    el("span", { class: r.miss ? "miss" : r.skip ? "skip" : "", text: head ? "状态" : r.miss ? `miss` : r.skip ? "skip" : "ok" }),
+function recRow(r) {
+  const kind = r.outcome ? r.outcome.kind : r.zh ? "ok" : "skip";
+  const reason = r.outcome && r.outcome.reason;
+  return el("div", { class: "rec" + (kind === "miss" ? " f" : "") },
+    el("span", { text: hms(r.ts) }),
+    el("span", { text: r.plugin }),
+    el("span", { class: "e", text: r.engine || "—" }),
+    el("span", { class: "r", text: String(r.ms ?? "—") }),
+    el("span", { class: "src", text: r.src || (r.src_head ? r.src_head + "…" : "—") }),
+    el("span", { class: "zh", text: r.zh || (kind === "skip" ? `— 不需要译（${reason || ""}）` : kind === "miss" ? `— 没译出来（${reason || ""}）` : "—") }),
+    el("span", { class: kind === "miss" ? "miss" : kind === "skip" ? "skip" : "", text: kind }),
+  );
+}
+
+function recHead() {
+  return el("div", { class: "rec head" },
+    ...["时间", "插件", "引擎", "毫秒", "原文", "译文", "状态"].map((t) => el("span", { class: t === "毫秒" ? "r" : "", text: t })),
   );
 }
 
@@ -219,12 +233,12 @@ async function loadRecords() {
   try {
     const data = q
       ? await api(`/records/search?q=${encodeURIComponent(q)}&limit=${limit}`)
-      : await api(`/records?plugin=${encodeURIComponent(plugin)}&limit=${limit}`);
+      : await api(`/records?plugin=${encodeURIComponent(plugin)}&limit=${limit}&with_text=1`);
     const list = data.hits || data.records || [];
     if (data.unavailable) { box.replaceChildren(el("div", { class: "empty" }, el("b", { text: "记录不可用" }), data.unavailable)); return; }
     box.replaceChildren();
     if (!list.length) { box.append(el("div", { class: "empty" }, el("b", { text: q ? "没有匹配" : "还没有记录" }), q ? "换个关键词试试。" : "翻译一句之后这里会出现。")); return; }
-    box.append(recRow(null, true), ...list.map((r) => recRow(r)));
+    box.append(recHead(), ...list.map((r) => recRow(r)));
     $("#r-sub").textContent = q ? `${list.length} 条匹配` : `${data.total ?? list.length} 条`;
     state.last = list[0];
     renderLast(state.last);

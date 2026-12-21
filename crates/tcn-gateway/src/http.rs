@@ -8,7 +8,7 @@
 //!
 //! 管理端点(`/config`、`/plugins`、`/records`、`/status`)给管理界面用。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -490,7 +490,7 @@ fn validate_value(entry: &Entry, value: &Value) -> Result<String, String> {
 fn rewrite_config_lines(text: &str, updates: &[(String, String)]) -> Result<String, String> {
     let mut out = String::with_capacity(text.len() + 64);
     let mut stack: Vec<String> = Vec::new();
-    let mut remaining: BTreeSet<&str> = updates.iter().map(|(p, _)| p.as_str()).collect();
+    let mut written: BTreeSet<String> = BTreeSet::new();
     for raw in text.split_inclusive('\n') {
         let (line, newline) = match raw.strip_suffix('\n') {
             Some(l) => {
@@ -534,7 +534,7 @@ fn rewrite_config_lines(text: &str, updates: &[(String, String)]) -> Result<Stri
             out.push_str(new_value);
             out.push_str(&line[value_end..]);
             out.push_str(newline);
-            remaining.remove(pointer.as_str());
+            written.insert(pointer.clone());
         } else {
             out.push_str(raw);
         }
@@ -811,6 +811,9 @@ async fn plugins_patch(
 struct RecordsQuery {
     plugin: Option<String>,
     limit: Option<String>,
+    /// `with_text=1`:每条附上原文和译文(从缓存库取)。记录本身不存内容。
+    #[serde(default)]
+    with_text: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
