@@ -22,3 +22,9 @@ config.json5
 
 # plugins/ 里跟踪的是出厂插件的七份清单(plugins/<name>/tcn-plugin.json5);网关写下的启停状态是运行时产物
 /plugins/plugins.state.json
+
+# 用户目录配置的改动前副本(backup/<类别>-<时间>-<对象>/):只跟踪索引和清单,副本本身可能带着宿主配置里的凭据
+backup/**
+!backup/*/
+!backup/INDEX.md
+!backup/*/MANIFEST.txt

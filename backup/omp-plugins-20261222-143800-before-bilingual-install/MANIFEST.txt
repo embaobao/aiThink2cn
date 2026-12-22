@@ -1,0 +1,7 @@
+操作: omp install packages/omp-bilingual(把 tcn 的 omp 适配器以链接形式登记进 ~/.omp/plugins/)
+原因: 用户在 Plannotator Inbox 答复「装啊」(线程 msg_01MAE6EMWE1YV43SSJ2XF4SKNR)
+内容: installed_plugins.json / omp-plugins.lock.json / package.json 的安装前副本
+注意: 这三份是 14:36 之后的版本 —— 此前 omp install --dry-run 已把 @plannotator/pi-extension 从 ^0.29.26 升到 ^0.29.51(dry-run 并非只读),更早的版本没有副本
+回滚: omp uninstall omp-bilingual(或删掉 installed_plugins.json 里 omp-bilingual 那一项);需要整份恢复就把这里的文件拷回 ~/.omp/plugins/
+操作人: omp agent, 2026-12-22 14:38:00
+补充: 同目录还有 ~/.codex/hooks.json 与 ~/.dsh/profiles/web/cordis.patch.yml 在 scripts/install.py --yes 改动前的副本(文件名把 / 换成 _);安装器在原位也留 <文件>.bsc-bak
