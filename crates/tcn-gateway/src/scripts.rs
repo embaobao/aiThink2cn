@@ -603,9 +603,11 @@ async fn call_hook(
         (r, started.elapsed())
     })
     .await;
-    for line in call.logs.lock().unwrap_or_else(|p| p.into_inner()).iter() {
-        tracing::info!(target: "script", event = "script.log", name, rid, "{line}");
-    }
+    emit_logs(
+        name,
+        rid,
+        &call.logs.lock().unwrap_or_else(|p| p.into_inner()),
+    );
     match joined {
         Ok((Ok(o), _)) => Raw::ok(o),
         Ok((Err(message), elapsed)) => {
@@ -613,6 +615,13 @@ async fn call_hook(
         }
         // spawn_blocking 任务 panic / 被取消:fail open
         Err(_) => Raw::failed(hook, "interrupted"),
+    }
+}
+
+/// 钩子里 `ctx.log(...)` 攒下的行 → 网关日志事件 `script.log`(字段 name / rid)。
+fn emit_logs(name: &str, rid: &str, lines: &[String]) {
+    for line in lines {
+        tracing::info!(target: "script", event = "script.log", name, rid, "{line}");
     }
 }
 
@@ -1239,7 +1248,7 @@ mod tests {
     }
 
     #[test]
-    fn ctx_log_reaches_tracing() {
+    fn ctx_log_collects_lines_and_reaches_tracing() {
         let (dir, s) = reg("log");
         put(
             &dir,
@@ -1247,6 +1256,28 @@ mod tests {
             r#"export function onRequest(t, ctx){ ctx.log('saw', t, 1, { a: true }); return t }"#,
         );
         s.refresh();
+        // 第一段:同步跑钩子(不经运行时,哪个线程都不依赖),看 ctx.log 的参数怎么拼成一行
+        let slots = s.slots.lock().unwrap_or_else(|p| p.into_inner());
+        let loaded = slots["l"].loaded.clone().expect("loaded");
+        drop(slots);
+        let l = loaded.blocking_lock();
+        let call = Arc::new(Call::new());
+        run_hook(
+            &l,
+            "onRequest",
+            "hello",
+            "l",
+            "rid-9",
+            "",
+            &Default::default(),
+            &call,
+            None,
+        )
+        .expect("hook ok");
+        let lines = call.logs.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        assert_eq!(lines, ["saw hello 1 {\"a\":true}"]);
+        // 第二段:行 → tracing 事件。同一线程装本线程的订阅器,不碰全局(全局一个进程只能装一次,
+        // 并行测试里抢不到;也不靠运行时把日志送回哪个线程 —— CI 上曾因此时红时绿)
         let buf: Arc<StdMutex<String>> = Arc::new(StdMutex::new(String::new()));
         let b = buf.clone();
         let sub = tracing_subscriber::fmt()
@@ -1255,15 +1286,7 @@ mod tests {
             .with_level(false)
             .with_writer(move || BufWriter(b.clone()))
             .finish();
-        // 只装成本线程的默认订阅器,不碰全局:全局一个进程只能装一次,CI 上跟别的测试抢顺序会静默装不上。
-        // 当前线程运行时 + block_on:future 和 script.log 都在本线程发
-        tracing::subscriber::with_default(sub, || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("runtime")
-                .block_on(s.on_request("hello", "rid-9", ""));
-        });
+        tracing::subscriber::with_default(sub, || emit_logs("l", "rid-9", &lines));
         let got = buf.lock().unwrap_or_else(|p| p.into_inner()).clone();
         assert!(
             got.contains("script.log")
