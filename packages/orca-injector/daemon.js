@@ -207,7 +207,9 @@ async function fetchConfig() {
     applyInject(j.inject);
     return true;
   } catch (err) {
-    logAt("warning", `config fetch failed: ${err.message} (using defaults)`, remote.policy);
+    // fetch 的网络层错误只有一句 "fetch failed",真正的原因在 err.cause(ECONNREFUSED、other side closed …)
+    const cause = err.cause?.code || err.cause?.message;
+    logAt("warning", `config fetch failed: ${err.message}${cause ? ` (${cause})` : ""} (using defaults)`, remote.policy);
   }
   return false;
 }

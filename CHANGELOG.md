@@ -46,6 +46,7 @@
 - 页面注入 daemon 对网关配置版本号的比较:网关下发的 `version` 是内容哈希(字符串),daemon 此前只认数字,配置变了也不会重注入页面。现在按字符串比较。
 - 浏览器里跑的插件(dsh、Orca / WorkBuddy 的页面脚本)与网关不同源:网关补上 CORS,预检 `OPTIONS` 直接应答,并把 `ETag` 暴露给跨源脚本(插件靠它做 304)。
 - 缓存库:沿用 0.1.0 留下的 `translate-cache.db` 时,旧库缺 `src` 列(原文是后来为检索加的),每次写入都因「no column」失败并被路由层静默吞掉。现在打开时自动补列(`crates/tcn-gateway/src/cache.rs` 的 `add_src_column_if_missing`)。
+- 页面注入 daemon 拉不到网关配置时,日志里原来只有一句 `config fetch failed: fetch failed`,看不出原因;现在带上底层错误(如 `fetch failed (ECONNREFUSED)`)。
 
 ## [0.1.0] - 2026-12-21
 
