@@ -1238,8 +1238,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn ctx_log_reaches_tracing() {
+    #[test]
+    fn ctx_log_reaches_tracing() {
         let (dir, s) = reg("log");
         put(
             &dir,
@@ -1255,9 +1255,15 @@ mod tests {
             .with_level(false)
             .with_writer(move || BufWriter(b.clone()))
             .finish();
-        // 全局订阅器:进程里只有这一个测试装它,别的测试的日志多写进这个缓冲区无害
-        let _ = tracing::subscriber::set_global_default(sub);
-        let _ = s.on_request("hello", "rid-9", "").await;
+        // 只装成本线程的默认订阅器,不碰全局:全局一个进程只能装一次,CI 上跟别的测试抢顺序会静默装不上。
+        // 当前线程运行时 + block_on:future 和 script.log 都在本线程发
+        tracing::subscriber::with_default(sub, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(s.on_request("hello", "rid-9", ""));
+        });
         let got = buf.lock().unwrap_or_else(|p| p.into_inner()).clone();
         assert!(
             got.contains("script.log")
