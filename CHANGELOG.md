@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 翻译网关从 Python 迁到 Rust:网关、翻译核心与管理界面合并成一个二进制 `tcn-gateway`(`crates/tcn-gateway`),Python 网关及其配置、检查、工具全部移除。宿主适配器不变,仍只通过 HTTP 调网关。
 
 ### 新增
@@ -124,5 +126,6 @@
 - 统一日志:同构 JSON 行 + 请求 ID 贯穿宿主与内核;`./logs.sh tail | errors | omp | rid <id>`。
 - 零污染:译文只进界面,不进对话历史(端到端检查专门断言)。
 
-[Unreleased]: https://github.com/embaobao/aiThink2cn/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/embaobao/aiThink2cn/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.0
 [0.1.0]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.1.0
