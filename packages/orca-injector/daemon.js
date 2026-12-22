@@ -87,6 +87,9 @@ function log(msg, fields) {
   logAt("info", msg, fields);
 }
 
+// 页面地址进日志前去掉查询串和片段:WorkBuddy 的页面地址带着会话令牌(?wbSeedToken=…),日志是明文落盘的
+const pageUrl = (url) => String(url).replace(/[?#].*$/, "");
+
 // 日志设置:网关下发的 inject.log(缺键用默认值;网关不在时就是默认值)。
 // 网关下发的是绝对路径(它已按自己的配置文件所在目录解析过);只有用内置默认值时,相对目录才相对 daemon 的工作目录
 function setLog(settings) {
@@ -230,7 +233,7 @@ function connect(t) {
     else p.resolve(msg.result);
   });
   ws.on("open", async () => {
-    log(`connected ${t.id} ${t.url}`, { host: t.host });
+    log(`connected ${t.id} ${pageUrl(t.url)}`, { host: t.host });
     try {
       await send(t, "Runtime.enable");
       await inject(t, false);
@@ -283,7 +286,7 @@ async function poll() {
       if (!t) {
         const fresh = { id: info.id, host, url: info.url, wsUrl: info.webSocketDebuggerUrl, ws: null, pending: new Map(), dirty: false };
         targets.set(info.id, fresh);
-        log(`target ${info.id} ${info.url}`, { host, title: info.title });
+        log(`target ${info.id} ${pageUrl(info.url)}`, { host, title: info.title });
         connect(fresh);
       } else if (t.dirty) {
         t.url = info.url;

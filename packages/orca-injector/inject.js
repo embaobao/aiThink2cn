@@ -132,7 +132,8 @@
     if (window.__BSC_LOG__.length < 200) window.__BSC_LOG__.push({ level, msg, fields }); // daemon 不在时也不能无限涨
   };
   if (fg.host && host !== fg.host) pageLog("warning", "page.host.unknown", { host: fg.host, fallback: "orca" });
-  pageLog("info", "page.injected", { host, url: location.href.slice(0, 120) });
+  // 只记到路径为止:查询串里可能有会话令牌(WorkBuddy 的 ?wbSeedToken=…),这份日志会明文落盘
+  pageLog("info", "page.injected", { host, url: location.href.split(/[?#]/)[0].slice(0, 120) });
 
   async function translate(text) {
     const rid = `${host}-${++ridSeq}`;
