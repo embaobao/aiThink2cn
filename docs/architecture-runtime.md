@@ -112,7 +112,7 @@ tcn = **一个翻译核心(Rust 单二进制 `tcn-gateway`)+ 七个插件(每个
 | dsh | 浏览器页面 | dsh | 随页面 | 刷新页面(link 形式安装) |
 | orca / workbuddy | 宿主页面 | **tcn 的 daemon 注入** | 随页面;页面重载后 daemon 重注 | daemon 检测到 `inject.js` 或网关配置版本变化即重注 |
 
-所以 tcn 对插件能做的只有三件事:**登记**(插件目录里有什么)、**核对**(清单合不合法、版本对不对)、**启停**(让某个插件在界面上算关着的)。它不探测宿主目录,不知道插件装没装、通不通(见 §6)。
+所以 tcn 对插件能做的只有三件事:**登记**(插件目录里有什么)、**核对**(清单合不合法、版本对不对)、**启停**(关掉的插件,网关拒绝它的翻译请求,回 403)。它不探测宿主目录,不知道插件装没装、通不通(见 §6)。
 
 ### 2.2 安装 = 把文件放到宿主认的位置
 
@@ -156,7 +156,7 @@ tcn = **一个翻译核心(Rust 单二进制 `tcn-gateway`)+ 七个插件(每个
 
 启停状态单独落在插件目录的 `plugins.state.json`:只记被显式关掉的插件;文件坏了当作全开。
 
-清单文件靠手工放进插件目录;仓库不带任何清单,也没有安装清单的命令(见 §6),所以干净检出下 `GET /plugins` 是空的。
+出厂的七份清单随仓库自带,放在默认插件目录 `plugins/<name>/tcn-plugin.json5`,所以干净检出下 `GET /plugins` 就是七条 ready。没有安装清单的命令(见 §6):第三方清单手工放进插件目录。
 
 ### 2.4 状态机
 
@@ -176,7 +176,7 @@ stateDiagram-v2
 | `ready` | 装了、核对通过 | 无 |
 | `incompatible` | 版本 / 协议对不上 | 人能读的原因,带修法:`plugin "omp" needs engine ^0.2, this tcn is 0.1.4 — upgrade tcn` |
 | `invalid` | 清单解析不了或自相矛盾 | 原因(语法错误带行号) |
-| `disabled` | 被用户关了 | 无;先看启停,再看清单,所以关着的插件不再报不兼容 |
+| `disabled` | 被用户关了 | 无;先看启停,再看清单,所以关着的插件不再报不兼容。它的 `/translate`、`/translate/batch` 一律 403 `plugin disabled`,重新打开即恢复 |
 
 `GET /plugins` 另给一个 `doctor` 汇总:四种状态各多少个,`all_good` = 没有 `incompatible` 也没有 `invalid`。这就是「哪个插件不兼容」的出处;管理界面插件页画的是同一份数据。
 
@@ -305,7 +305,7 @@ stateDiagram-v2
 | 启动时清理(过期缓存、旧日志、旧备份) | 不做。记录按 `records.max_bytes` / `backup_count` 轮转;缓存按 `cache_ttl_days` 读时判过期;`Cache::prune` 没有调用方 |
 | 缓存库 50 MB 上限 + `VACUUM` | 没有 |
 | `records.keep_src_zh` 开关 | 记录从不写原文 / 译文;跳过 / 失败条目固定留 ≤ 120 字符的 `src_head`,关不掉 |
-| 插件清单的安装流程(把 `tcn-plugin.json5` 放进插件目录)、仓库自带七份清单 | 手工放进 `<配置目录>/plugins/<name>/`;仓库不带任何清单文件 |
+| 插件清单的安装流程(`tcn install` 之类) | 出厂七份清单随仓库自带(`plugins/<name>/`);第三方清单手工放进 `<配置目录>/plugins/<name>/` |
 | 清单字段 `kind` / `capabilities` / `install` / `detect` / `manual` / `config` | 清单只有 `name` / `version` / `host` / `engine` / `protocol` / `translate.mode`;「需要用户本人做」的步骤由 `scripts/install.py` 在终端里提示 |
 | 插件状态「未安装 / 已安装 / 需确认 / 失联」(探测宿主目录、信任状态) | 只有 `ready` / `incompatible` / `invalid` / `disabled`;网关不读宿主目录 |
 | `tcn upgrade`(下载、原子替换、回滚) | 重新 `cargo build --release`;没有回滚 |

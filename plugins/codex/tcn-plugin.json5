@@ -1,0 +1,2 @@
+// 出厂适配器 codex-bilingual 的登记清单。name = 本目录名 = 适配器发出请求的 rid 前缀(codex- …)。
+{ name: "codex", version: "0.1.0", host: "codex", engine: "^0.2", protocol: 1, translate: { mode: "batch" } }

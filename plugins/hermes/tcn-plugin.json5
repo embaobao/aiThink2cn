@@ -1,0 +1,2 @@
+// 出厂适配器 hermes-bilingual 的登记清单。name = 本目录名 = 适配器发出请求的 rid 前缀(hermes- …)。
+{ name: "hermes", version: "0.1.0", host: "hermes", engine: "^0.2", protocol: 1, translate: { mode: "batch" } }

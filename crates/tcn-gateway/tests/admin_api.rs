@@ -521,6 +521,63 @@ async fn patch_unknown_plugin_is_404() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+#[tokio::test]
+async fn disabled_plugin_is_refused_on_translate_until_reenabled() {
+    let s = setup("plugins-refuse");
+    put_plugin(&s.plugins_dir, "omp", &fine("omp"));
+    let text = "A sentence that is long enough to be translated.";
+    let (status, body) = patch(&s.app, "/plugins/omp", json!({ "enabled": false })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // 显式署名、rid 前缀推断、单段、批量:四条路都要拦
+    for (path, body) in [
+        (
+            "/translate",
+            json!({ "plugin": "omp", "text": text, "rid": "omp-text-1" }),
+        ),
+        ("/translate", json!({ "text": text, "rid": "omp-text-2" })),
+        (
+            "/translate/batch",
+            json!({ "plugin": "omp", "texts": [text], "rids": ["omp-text-3"] }),
+        ),
+        (
+            "/translate/batch",
+            json!({ "texts": [text], "rids": ["omp-text-4"] }),
+        ),
+    ] {
+        let (status, _, body) = request(&s.app, Method::POST, path, Some(body), &[]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+        assert_eq!(body["error"], "plugin disabled");
+        assert_eq!(body["plugin"], "omp");
+    }
+    let (_, _, listed) = get(&s.app, "/records").await;
+    assert_eq!(listed["total"], 0, "被拦下的请求不落记录");
+
+    // 别的插件、没登记清单的插件都不受影响
+    for (plugin, rid) in [("codex", "codex-1"), ("unregistered", "unregistered-1")] {
+        let (status, _, body) = request(
+            &s.app,
+            Method::POST,
+            "/translate",
+            Some(json!({ "plugin": plugin, "text": text, "rid": rid })),
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{plugin}: {body}");
+    }
+
+    patch(&s.app, "/plugins/omp", json!({ "enabled": true })).await;
+    let (status, _, body) = request(
+        &s.app,
+        Method::POST,
+        "/translate",
+        Some(json!({ "plugin": "omp", "text": text, "rid": "omp-text-5" })),
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 // ---------- /records ----------
 
 #[tokio::test]

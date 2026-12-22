@@ -19,3 +19,6 @@ checks/omp-demo/agent/*
 
 # Rust 网关(tcn-gateway)的默认配置文件名:没设 TCN_CONFIG 时读 ./config.json5,是运行时产物
 config.json5
+
+# plugins/ 里跟踪的是出厂插件的七份清单(plugins/<name>/tcn-plugin.json5);网关写下的启停状态是运行时产物
+/plugins/plugins.state.json

@@ -1,0 +1,3 @@
+// 页面注入线路 Orca:由出厂适配器 orca-injector(daemon.js + inject.js)服务,和 WorkBuddy 共用一份代码,
+// 所以两条线路各一份清单、都只有清单。name = 本目录名 = 页面脚本发出请求的 rid 前缀(orca- …)。
+{ name: "orca", version: "0.1.0", host: "orca", engine: "^0.2", protocol: 1, translate: { mode: "scan" } }

@@ -82,7 +82,7 @@ flowchart LR
 | `GET /config` | 下发 `policy` / `display` / `links` / `inject` 四个插件契约块,加 `config`(密钥打码)、`registry`、`version`;响应带 ETag |
 | `PATCH /config` | 请求 `{ "set": { "display.mode": "zh_only" } }`:只接受注册表里的已知键,逐行写回 `config.json5` 并立即生效 |
 | `GET /status` | 概览:网关版本 / 运行时间 / 地址、配置版本与路径、插件统计、缓存条数、记录统计 |
-| `GET /plugins` · `PATCH /plugins/{name}` | 扫描插件目录里的 `tcn-plugin.json5` 清单;启停某个插件 |
+| `GET /plugins` · `PATCH /plugins/{name}` | 扫描插件目录里的 `tcn-plugin.json5` 清单(出厂七份随仓库自带);启停某个插件 —— 关掉的插件,网关拒绝它的翻译请求(403) |
 | `GET /records` · `GET /records/search` · `GET /records/text/{key}` | 翻译记录列表、检索、按缓存键取原文与译文 |
 | `GET /healthz` | `{ ok, protocol, version }` |
 | `/ui` | 管理界面(静态资源编进二进制) |
@@ -194,6 +194,7 @@ aiThink2cn/
 ├── package.json                # npm workspaces:packages/orca-injector、packages/omp-bilingual
 ├── start.sh                    # 起网关 + 页面注入 daemon
 ├── config.json5                # 运行时配置(不入库;--write-defaults 生成)
+├── plugins/                    # 出厂插件的七份清单(<name>/tcn-plugin.json5);网关写的启停状态不入库
 ├── crates/tcn-gateway/         # 翻译网关(Rust)
 │   ├── src/                    # http.rs 端点 · config.rs 配置 · registry.rs 配置项注册表 · policy.rs 该不该译
 │   │                           # router.rs 路由 / 去重 / 背压 · engine/ 引擎链 · mask.rs 遮罩 · guard.rs 守卫

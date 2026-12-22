@@ -44,6 +44,7 @@ flowchart LR
 - `crates/tcn-gateway/src/` — `main.rs`(二进制入口:`--check` / `--write-defaults` / 起服务)、`http.rs`(全部端点 + 管理界面静态资源)、`config.rs`(JSON5 配置、默认值 `defaults()`、校验 `validate()`)、`registry.rs`(配置项注册表:管理界面按它生成设置页,`--write-defaults` 按它写注释)、`policy.rs`(该不该译的判定,只在网关定义一次)、`mask.rs`(遮罩 / 还原 / 完整性审计)、`guard.rs`(模型输出的守卫)、`cache.rs`(SQLite 缓存,键含 `PIPELINE_VERSION`)、`router.rs`(路由、去重、背压、引擎链调度)、`engine/{mod,free,openai}.rs`(引擎链:自有模型 → 回退模型 → 免登录公共翻译)、`manifest.rs`(插件清单 `tcn-plugin.json5`:name / version / host / engine 版本范围 / protocol / translate 模式)、`plugins.rs`(扫描插件目录,状态 ready / incompatible / invalid / disabled)、`records.rs`(JSONL 记录)、`semver.rs`。纯函数模块(policy / mask / guard / semver / cache_key)不做 I/O。
 - `crates/tcn-gateway/tests/` — 集成测试(`cargo test --workspace` 跑):协议契约、配置、注册表、遮罩黄金样例、路由、引擎链(假上游)、管理端点、插件登记。
 - `crates/tcn-gateway/ui/` — 管理界面 `index.html` / `ui.css` / `ui.js` / `nav.js`,外壳与动效移植自 yetone/magpie,规格见 `docs/ui-spec-magpie.md`。
+- `plugins/` — 出厂插件的七份清单(`omp` / `codex` / `claude` / `hermes` / `dsh` / `orca` / `workbuddy`,各一个目录、一份 `tcn-plugin.json5`)。网关默认就读这个目录,所以干净检出下插件页就是七条线路;`plugins.state.json` 是网关写的启停状态(不入库)。目录名 = 清单 `name` = 适配器发出请求的 `rid` 前缀,三者必须一致;改了适配器版本要同步清单(`tests/builtin_plugins.rs` 守着)。
 - `packages/hermes-bilingual/_bsc_kit.py` = `packages/codex-bilingual/_bsc_kit.py` = `packages/claude-bilingual/_bsc_kit.py` — 回答结束型适配器**共用工具**(纯标准库:`fetch_config` / `split_paras` / `needs_translation` / `wants` / `translate_batch` / `clip`)。三个宿主都直接加载目录,所以各自带一份**逐字节相同**的拷贝;`checks/kit-sync.py` 挡漂移。**改了一份必须 cp 到另外两份**。网关请求用空 `ProxyHandler` 的 opener(不走代理:shell 设了 `http_proxy` 而没把 `127.0.0.1` 写进 `no_proxy` 时,译文会静默消失)。部署时两个文件要一起拷(`stop_hook.py` `import` 同目录的 `_bsc_kit`):少一个文件时钩子被自己的兜底静默接住,表现为「没有译文」而不是报错——`checks/codex-demo.sh` 有部署完整性守卫。
 - `packages/omp-bilingual/index.ts` — omp 插件(单文件 TS;`package.json` 的 `pi.extensions` 是 omp 认的入口字段);链接 provider 表 `LINK_PROVIDERS` 在这里,新增一种跳转 = 往表里加一项 + 在 `links.providers` 里列出。
 - `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本(Orca + WorkBuddy)。daemon 把网关下发的配置经 `window.__BSCFG__`(含 `host`)塞进页面,心跳时带 ETag 问网关「配置变了没」,变了就重注入;`inject.js` 改了保存后自动重注入。WorkBuddy 的选择器只对照应用包里的类名验证过,未在真实运行的 WorkBuddy 上核实。
@@ -105,6 +106,7 @@ curl http://127.0.0.1:18080/config      # 网关实际下发的配置(密钥打�
 - Rust 工具链(stable)、Node ≥18(dsh 的离线检查要 ≥22)、Python 3(只用标准库:钩子型适配器与安装向导);bun 只在跑 `checks/omp-links.py` 时需要;Chrome 只在 `checks/orca-browser.js`、`checks/inject-sel.py`、`checks/ui-rust.js` 需要。
 - 网关地址:适配器读环境变量 `BSC_GATEWAY_URL`(网关根地址,默认 `http://127.0.0.1:18080`);页面注入 daemon 读 `TCN_GATEWAY_URL`(优先)或 `BSC_GATEWAY_URL`。
 - 配置生效时机:网关只在启动时读 `config.json5`;经管理界面设置页(`PATCH /config`)改的立即生效;手改文件后要重启网关。依赖清单只看 `crates/tcn-gateway/Cargo.toml`。
+- 插件启停是真的:`PATCH /plugins/{name}` 关掉的插件,它的 `/translate`、`/translate/batch` 一律 403 `plugin disabled`(显式 `plugin` 与 `rid` 前缀推断两条路都拦);没登记清单的插件不受影响。
 - 端口:网关 18080;CDP:Orca 9222、WorkBuddy 9333;检查脚本用 18085–18099 / 19095–19099 / 19222–19226 错开(页面脚本与管理界面检查的 CDP 另用 19333 / 19336)。**omp 隔离配置的上游写死在 `checks/omp-demo/agent/models.yml`(19095)**——起假上游必须用这个端口,否则 omp 连的是别的进程(曾因此排查了半小时)。
 
 ## Testing & QA

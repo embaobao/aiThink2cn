@@ -120,7 +120,8 @@ crates/tcn-gateway/src/
 | 清单合法：名字合规、版本与范围能解析、协议版本是正整数、`translate.mode` 只认三个值 | 已有测试：`manifest.rs` |
 | 注册表按清单算状态；`doctor` 报出哪个插件不兼容、带修法 | 已有测试：`plugins.rs` |
 | `tcn plugin validate <dir>` 命令 | 未实现（清单只在网关扫描时校验，结果看 `GET /plugins`） |
-| 清单的安装流程（放进插件目录） | 未实现（手工放；仓库不带任何清单文件） |
+| 出厂七份清单随仓库自带（`plugins/<name>/tcn-plugin.json5`），干净检出下插件页就是七条 ready | 已有测试：`builtin_plugins.rs::every_builtin_plugin_is_registered_and_ready`、`manifests_match_the_adapters_they_describe`（版本、协议、翻译方式、与适配器包版本一致）。第三方清单仍手工放进插件目录，没有安装命令 |
+| 插件在插件页被关掉后，它的 `/translate`、`/translate/batch` 一律 403，重新打开即恢复；没登记清单的插件不受影响 | 已有测试：`admin_api.rs::disabled_plugin_is_refused_on_translate_until_reenabled` |
 | `SKILL.md` | 未实现 |
 
 ## 6. 崩溃隔离与沙箱

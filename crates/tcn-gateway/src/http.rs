@@ -71,17 +71,29 @@ pub struct AppState {
 }
 
 impl AppState {
-    /// 这个插件名是否真实存在(插件目录里有一份能解析的清单)。
-    /// 归因推断只认它:没有插件目录时,谁都算不上已知。
-    fn plugin_is_known(&self, name: &str) -> bool {
-        self.plugins_dir
+    /// 归因 + 启停,只扫一次插件目录。
+    /// 没给 `plugin` 就从 `rid` 前缀推断,且只认插件目录里真有清单的名字;推不出留空。
+    /// 已登记又被关掉的插件 → `Err`(403 响应):它的请求不翻译。没登记的照旧放行 —— 清单是可选的。
+    fn resolve_plugin(&self, explicit: Option<String>, rid: &str) -> Result<String, Response> {
+        let registry = self
+            .plugins_dir
             .as_deref()
-            .and_then(|dir| crate::plugins::Registry::scan(dir).ok())
-            .is_some_and(|reg| reg.is_known(name))
-    }
-
-    fn resolve_plugin(&self, explicit: Option<String>, rid: &str) -> Result<String, String> {
-        crate::router::resolve_plugin(explicit, rid, |n| self.plugin_is_known(n))
+            .and_then(|dir| crate::plugins::Registry::scan(dir).ok());
+        let name = crate::router::resolve_plugin(explicit, rid, |n| {
+            registry.as_ref().is_some_and(|reg| reg.is_known(n))
+        })
+        .map_err(bad)?;
+        let switched_off = registry
+            .as_ref()
+            .is_some_and(|reg| reg.is_known(&name) && !reg.is_enabled(&name));
+        if switched_off {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "plugin disabled", "plugin": name })),
+            )
+                .into_response());
+        }
+        Ok(name)
     }
 }
 
@@ -477,7 +489,7 @@ async fn translate(
     let rid = rid.unwrap_or_else(|| format!("gw-{}", crate::router::next_rid()));
     let plugin = match state.resolve_plugin(body.plugin, &rid) {
         Ok(p) => p,
-        Err(e) => return bad(e),
+        Err(r) => return r,
     };
     let v = pipeline.translate(&body.text).await;
     let translate_code = pipeline.cfg.display.translate_code;
@@ -514,7 +526,7 @@ async fn translate_batch(
     let first_rid = rids.first().map(String::as_str).unwrap_or("");
     let plugin = match state.resolve_plugin(body.plugin, first_rid) {
         Ok(p) => p,
-        Err(e) => return bad(e),
+        Err(r) => return r,
     };
     let pipeline = state.pipeline.read().await.clone();
     // 并发处理,保持顺序

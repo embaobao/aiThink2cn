@@ -8,6 +8,7 @@
 
 ### 新增
 
+- 出厂插件的七份清单随仓库自带(`plugins/<name>/tcn-plugin.json5`:omp、codex、claude、hermes、dsh、orca、workbuddy),网关默认就读这个目录,所以管理界面插件页一开始就是七条线路,不再需要手工放进清单;在插件页关掉某个插件,网关拒绝它的翻译请求(403 `plugin disabled`),重新打开即恢复。
 - Rust 网关 `tcn-gateway`(`cargo build --release -p tcn-gateway` → `target/release/tcn-gateway`):翻译核心(遮罩 / 守卫 / 策略 / SQLite 缓存 / 引擎链:自有模型 → 回退模型 → 免登录公共翻译)+ 配置下发(`GET /config` 带 `policy` / `display` / `links` / `inject` 四个插件契约块;`version` 是配置内容哈希,响应带 ETag,`If-None-Match` 命中回 304)。
 - 管理界面 `http://127.0.0.1:18080/ui`,编译进二进制,五个视图:概览(overview)/ 试译(translate)/ 记录(records)/ 插件(plugins)/ 设置(settings);设置页的控件按配置项注册表生成,改动即保存。外壳与动效移植自 yetone/magpie(见 `NOTICE`)。
 - 管理 API:`GET /status`(网关版本与运行时长、配置版本与路径、插件状态统计、缓存条数、最近记录的统计)、`GET /config`、`PATCH /config`(改配置并写回文件,只改目标行、保留注释)、`GET /plugins`、`PATCH /plugins/{name}`(启停,状态落盘)、`GET /records`、`GET /records/search?q=`(在原文 / 译文与 `rid` / 插件 / 引擎里检索)。

@@ -59,7 +59,7 @@ flowchart TB
 | `/config` | PATCH | 改配置并写回文件，见 §1.5 |
 | `/status` | GET | 概览：网关版本 / 协议 / 运行时长 / 地址、配置版本与路径、插件计数、缓存与记录条数、最近 100 条的统计 |
 | `/plugins` | GET | 注册表：每个插件的状态 + `doctor` 汇总 |
-| `/plugins/{name}` | PATCH | 启停 `{ "enabled": bool }`，落盘 `plugins.state.json`；不认识的插件 → 404 |
+| `/plugins/{name}` | PATCH | 启停 `{ "enabled": bool }`，落盘 `plugins.state.json`；不认识的插件 → 404；关掉后该插件的 `/translate`、`/translate/batch` 一律 403 `{ "error": "plugin disabled" }` |
 | `/records` | GET | `plugin` 按插件过滤；`limit` 默认 50、上限 500；`with_text=1` 每条附上原文 / 译文（从缓存库取） |
 | `/records/search` | GET | `q`（必填，空 → 400）在 rid / 插件 / 引擎以及缓存库的原文 / 译文里检索；`limit` 默认 20、上限 500 |
 | `/records/text/{key}` | GET | 按缓存键取 `{ src, zh }`；不在缓存 → 404 |
@@ -107,6 +107,7 @@ POST /translate/batch
 | 请求不合法 | 400 | `{ "error": "…" }` | 修请求 |
 | 段太长 | 413 | `{ "error": "text too long" }`（仅单段端点） | 截断或拆段 |
 | 网关过载 | 429 | `{ "error": "overloaded" }` + `Retry-After: 1` | 放弃这段 |
+| 插件被关掉 | 403 | `{ "error": "plugin disabled", "plugin": "<名字>" }`（只拦已登记且在插件页被关掉的插件；单段、批量都拦） | 不显示，**不重试** |
 | 路径不存在 | 404 | `{ "error": "not found" }` | — |
 
 `miss` 的取值是最后一档的 `result`：`timeout` / `error:<上游错误>` / `rejected:<原因>`（如 `placeholder_left`）；一档引擎都没配 → `no_engine`。批量端点里某个任务 panic → 该条 `miss: "internal_error"`（release 构建配置了 `panic = "abort"`，这种情况实际会是进程退出）。
@@ -237,7 +238,7 @@ HTTP 层 admit   并发许可 max_concurrency → 满了排队(队列上限 queu
 | 注册表：扫描插件目录，每份清单的状态、版本要求（`GET /plugins`） | **不加载插件代码**（宿主加载） |
 | 清单校验：能解析、名字合规、目录名 = `name` | 不控制加载时机 |
 | 版本核对：`doctor` 汇总报哪个插件不兼容 | 不管插件内部实现 |
-| 启停：`PATCH /plugins/{name} { enabled: false }`，落盘 | 不探测宿主目录（装没装、通不通） |
+| 启停：`PATCH /plugins/{name} { enabled: false }`，落盘；关掉的插件翻译请求回 403 | 不探测宿主目录（装没装、通不通） |
 
 ### 4.2 生命周期（五种，各由宿主管）
 
