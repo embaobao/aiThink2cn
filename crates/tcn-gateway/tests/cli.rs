@@ -300,6 +300,12 @@ fn check_reports_each_out_of_range_value() {
 
 #[test]
 fn missing_config_starts_with_defaults_and_serves_healthz() {
+    // 这条测的是「内置默认值」,端口只能是默认的 18080,没法换:被别的网关占着(开发机上常是装好的 tcn.app)
+    // 就没法测,明确跳过并说明,不要报成失败
+    if TcpListener::bind("127.0.0.1:18080").is_err() {
+        eprintln!("SKIP: port 18080 is busy (another tcn-gateway / tcn.app running?)");
+        return;
+    }
     let dir = TempDir::new();
     let missing = dir.join("does-not-exist.json5");
     let mut gw = spawn_gateway(&missing);
