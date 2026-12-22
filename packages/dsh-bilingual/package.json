@@ -2,7 +2,7 @@
   "name": "bsc-dsh-bilingual",
   "version": "0.1.0",
   "private": true,
-  "description": "Bilingual-Sidecar for DeepSeek Harness: Chinese translation cards under assistant replies (display only).",
+  "description": "tcn dsh-bilingual for DeepSeek Harness: Chinese translation cards under assistant replies (display only).",
   "type": "module",
   "exports": {
     ".": "./index.js",

@@ -1,9 +1,10 @@
 "use strict";
 
-// Mock-CDP 自检:伪 /json + 伪 DevTools WebSocket,拉起 daemon.js,断言:
-// 首次注入 / 心跳丢失重注入 / config 热重载 / 断线重连 / target 增删 / 优雅退出。
+// Mock-CDP 自检:伪 /json + 伪 DevTools WebSocket + 伪网关(只应答 /config),拉起 daemon.js,断言:
+// 首次注入(宿主清单来自网关的 /config)/ 心跳丢失重注入 / inject.js 热重载 / 网关配置版本变更 / 断线重连 / target 增删 / 优雅退出。
 // 运行:node checks/orca-mockcdp.js
 
+const { execFileSync } = require("child_process");
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
@@ -21,20 +22,30 @@ const HB_EXPR = /const HEARTBEAT_EXPR = "(.*)";\n/.exec(fs.readFileSync(path.joi
 assert.ok(HB_EXPR.includes("__BSC__"), `heartbeat expression read from daemon.js: ${HB_EXPR.slice(0, 40)}…`);
 const PORT = 19222;
 const GW_PORT = 19223; // 假网关:只应答 /config,版本号可变(5d 验证「网关配置版本变了 → daemon 重注入页面」)
-const CFG = path.join(__dirname, "config.yaml");
+const SCRATCH = path.resolve(__dirname, "..", ".work", "orca-mockcdp"); // daemon 的工作目录:它的默认日志目录相对这里,不写进仓库的 logs/
+const LOG_DIR = path.join(SCRATCH, "gw-logs"); // 假网关下发的 inject.log.dir:daemon 的日志必须落在这里
 const WS_URL = `ws://127.0.0.1:${PORT}/devtools/page/TEST`;
+// 步骤 0 里网关还没起,daemon 用内置默认清单轮询 Orca(9222)/ WorkBuddy(9333)的真实调试端口。
+// 那两个端口上有监听 = 用户开着真实应用:本检查会把测试脚本注入进去,拒绝运行
+for (const port of [9222, 9333]) {
+  try {
+    execFileSync("bash", ["-c", `lsof -nP -iTCP:${port} -sTCP:LISTEN -t >/dev/null 2>&1`]);
+    console.error(`REFUSING TO RUN: port ${port} is in use (a real Orca / WorkBuddy debug port?). Stop it first.`);
+    process.exit(3);
+  } catch { /* 没有监听:lsof 非零退出,正常继续 */ }
+}
 
-const state = { hbValue: 1, exprs: [], connections: 0, enables: 0, sockets: new Set(), listed: true, garbage: false, hang: false };
+const state = { hbValue: 1, exprs: [], connections: 0, enables: 0, sockets: new Set(), listed: true, garbage: false, hang: false, jsonHits: 0 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const injections = () => state.exprs.filter((e) => e.includes("window.__BSCFG__ ="));
 // 注入前导是 window.__BSCFG__ = <JSON>; —— 解析出来判断,不依赖序列化的空格细节
 const pageCfg = (expr) => JSON.parse(/^window\.__BSCFG__ = (\{.*\}); window\.__BSC_REINJECT__ = (true|false);/.exec(expr).slice(1, 2)[0]);
 
-function writeConfig(port) {
-  // 只写 daemon 自己要读的段:网关地址(gateway)+ CDP;翻译策略不写在这,daemon 向网关要
-  fs.writeFileSync(CFG, `# self-check override\norca:\n  cdp_url: http://127.0.0.1:${PORT}\n  poll_interval_s: 0.3\ngateway:\n  port: ${port}\n`);
-}
-
-const gwState = { version: 1, display: { style: "card" }, gets: 0, notModified: 0 };
+// daemon 只向网关要配置:宿主清单(指向伪 CDP)、轮询间隔、日志目录都从这里下发
+const gwState = {
+  version: 1, display: { style: "card" }, gets: 0, notModified: 0,
+  inject: { hosts: [{ name: "orca", cdp_url: `http://127.0.0.1:${PORT}`, url_match: "." }], poll_interval_s: 0.3, log: { dir: LOG_DIR } },
+};
 const gw = http.createServer((req, res) => {
   if (req.url !== "/config") return res.writeHead(404).end();
   gwState.gets++;
@@ -45,11 +56,12 @@ const gw = http.createServer((req, res) => {
     return res.end();
   }
   res.writeHead(200, { "Content-Type": "application/json", ETag: etag });
-  res.end(JSON.stringify({ policy: { min_chars: 6 }, display: gwState.display, links: { enabled: true, providers: ["path"] }, version: gwState.version }));
+  res.end(JSON.stringify({ policy: { min_chars: 6 }, display: gwState.display, links: { enabled: true, providers: ["path"] }, inject: gwState.inject, version: gwState.version }));
 });
 
 const server = http.createServer((req, res) => {
   if (req.url !== "/json") return res.writeHead(404).end();
+  state.jsonHits++;
   if (state.garbage) {
     res.writeHead(200, { "Content-Type": "text/html" });
     return res.end("<html>not json</html>");
@@ -102,11 +114,12 @@ function step(name) {
 }
 
 async function main() {
-  writeConfig(18081);
+  fs.rmSync(SCRATCH, { recursive: true, force: true });
+  fs.mkdirSync(SCRATCH, { recursive: true });
 
-  daemon = spawn(process.execPath, ["daemon.js"], {
-    cwd: ORCA,
-    env: { ...process.env, BSC_CONFIG: CFG },
+  daemon = spawn(process.execPath, [path.join(ORCA, "daemon.js")], {
+    cwd: SCRATCH,
+    env: { ...process.env, TCN_GATEWAY_URL: `http://127.0.0.1:${GW_PORT}` },
     stdio: ["ignore", "pipe", "pipe"],
   });
   for (const s of [daemon.stdout, daemon.stderr]) {
@@ -129,24 +142,28 @@ async function main() {
   await new Promise((r) => gw.listen(GW_PORT, "127.0.0.1", r));
   const first = await waitFor(() => injections()[0], "initial injection");
   assert.ok(first.includes("window.__BSCFG__"), "expression has __BSCFG__ preamble");
-  assert.strictEqual(pageCfg(first).translateUrl, "http://127.0.0.1:18081/translate", "translateUrl derived from gateway.port (not proxy.port)");
-  assert.strictEqual(pageCfg(first).host, "orca", "legacy orca.cdp_url-only config → injected with host orca");
-  // 这个检查里没有网关:daemon 必须退回默认配置继续工作(内核侧判定兜底),并在日志里说明
+  assert.strictEqual(pageCfg(first).translateUrl, `http://127.0.0.1:${GW_PORT}/translate`, "translateUrl is the gateway the daemon was pointed at");
+  // 伪 CDP 的端口只写在假网关的 inject.hosts 里:注入带上了 host = orca,说明宿主清单确实来自网关
+  assert.strictEqual(pageCfg(first).host, "orca", "host list comes from the gateway's inject.hosts");
+  // 步骤 0 里网关还没起:daemon 必须退回默认配置继续轮询(内核侧判定兜底),并在日志里说明
   assert.ok(/config fetch failed.*using defaults/.test(daemonLog.join("")), "daemon falls back to default config when gateway is absent");
   assert.deepStrictEqual(
     pageCfg(first).policy,
     { min_chars: 6, min_words: 2, han_run: 4, word_run: 3, element_min_chars: 12 },
-    "injected page config carries the fallback policy",
+    "injected page config carries the gateway policy over the defaults",
   );
   assert.deepStrictEqual(
     pageCfg(first).display,
     { mode: "bilingual", translate_code: false, translate_thinking: true, style: "card", max_chars: 2000 },
-    "injected page config carries the fallback display settings",
+    "injected page config carries the gateway display settings over the defaults",
   );
   assert.ok(first.includes("MutationObserver") && first.includes("bsc-bar"), "expression carries inject.js source");
   assert.strictEqual(state.enables, 0, "no heartbeat evaluated yet");
   // mock 收到表达式 ≠ daemon 已记日志:那行要等 CDP 响应回来才出现,必须等而不是立刻断言
-  await waitFor(() => daemonLog.join("").includes("injected TEST -> http://127.0.0.1:18081/translate"), "daemon logged the injection");
+  await waitFor(() => daemonLog.join("").includes(`injected TEST -> http://127.0.0.1:${GW_PORT}/translate`), "daemon logged the injection");
+  // 日志目录同样来自网关(inject.log):daemon 的日志落在假网关指定的目录里
+  const daemonLogFile = path.join(LOG_DIR, "daemon.log");
+  assert.ok(fs.existsSync(daemonLogFile) && fs.readFileSync(daemonLogFile, "utf8").includes("injected TEST"), "daemon logs into the directory the gateway's inject.log names");
   console.log(`  injection #1 ok: ${first.length} chars, preamble = ${first.split("\n")[0]}`);
 
   step("2. 心跳翻成 falsy -> 同一 socket 重注入");
@@ -163,22 +180,14 @@ async function main() {
   assert.strictEqual(injections().length, healthy0, "healthy heartbeat does not re-inject");
   console.log(`  injection #2 ok (reinject: true), connections still ${state.connections}`);
 
-  step("3. config 热重载:gateway.port 18081 -> 18082");
+  step("3. inject.js 变更 -> 重注入");
   const n2 = injections().length;
-  writeConfig(18082);
-  const hot = await waitFor(() => injections().slice(n2).find((e) => pageCfg(e).translateUrl === "http://127.0.0.1:18082/translate"), "hot-reload injection");
-  assert.strictEqual(pageCfg(hot).reinject, true, "hot reload flagged reinject");
-  console.log("  injection #3 ok: translateUrl picked up new port without restart");
-
-  step("3b. inject.js 与 config.yaml 在去抖窗口内先后变更:inject.js 的变更不能被吞掉");
-  const n3b = injections().length;
   const touched = new Date();
   fs.utimesSync(INJECT, touched, touched);
-  writeConfig(18082); // 端口不变 → translateUrl 不变;只有 inject.js 的变更需要重注入
-  await waitFor(() => injections().length > n3b, "re-injection after combined change", 15000);
-  assert.strictEqual(pageCfg(injections().at(-1)).reinject, true, "combined change flagged reinject");
-  assert.ok(/reloaded [^:\n]*inject\.js/.test(daemonLog.join("")), "reload reason names inject.js");
-  console.log(`  injections=${injections().length}, reason kept inject.js`);
+  await waitFor(() => injections().length > n2, "re-injection after inject.js changed", 15000);
+  assert.strictEqual(pageCfg(injections().at(-1)).reinject, true, "inject.js reload flagged reinject");
+  assert.ok(/reloaded inject\.js/.test(daemonLog.join("")), "reload reason names inject.js");
+  console.log(`  injection #3 ok (inject.js reloaded), connections still ${state.connections}`);
 
   step("4. mock 侧掐断 ws -> 下一轮轮询重连并重注入");
   const n3 = injections().length;
@@ -210,11 +219,9 @@ async function main() {
   state.hang = false;
   console.log("  heartbeat timed out and was logged; daemon alive");
 
-  step("5d. 网关配置版本变了 -> daemon 重注入页面(新 display 生效),版本没变走 304 不重注入");
-  writeConfig(GW_PORT); // daemon 自己的配置热重载后,会去问这个假网关
-  // config.loaded 是 debug 级(默认不输出),能等到的是版本变化那行 + 页面配置里出现 display
-  await waitFor(() => daemonLog.join("").includes("gateway config changed (version 1)") && pageCfg(injections().at(-1)).display?.style === "card", "daemon fetched config from the gateway", 20000);
-  // writeConfig 那一下会触发 reloadAll(首次拿到版本 → 重注入)和随后的轮询注入:等这些余波过去、注入数稳定了再取基线
+  step("5d. 网关配置版本变了 -> daemon 重注入页面(新 display、新轮询间隔生效),版本没变走 304 不重注入");
+  assert.ok(daemonLog.join("").includes("gateway config changed (version 1)"), "daemon fetched config from the gateway back in step 1");
+  // 首次拿到配置那一下(步骤 1)触发过重注入:等这些余波过去、注入数稳定了再取基线
   let settled = injections().length;
   await waitFor(() => {
     const n = injections().length;
@@ -240,10 +247,28 @@ async function main() {
   assert.deepStrictEqual(falseWarnings, [], "daemon treats 304 as unchanged (no false 'config fetch failed' warnings)");
   gwState.version = 2;
   gwState.display = { style: "compact" };
+  gwState.inject = { ...gwState.inject, poll_interval_s: 2 };
   const re = await waitFor(() => injections().slice(n0).find((e) => pageCfg(e).display?.style === "compact"), "re-inject after gateway config changed", 20000);
   assert.strictEqual(pageCfg(re).reinject, true, "config-change re-inject flagged reinject");
   assert.ok(daemonLog.join("").includes("gateway config changed (version 2)"), "daemon logged the version change");
-  console.log(`  re-injected with display.style=compact after version 1 -> 2 (304s so far: ${gwState.notModified})`);
+  // inject 段和 display 一样来自网关:轮询间隔真的跟着版本 2 变 —— 量 /json 的实际命中数,不只看日志回显
+  await waitFor(() => /inject config applied .*poll_s=2\b/.test(daemonLog.join("")), "inject.poll_interval_s from the gateway applied", 5000);
+  const hitsPer2s = async () => {
+    const start = state.jsonHits;
+    await sleep(2000);
+    return state.jsonHits - start;
+  };
+  await sleep(500); // 让旧间隔(0.3s)的最后一次轮询过去
+  const slow = await hitsPer2s();
+  // 步骤 1 的第一次下发也是 0.3s:只认版本 3 之后新出现的日志行,否则会匹配到旧行
+  const mark = daemonLog.length;
+  gwState.version = 3;
+  gwState.inject = { ...gwState.inject, poll_interval_s: 0.3 };
+  await waitFor(() => /gateway config changed \(version 3\)[\s\S]*inject config applied .*poll_s=0\.3\b/.test(daemonLog.slice(mark).join("")), "poll interval put back", 8000); // 下一次心跳最晚 5s 后
+  await sleep(500);
+  const fast = await hitsPer2s();
+  assert.ok(slow <= 3 && fast >= 4, `poll interval follows the gateway: ${slow} hits per 2s at 2s interval, ${fast} at 0.3s`);
+  console.log(`  re-injected with display.style=compact after version 1 -> 2 (304s so far: ${gwState.notModified}); /json hits per 2s: ${slow} @2s -> ${fast} @0.3s`);
 
   step("6. Ctrl-C 优雅退出");
   daemon.kill("SIGINT");
@@ -265,4 +290,5 @@ main()
     wss.close();
     server.close();
     gw.close();
+    fs.rmSync(SCRATCH, { recursive: true, force: true });
   });

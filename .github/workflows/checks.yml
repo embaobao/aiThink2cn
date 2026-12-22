@@ -1,7 +1,7 @@
 name: checks
 
-# 全部离线自检:不联网(配置里 free: false)、不需要真实宿主。
-# 端到端检查(真实 omp / Hermes / Codex TUI)依赖本机安装的宿主,不在这里跑 —— 见 checks/*-demo.sh。
+# 全部离线自检:不联网、不需要真实宿主。
+# 端到端检查(真实 omp / Hermes / Codex / dsh)依赖本机安装的宿主,不在这里跑 —— 见 checks/*-demo.sh。
 on:
   push:
     branches: [main]
@@ -16,6 +16,22 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  rust:
+    name: rust (stable)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+
   python:
     name: py ${{ matrix.python-version }}
     runs-on: ubuntu-latest
@@ -25,26 +41,22 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - name: Install
-        run: uv sync --frozen
-      - name: Offline checks
+      # 宿主适配器(omp / Hermes / Codex / Claude)的钩子只用 Python 标准库;网关本身是 Rust,不在这里测
+      - name: Adapter checks (standard library only)
         run: |
-          .venv/bin/python checks/kit-sync.py
-          .venv/bin/python checks/kit-sync.py --selftest
-          .venv/bin/python checks/omp-links.py
-          .venv/bin/python checks/body-coverage.py
-          .venv/bin/python checks/codex-hook.py
-          .venv/bin/python checks/claude-hook.py
-          .venv/bin/python checks/hermes-plugin.py
-          .venv/bin/python checks/free-port.py
-          .venv/bin/python checks/proxy-selfcheck.py
-          .venv/bin/python checks/install-wizard.py
+          python checks/kit-sync.py
+          python checks/kit-sync.py --selftest
+          python checks/omp-links.py
+          python checks/codex-hook.py
+          python checks/claude-hook.py
+          python checks/hermes-plugin.py
+          python checks/install-wizard.py
 
   node:
     name: node ${{ matrix.node-version }}
@@ -58,23 +70,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-      - uses: astral-sh/setup-uv@v5
-        with:
-          python-version: "3.12"
       - name: Install
-        run: |
-          npm install --no-audit --no-fund
-          uv sync --frozen
+        run: npm install --no-audit --no-fund
       - name: Syntax
         run: |
           node --check packages/orca-injector/daemon.js
           node --check packages/orca-injector/inject.js
           node --check packages/dsh-bilingual/index.js
           node --check packages/dsh-bilingual/client.js
-          node --check packages/translate-gateway/src/bsc_gateway/ui.js
       - name: dsh plugin pure functions
         run: node checks/dsh-demo/kit-test.js packages/dsh-bilingual/client.js
-      - name: daemon check (mock CDP)
+      - name: daemon check (mock CDP + mock gateway)
         run: node checks/orca-mockcdp.js
       - name: page script in a real browser
         env:
@@ -85,4 +91,4 @@ jobs:
       - name: host selectors in a real browser (Orca + WorkBuddy)
         env:
           CHROME: /usr/bin/google-chrome
-        run: .venv/bin/python checks/inject-sel.py
+        run: python3 checks/inject-sel.py

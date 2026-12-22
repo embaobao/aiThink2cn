@@ -4,12 +4,12 @@
   // 幂等:已注入且非强制重注入(热重载 / 心跳丢失)时直接返回,避免重复 observer 与卡片
   if (window.__BSC__ && window.__BSC__.v && !window.__BSC_REINJECT__) return;
 
-  // DOM 锚点按宿主切换:daemon 在注入前导里下发 __BSCFG__.host(config.yaml 的 inject.hosts[].name),
+  // DOM 锚点按宿主切换:daemon 在注入前导里下发 __BSCFG__.host(网关配置 inject.hosts[].name),
   // 拿不到(手动在控制台粘贴执行)或名字不认识时按 orca。
   // 白名单容器而非泛化 p/li:避免翻到用户输入、侧栏等不该翻的节点;嵌套时外层优先去重(pickText)。
   const COMMON_SKIP = ['.bilingual-zh', '.bsc-bar', 'script', 'style', '[contenteditable]', 'textarea', 'input', 'pre', 'code', 'kbd', 'samp'];
   const HOSTS = {
-    // Orca 真实 DOM 锚点(2026-12-18 从 app.asar 1.4.312 renderer bundle 挖出,见 docs/reviews 提案 #5):
+    // Orca 真实 DOM 锚点(2026-12-18 从 app.asar 1.4.312 renderer bundle 挖出):
     // 消息容器 [data-native-chat-message-id],正文容器 .markdown,推理块 class 含 group/reasoning;
     // 代码块 [data-native-chat-code-content],输入区 [data-native-chat-composer-scope] / -tray-stack。
     // 块级而非 .markdown 整块当 target:汉字门是逐 target 的,整块会把中英混排消息一刀切跳过。

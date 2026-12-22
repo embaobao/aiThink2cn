@@ -6,18 +6,21 @@ body:
     attributes:
       value: |
         感谢反馈。下面几项能让我们直接定位问题,请尽量填全。
-        配置文件里请去掉 `api_key`。
+        贴 `curl http://127.0.0.1:18080/config` 的输出即可,密钥在下发时已打码为 `***`。
   - type: dropdown
     id: host
     attributes:
-      label: 在哪个宿主上
+      label: 在哪个组件上
       options:
         - omp(插件)
-        - Hermes(插件)
+        - Hermes Agent(插件)
         - Codex(Stop 钩子)
+        - Claude Code(Stop 钩子)
+        - DeepSeek Harness / dsh(Web 插件)
         - Orca(CDP 注入)
-        - CLI 旁路代理(bsc-proxy)
-        - 翻译网关 / 内核
+        - WorkBuddy(CDP 注入)
+        - 翻译网关(tcn-gateway)
+        - 管理界面(/ui)
     validations:
       required: true
   - type: input
@@ -38,14 +41,14 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: 日志
+      label: 记录
       description: |
-        请贴 `./logs.sh errors` 的输出;如果能找到请求 ID(译文旁边 / omp 日志里),再贴 `./logs.sh rid <请求ID>`。
-        「某段没译」的常见原因会直接写在 translate.start 行的 skip 字段里。
+        请贴 `curl http://127.0.0.1:18080/config` 的输出;如果能找到请求 ID(译文旁边 / 宿主日志里),再贴管理界面「记录」视图里那条,或 `curl 'http://127.0.0.1:18080/records/search?q=<请求ID>'` 的结果。
+        「某段没译」的原因会直接写在那条记录的 `outcome` 里。
       render: shell
   - type: textarea
     id: config
     attributes:
       label: 相关配置
-      description: "`config.yaml` 里 `policy` / `display` / `links` 三段(如果改过)"
-      render: yaml
+      description: "`config.json5` 里改过的段(如果改过);没改过就留空"
+      render: json

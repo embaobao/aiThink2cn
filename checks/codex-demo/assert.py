@@ -47,12 +47,12 @@ def main(argv: list[str]) -> int:
 	check("落盘会话记录里没有译文文本", not in_rows, f"{len(in_rows)} rows contain it of {len(all_rows)}")
 	check("译文不在 response_item 里(不会被回放给模型)", not in_response_items)
 
-	# 内核日志:钩子的请求 ID 形如 codex-<turn 末 8 位>.<段号>
-	klog = out / "logs" / "bsc.log"
+	# 网关记录(Rust 网关每次翻译记一行进 records/records.jsonl,outcome.kind = ok / skip / miss):钩子的请求 ID 形如 codex-<turn 末 8 位>.<段号>
+	klog = out / "records" / "records.jsonl"
 	krows = [json.loads(l) for l in klog.read_text(encoding="utf-8").splitlines()] if klog.exists() else []
 	rids = sorted({r.get("rid") for r in krows if str(r.get("rid", "")).startswith("codex-")})
 	check("内核收到了钩子的请求(rid = codex-<turn>.<段号>)", len(rids) >= 3, str(rids))
-	check("钩子的每个请求都译出(translate.ok)", all(any(r.get("rid") == rid and r.get("msg") == "translate.ok" for r in krows) for rid in rids), str(rids))
+	check("钩子的每个请求都译出(translate.ok)", all(any(r.get("rid") == rid and (r.get("outcome") or {}).get("kind") == "ok" for r in krows) for rid in rids), str(rids))
 	_ = kport
 
 	fail = 0

@@ -1,7 +1,7 @@
-"""Bilingual-Sidecar · Hermes 插件:回答结束后,把整条回答译成中文,作为一张卡片显示在回答之后。
+"""tcn · Hermes 插件:回答结束后,把整条回答译成中文,作为一张卡片显示在回答之后。
 
 只进 UI:卡片是一条持久系统行,模型侧只看到一行不透明的引用,译文本身不进模型上下文。
-译文来自翻译网关(Bilingual-Sidecar 的 bsc-gateway):POST {gateway}/translate/batch,一趟并发译完整篇。
+译文来自翻译网关(tcn-gateway):POST {gateway}/translate/batch,一趟并发译完整篇。
 
 钩子契约(https://hermes-agent.com/docs/developer-guide/plugins):
 - register(ctx) 在加载时调用一次;ctx.register_hook("on_stream_end", cb) 订阅「流结束」;
@@ -34,7 +34,7 @@ _seq_lock = threading.Lock()
 
 
 def _rid() -> str:
-	"""请求 ID:hermes-text-<序号>。内核日志与 Hermes 日志靠它对账(./logs.sh rid <id>)。"""
+	"""请求 ID:hermes-text-<序号>。网关的记录与 Hermes 日志靠它对账。"""
 	global _seq
 	with _seq_lock:
 		_seq += 1
@@ -67,7 +67,7 @@ def build_card(final_text: str, rid: str) -> str | None:
 	paras = [p for p in kit.split_paras(final_text, keep_code=DISPLAY["translate_code"]) if kit.wants(p, POLICY, DISPLAY)]
 	if not paras:
 		return None
-	for i in range(len(paras)):  # 逐段记请求 ID:./logs.sh rid hermes-text-1.1 要能从宿主侧查到
+	for i in range(len(paras)):  # 逐段记请求 ID:网关记录里 hermes-text-1.1 要能从宿主侧查到
 		log.info("bilingual.translate.request rid=%s.%d chars=%d", rid, i + 1, len(paras[i]))
 	zhs = kit.translate_batch(paras, [f"{rid}.{i + 1}" for i in range(len(paras))], POLICY["request_timeout_s"])  # 一趟批量
 	if zhs is None:

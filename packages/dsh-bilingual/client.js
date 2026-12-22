@@ -1,5 +1,5 @@
 /**
- * Bilingual-Sidecar · dsh(DeepSeek Harness)插件 — 浏览器半
+ * tcn · dsh(DeepSeek Harness)插件 — 浏览器半
  *
  * 在助手回复下方显示中文译文。纯显示:只读会话快照、只调翻译网关,不写会话、不碰模型输入。
  *
@@ -78,7 +78,7 @@ window.__ModuleLoader__.load({
     const { useEffect, useState } = React;
 
     const GATEWAY = String(window.__DSH_BSC_GATEWAY__ || "http://127.0.0.1:18080").replace(/\/$/, "");
-    const state = { policy: { ...U.DEFAULTS.policy }, display: { ...U.DEFAULTS.display }, form: U.DEFAULTS.form, version: -1, skip: U.applyPolicy(U.DEFAULTS.policy) };
+    const state = { policy: { ...U.DEFAULTS.policy }, display: { ...U.DEFAULTS.display }, form: U.DEFAULTS.form, version: null, skip: U.applyPolicy(U.DEFAULTS.policy) };
     let seq = 0;
     const log = (level, msg, fields) => {
       try { console[level === "warn" ? "warn" : "log"]("[bsc.dsh] " + msg, fields || ""); } catch {}
@@ -88,7 +88,7 @@ window.__ModuleLoader__.load({
     async function refreshConfig(reason) {
       try {
         const headers = {};
-        if (state.version >= 0) headers["If-None-Match"] = '"' + state.version + '"';
+        if (state.version !== null) headers["If-None-Match"] = '"' + state.version + '"';
         const r = await fetch(GATEWAY + "/config", { headers, signal: AbortSignal.timeout(3000) });
         if (r.status === 304) return;
         if (!r.ok) throw new Error("http " + r.status);
@@ -110,7 +110,7 @@ window.__ModuleLoader__.load({
         // YAML 把裸的 off 读成 false:两种写法都认
         const f = d.dsh_form || (d.dsh_form === false ? "off" : undefined);
         if (f === "card" || f === "button" || f === "both" || f === "off") state.form = f;
-        state.version = typeof j.version === "number" ? j.version : state.version;
+        state.version = j.version ?? state.version;
         log("info", "config.loaded", { gateway: GATEWAY, reason, version: state.version, form: state.form, ...state.display });
       } catch (e) {
         log("warn", "config.load_failed", { gateway: GATEWAY, reason, error: String(e && e.message || e) });

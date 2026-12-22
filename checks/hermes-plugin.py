@@ -5,7 +5,7 @@
 on_stream_end 在 observer 线程里立刻返回,翻译在后台线程完成后 ctx.post_card(带 session_key)。
 显示配置:mode=off 不发卡 / translate_code 决定代码块送不送 / max_chars 截断。
 真实 Hermes TUI 里的端到端效果由 checks/hermes-demo.sh 覆盖;两份 _bsc_kit.py 的一致性由 checks/kit-sync.py 断言。
-用法:.venv/bin/python checks/hermes-plugin.py
+用法:python3 checks/hermes-plugin.py
 """
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def main() -> int:
 	check("卡片 id = bsc-<rid>", ctx.cards and ctx.cards[0]["id"].startswith("bsc-hermes-text-"), str(ctx.cards[:1]))
 	check("批量接口:一段一趟里并发送出(不是每段一趟)", len(STATE["seen"]) == 1 and len(STATE["seen"][0]) == 2, str(STATE["seen"]))
 	reqs = [l for l in MEM.lines if "bilingual.translate.request" in l]
-	check("逐段记请求 ID(rid.1 / rid.2):./logs.sh rid <id>.N 要能从宿主侧查到", len(reqs) == 2 and "rid=hermes-text-1.1" in reqs[0] and "rid=hermes-text-1.2" in reqs[1], str(reqs))
+	check("逐段记请求 ID(rid.1 / rid.2):网关记录里按 rid 能查到每一段", len(reqs) == 2 and "rid=hermes-text-1.1" in reqs[0] and "rid=hermes-text-1.2" in reqs[1], str(reqs))
 	check("带 session_key 投递(否则 post_card 报 no_conversation)", bool(ctx.post_kwargs) and ctx.post_kwargs[0].get("session_key") == "sess-abc123", str(ctx.post_kwargs[:1]))
 	check("load_policy 取到了网关的策略", plugin.POLICY["min_words"] == 2 and plugin.DISPLAY["mode"] == "zh_only", f"{plugin.POLICY} {plugin.DISPLAY}")
 	for label, kw in (

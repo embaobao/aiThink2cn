@@ -1,9 +1,9 @@
-# Bilingual-Sidecar
+# tcn
 
 [English](README.en.md) · 中文
 
-零侵入的中英双语外挂套件:把 AI 回答里的英文**正文、思考过程、代码说明**翻译成中文,显示在**宿主自己的界面里**。
-不改发往模型的 Prompt / 参数 / 工具定义;**译文只进界面,不进对话历史**。**不配置任何翻译模型也能用。**
+零侵入的中英双语外挂套件:把 AI 编码助手回答里的英文**正文、思考过程、代码说明**翻译成中文,显示在**宿主自己的界面里**。
+不改发往模型的 Prompt / 参数 / 工具定义;**译文只进界面,不进对话历史,也不进模型上下文**。**不配置任何翻译模型也能用。**
 
 ```text
 • The build finished without errors, and all three checks passed.      ← 原文
@@ -14,163 +14,219 @@
 
 ## 七个宿主,一个翻译网关
 
-| 宿主 | 形态 | 译文在哪 | 安装 |
+六个适配器目录覆盖七个宿主。它们都只向同一个翻译网关(`tcn-gateway`)要配置、调翻译接口。
+
+| 宿主 | 机制 | 运行时 | 适配器 |
 |---|---|---|---|
-| **omp** | 原生插件 | 正文 / 思考块正下方,逐段内联 | `python3 scripts/install.py omp` |
-| **Hermes** | 原生插件 | 回答结束后一张译文卡片 | `python3 scripts/install.py hermes` |
-| **Codex** | `Stop` 钩子 | 回合结束后 `↳ Hook · 译文` | `python3 scripts/install.py codex` |
-| **Claude Code** | 官方插件(`Stop` 钩子) | 回答之后紧跟译文 | `python3 scripts/install.py claude` |
-| **DeepSeek Harness**(dsh) | 官方 Web 插件 | 回合尾部译文卡,或每条回复一个「译」按钮 | `python3 scripts/install.py dsh` |
-| **Orca**(macOS) | CDP 注入 | 页面消息下方译文卡片 | 带调试端口启动 Orca(不用装) |
-| **WorkBuddy** | CDP 注入 | 页面消息下方译文卡片 | 带调试端口启动 WorkBuddy(不用装) |
+| omp | 原生插件(`package.json` 的 `pi.extensions`,单文件 `index.ts`) | omp 内置 Bun | [`packages/omp-bilingual`](packages/omp-bilingual/README.md) |
+| Hermes Agent | 原生插件,回答后一张译文卡 | Python 3(标准库) | [`packages/hermes-bilingual`](packages/hermes-bilingual/README.md) |
+| Codex | `Stop` 钩子,回合结束后 `↳ Hook · 译文` | Python 3(标准库) | [`packages/codex-bilingual`](packages/codex-bilingual/README.md) |
+| Claude Code | 走宿主的插件机制,`Stop` 钩子把纯文本写 stdout | Python 3(标准库) | [`packages/claude-bilingual`](packages/claude-bilingual/README.md) |
+| DeepSeek Harness(dsh) | Web 插件(浏览器内,无需构建) | 浏览器 | [`packages/dsh-bilingual`](packages/dsh-bilingual/README.md) |
+| Orca | CDP 注入:`daemon.js` + 页面脚本 `inject.js` | Node ≥18 + 浏览器 | [`packages/orca-injector`](packages/orca-injector/README.md) |
+| WorkBuddy | 同上 | 同上 | 同上 |
 
-另外有一个可选的 **CLI 旁路代理**(`bsc-proxy`,:18081):给没有插件机制的 CLI 用,把 `OPENAI_BASE_URL` 指过去即可,OpenAI / Anthropic 双协议透明转发。
-
-### 能力矩阵
-
-| | omp | Hermes | Codex | Claude Code | dsh | Orca | WorkBuddy |
-|---|---|---|---|---|---|---|---|
-| 正文 | ✅ 逐段 | ✅ 整卡 | ✅ 整回合 | ✅ 整回合 | ✅ 整回合 | ✅ 逐元素 | ✅ 逐条 |
-| 思考 | ✅ | 需开 `stream_reasoning_deltas` | 加密,拿不到 | 未做 | ✅ | ✅ | 未核实 |
-| 显示模式 / 样式 | ✅ 全部 | `mode` | `mode` | `mode` | `dsh_form` | `mode`(手选优先) | `mode` |
-| 代码块送译开关 | ✅ | ✅ | ✅ | ✅ | ✅ | 恒不译(宿主渲染代码) | 恒不译 |
-| 链接可点 | ✅ URL / issue / 路径 | 原生 | 原生 | 原生 | 原生 | 卡片 ↔ 原文互跳 | 原生 |
-
-各宿主做不到的配置项会**静默忽略**,不会报错;细节见各适配器目录的 `README.md`。WorkBuddy 的页面选择器只对照应用包里的类名验证过,**还没在真实运行的 WorkBuddy 上核实**(没有则只出现工具条、没有译文卡,页面不会坏)。
+各适配器做不到的配置项会**静默忽略**,不会报错;细节与限制见各自的 `README.md`。
 
 ## 架构
 
-**微内核 + 可插拔适配器**:一个翻译网关是所有适配器的唯一入口;适配器只向网关要配置、调翻译接口。
-
 ```mermaid
 flowchart LR
-  C[(config.yaml)] -->|改了保存即生效| G
-  subgraph GW["translate-gateway :18080"]
-    G["/config 下发策略 + 显示 + 链接"]
-    T["/translate · /translate/batch"]
-    K["内核:候选链 + 缓存 + 守卫"]
-    M["/ui 管理界面 · /status · /search"]
-    T --> K
+  C[("config.json5")] --> GW
+  subgraph AD["宿主内的适配器(只认网关)"]
+    O["omp 原生插件"]
+    H["Hermes 原生插件"]
+    X["Codex Stop 钩子"]
+    L["Claude Code 插件"]
+    DS["dsh Web 插件"]
+    D["orca-injector daemon"] -->|CDP 注入| P["Orca / WorkBuddy 页面脚本"]
   end
-  O[omp 插件] --> T
-  H[Hermes 插件] -->|批量并发| T
-  X[Codex Stop 钩子] -->|批量并发| T
-  L[Claude Code 插件] -->|批量并发| T
-  DS[dsh Web 插件] -->|批量并发| T
-  D[daemon] -->|CDP 注入| P[Orca / WorkBuddy 页面]
+  B["浏览器"] --> UI
+  subgraph GW["tcn-gateway(Rust,:18080)"]
+    UI["/ui 管理界面"]
+    CFG["GET /config · PATCH /config"]
+    R["/status · /plugins · /records · /records/search"]
+    T["POST /translate · /translate/batch"]
+    RT["路由:策略判定 · 去重 · 缓存 · 背压"]
+    E1["自有模型(可选)"]
+    E2["回退模型(可选)"]
+    E3["免登录公共翻译"]
+    T --> RT
+    RT --> E1
+    E1 -->|未配置或失败| E2
+    E2 -->|未配置或失败| E3
+  end
+  O --> T
+  H --> T
+  X --> T
+  L --> T
+  DS --> T
   P --> T
-  S["bsc-proxy :18081(可选)"] --> K
-  U[没有插件的 CLI] --> S
-  B[浏览器] --> M
+  AD -.->|GET /config 没变则 304| CFG
+  UI --> CFG
+  UI --> R
+  UI --> T
 ```
 
-- **翻译候选链**:你配的模型 → 回退模型 → **免登录公共翻译**(微软 Edge / Google GTX,不需要密钥)。前两档留空就是零配置。
-- **技术片段遮罩**:送翻译前把代码块、行内代码、URL、`路径:行号`、`#issue` 换成占位符,译后还原并审计——机翻不会把可跳转的标记改坏。
+- **适配器只认网关。** 适配器不读配置文件,只做两件事:向 `GET /config` 要配置(带 `If-None-Match`,内容没变就是 304),向 `POST /translate`(或 `POST /translate/batch`)要译文。「什么该译、怎么显示、哪些链接可跳转」只在网关定义一次,所有宿主拿到同一份。网关地址默认 `http://127.0.0.1:18080`,环境变量 `BSC_GATEWAY_URL` 可改;页面注入 daemon 优先读 `TCN_GATEWAY_URL`。
+- **引擎链逐档降级**:自有模型 → 回退模型 → 免登录公共翻译(微软 Edge / Google GTX,不需要密钥)。前两档的 `base_url` 留空就是零配置;每一档的结局都记进返回值的 `attempts`。
+- **技术片段遮罩**:送翻译前把代码、路径、URL、`#issue` 这类标记换成占位符,译后还原并审计;守卫不过就换下一档,所以机翻不会把可跳转的标记改坏。
 - **零污染**:端到端检查专门断言译文不在发给模型的历史里、不在落盘的会话记录里。
-- 统一日志 + 请求 ID:`./logs.sh rid <id>` 看一条翻译请求从宿主到内核的全链路。
 
-设计思路借鉴 [`WhiteBr1ck/agy-powertools`](https://github.com/WhiteBr1ck/agy-powertools)(XML `<source_text>` 防指令劫持、输出侧校验、防污染缓存;免登录翻译引擎移植自该项目,MIT,见 `NOTICE`)。各宿主插件化可行性的摸底依据见 `docs/reviews/`。
+### 端点
 
-## 安装
+| 端点 | 作用 |
+|---|---|
+| `POST /translate` | 译一段:请求 `{ text, plugin?, rid? }`;译出回 `{ zh, cached, rid, engine, ms, attempts }`,不需要译回 `{ zh: null, skip }`,译不出回 `{ zh: null, miss }` |
+| `POST /translate/batch` | 译多段:请求 `{ texts, plugin?, rids? }`,回 `{ items }`,顺序保持 |
+| `GET /config` | 下发 `policy` / `display` / `links` / `inject` 四个插件契约块,加 `config`(密钥打码)、`registry`、`version`;响应带 ETag |
+| `PATCH /config` | 请求 `{ "set": { "display.mode": "zh_only" } }`:只接受注册表里的已知键,逐行写回 `config.json5` 并立即生效 |
+| `GET /status` | 概览:网关版本 / 运行时间 / 地址、配置版本与路径、插件统计、缓存条数、记录统计 |
+| `GET /plugins` · `PATCH /plugins/{name}` | 扫描插件目录里的 `tcn-plugin.json5` 清单;启停某个插件 |
+| `GET /records` · `GET /records/search` · `GET /records/text/{key}` | 翻译记录列表、检索、按缓存键取原文与译文 |
+| `GET /healthz` | `{ ok, protocol, version }` |
+| `/ui` | 管理界面(静态资源编进二进制) |
 
-依赖:Python ≥3.10、Node ≥18、`uv`。三步:
+请求不合法 400,超长 413,过载 429(带 `Retry-After`)。字段细节以 `docs/core-architecture.md` 与 `crates/tcn-gateway/src/http.rs` 为准。
+
+## 快速开始
+
+环境要求:
+
+- **Rust 工具链(stable)**:构建网关;workspace 是 edition 2024。
+- **Node ≥18 与 npm**:页面注入 daemon 和它的依赖(`ws`);`start.sh` 首跑自动 `npm install`。
+- **Python 3**:钩子型适配器(Hermes / Codex / Claude Code)与安装向导,只用标准库;CI 跑 3.10–3.13。
 
 ```bash
 git clone https://github.com/embaobao/aiThink2cn.git && cd aiThink2cn
-uv sync && npm install
-./start.sh                                          # 1. 翻译网关 :18080 + 页面注入 daemon
-python3 scripts/install.py                         # 2. 列出各助手的安装计划(还没动任何文件)
-python3 scripts/install.py --yes omp codex          #    确认后真的装(只装你用的)
+cargo build --release -p tcn-gateway          # 产物 target/release/tcn-gateway
+./start.sh                                    # 网关 :18080 + 页面注入 daemon(Ctrl+C 优雅退出)
 ```
 
-第 2 步的安装向导默认只打印计划,加 `--yes` 才写你的用户目录;改到的每个已有文件都先备份成 `.bsc-bak`,并且只增不删。`--uninstall` 卸载。
+网关起来后打开 <http://127.0.0.1:18080/ui>:概览、翻译、记录、插件、设置五个视图。然后把适配器装进你用的宿主:
 
-**管理界面**:网关跑起来后打开 <http://127.0.0.1:18080/ui> —— 看网关与各助手的安装状态、复制安装命令、调显示效果(右侧用真实译文实时预览)、检索译过的内容。不想开界面也行,所有设置都在 `config.yaml` 里。
+```bash
+python3 scripts/install.py                    # 列出各宿主的安装计划(默认 dry-run,不动任何文件)
+python3 scripts/install.py --yes omp codex    # 加 --yes 才真的装(只装你用的);--uninstall 卸载
+```
 
-**页面注入型宿主**(Orca / WorkBuddy)不用装插件,带调试端口启动即可,译文自动注入页面:
+安装向导改到的每个已有文件先备份成 `.bsc-bak`,只增不删。页面注入型宿主(Orca / WorkBuddy)不用装插件,带调试端口冷启动即可:
 
 ```bash
 open -a "Orca" --args --remote-debugging-port=9222
 WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy
 ```
 
-各宿主的细节与限制:[omp](packages/omp-bilingual/README.md) · [Hermes](packages/hermes-bilingual/README.md) · [Codex](packages/codex-bilingual/README.md) · [Claude Code](packages/claude-bilingual/README.md) · [DeepSeek Harness](packages/dsh-bilingual/README.md) · [Orca / WorkBuddy](packages/orca-injector/README.md)
+**零配置即可用**:默认配置里 `translator.base_url` 为空(不用模型),`translator.free` 为 `true`(最后一档免登录公共翻译开着),不需要任何密钥。前提是能访问 `edge.microsoft.com` 和 `translate.googleapis.com`。想要更好的译文,在 `config.json5` 的 `translator` 段填 `base_url` / `model` / `api_key`,会优先用你的模型。
 
-免登录翻译需要能访问 `edge.microsoft.com` 和 `translate.googleapis.com`(实测 2–3 秒出译文)。想要更好的译文,在 `config.yaml` 的 `translator` 段填 `base_url` / `model`,会优先用你的模型。
+## 配置(`config.json5`)
 
-## 配置(`config.yaml`)
-
-所有可配项都在根 `config.yaml`,**改了保存、下一回合生效**,不用重启任何东西(网关热重载;非法值退回默认,语法错误保留上一份可用配置)。omp / Hermes / Codex / Claude / dsh 适配器不读这个文件——它们只向网关要配置;页面注入的 daemon 只读自己的运行参数(网关地址、各宿主的 CDP 地址、轮询间隔、日志目录),翻译策略和显示设置同样向网关要。各宿主的刷新时机:omp 在回合开始、Hermes 在回合结束、Codex 与 Claude 每回合(钩子是新进程)、dsh 在页面加载时、Orca / WorkBuddy 由 daemon 比对版本后重注入;正在进行中的那一回合不变。管理界面里改的设置走的也是这条路:写回 `config.yaml`(保留你的注释),网关热重载。
-
-```yaml
-gateway: {host: 127.0.0.1, port: 18080}   # 网关监听地址
-
-policy:                 # 什么该译
-  min_chars: 6          #   只拦真正的碎片(OK / 2 / -)
-  min_words: 2          #   至少 2 个长单词才算一句英文
-  han_run: 4            #   连续 4 个汉字 = 已是中文
-  request_timeout_s: 8  #   适配器调网关的超时
-
-display:                # 怎么显示
-  mode: bilingual       #   bilingual | zh_only | "off"(必须加引号)
-  style: card           #   card | inline | compact
-  translate_code: false #   译代码块里独立的注释行(# / // / --);代码行逐字原样
-  translate_thinking: true
-  max_chars: 2000       #   单条译文的显示上限
-
-links:                  # 哪些链接可跳转(可插拔)
-  enabled: true
-  providers: [path, url, issue, jump]
-
-translator:             # 翻译后端;默认零配置
-  base_url: ""          #   你的 OpenAI 兼容模型;留空 = 不用模型
-  free: true            #   最后一档:免登录公共翻译
-```
-
-每一项的含义见 `config.yaml` 里的注释。
-
-## 日志与检索
+配置是仓库根的 `config.json5`(JSON5,可写注释;环境变量 `TCN_CONFIG` 可指向别的路径)。文件不存在时网关用内置默认值,所以不建文件也能跑。要改就先生成一份带注释的完整默认配置:
 
 ```bash
-./logs.sh tail                # 全部组件的日志
-./logs.sh errors              # 只看 warning / error
-./logs.sh rid <请求ID>        # 一条翻译请求的全链路
-./logs.sh search <关键词>      # 在译过的原文 / 译文里检索(原文、译文、中文关键词都能搜)
-./logs.sh omp                 # 只看 omp 插件的日志
+./target/release/tcn-gateway --write-defaults config.json5   # 每个键都带说明;文件已存在则拒绝覆盖
+./target/release/tcn-gateway --check                          # 只校验配置、不起服务;通过打印 config ok
 ```
 
-某段没出译文时,`./logs.sh rid <id>` 里 `translate.start` 行的 `skip` 字段直接写明原因(`short` / `already_zh` / `no_latin_words`)。
+| 段 | 管什么 | 默认要点 |
+|---|---|---|
+| `gateway` | 监听地址 | `127.0.0.1:18080`;改了要重启网关,并让适配器知道新地址 |
+| `display` | 怎么显示 | `mode: bilingual`(`zh_only` / `off`)、`style: card`(`inline` / `compact`)、`translate_code: false`、`translate_thinking: true`、`max_chars: 2000`、`dsh_form: card`(`button` / `both` / `off`,只对 dsh 生效) |
+| `policy` | 什么该译;只在网关定义一次 | `min_chars: 6`、`min_words: 2`、`han_run: 4`、`request_timeout_s: 8`、`max_chars: 8000` |
+| `links` | 译文卡片上哪些快速跳转可用 | `enabled: true`、`providers: ["jump"]` |
+| `inject` | 页面注入 daemon 的运行参数;它不读配置文件,只向网关要这一段 | `hosts`:Orca `http://127.0.0.1:9222`、WorkBuddy `http://127.0.0.1:9333`;`poll_interval_s: 2`;`log.dir: "logs"` |
+| `scheduler` | 并发、队列、防抖、在途去重 | `max_concurrency: 8`、`queue_max: 256`、`debounce_ms: 400`、`single_flight: true` |
+| `translator` | 引擎链与缓存 | 自有模型与回退模型的 `base_url` 为空;`free: true`;缓存 `data/translate-cache.db`,保留 30 天 |
+| `records` | 翻译记录 | 目录 `records/`,`level: "info"`,单文件 10 MiB,保留 3 份 |
 
-## 开发与测试
+每个键的说明在注册表 `crates/tcn-gateway/src/registry.rs`;`--write-defaults` 生成的文件里就是这些注释。
 
-测试分三层,全部是仓库里的脚本(没有 pytest):
+**怎么生效:**
+
+- **管理界面的「设置」页**(走 `PATCH /config`):改了立即生效,并逐行写回 `config.json5`,保留你的注释;非法值回 400,写盘前先确认改完还能解析。设置页的控件按 `/config` 里的 `registry` 自动生成(八个分组:网关 / 显示 / 快速跳转 / 页面注入 / 翻译策略 / 调度 / 翻译引擎 / 记录),密钥项打码成 `***`,`inject.hosts` 只在文件里改。保存要求 `config.json5` 已存在(没有文件回 400 `config file not found`)。
+- **手改 `config.json5`**:重启网关后生效。网关只在启动时读文件,没有文件监听;监听地址、缓存库路径、记录目录本来就要重启才换。
+- 两种情况适配器都不用重装:它们每次要用配置时带 `If-None-Match` 向 `GET /config` 要,`version`(配置内容哈希)变了才拿新值;页面注入 daemon 每 5 秒心跳比对一次,变了就重注入页面。
+- 非法的枚举值退回默认,语法错误时网关启动失败并报出行号;`--check` 把这两类问题都报出来。
+
+## 记录与检索
+
+每次翻译(译出 / 跳过 / 失败)追加一条记录到 `records/records.jsonl`(`records.dir` 可配)。记录只存元数据:时间、`rid`、插件、引擎、耗时、是否命中缓存、每一档的结局、跳过原因。**原文与译文在缓存库**(`data/translate-cache.db`),记录用 `cache_key` 指过去;跳过 / 失败的条目额外留原文前 120 个字符。
 
 ```bash
-checks/all.sh              # 离线:单元 / 契约 / 集成 / 安装向导(12 个检查,CI 跑的就是它)
-checks/omp-demo.sh         # 端到端:真实 omp TUI + 真实翻译(联网,不花模型额度)
-checks/omp-display.sh      # 端到端:六组显示 / 链接配置在真实 omp 里的渲染
-checks/hermes-demo.sh      # 端到端:真实 Hermes TUI(首次在 .work 的沙箱里复制运行时,约 1.4G)
-checks/codex-demo.sh       # 端到端:真实 Codex TUI(隔离的 CODEX_HOME)
-checks/dsh-demo.sh         # 端到端:真实 dsh Web + 假模型 + 真实翻译(隔离的 DSH_HOME)
-checks/ui-browser.js        # 端到端:管理界面在真实 Chrome 里的三个视图
+curl -s 'http://127.0.0.1:18080/records?limit=50&with_text=1'   # 最近 50 条(上限 500),附原文与译文
+curl -s 'http://127.0.0.1:18080/records?plugin=orca'            # 按插件筛选
+curl -s 'http://127.0.0.1:18080/records/search?q=build'         # 在原文 / 译文 / rid / 插件 / 引擎里检索,新的在前
 ```
 
-端到端检查用隔离的配置目录(`PI_CODING_AGENT_DIR`、`HERMES_HOME`、`CODEX_HOME`、`DSH_HOME`),**不碰你的 `~/.omp` / `~/.hermes` / `~/.codex` / `~/.dsh`**,也不调用任何真实模型(用本地假上游)。`omp install` 是例外:它的登记位置固定在 `~/.omp/plugins/`,所以那一步由你来做(`python3 scripts/install.py omp`)。
+管理界面的「记录」视图是同一份数据:搜索框、按插件筛选、条数。「概览」看最近 100 条的统计(译文数、缓存命中率、P50 / P95 耗时)与最近一条;「翻译」视图可以试译一句,并看引擎链每一档的结局。
 
-架构、代码约定、宿主契约与排查纪律见 [`AGENTS.md`](AGENTS.md);提 PR 前请读 [`CONTRIBUTING.md`](CONTRIBUTING.md)。
+## 开发与检查
+
+`checks/all.sh` 是全部离线自检:不联网、不需要真实宿主,本地与 CI 共用。
+
+```bash
+checks/all.sh          # 全部;通过打印 ALL CHECKS PASSED
+checks/all.sh --fast   # 只跑不需要 Chrome 的
+```
+
+它跑:`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`;`checks/kit-sync.py`(三份 `_bsc_kit.py` 逐字节相同)及其 `--selftest`;`checks/dsh-demo/kit-test.js`(dsh 插件的纯函数:切段 / 预筛 / 截断);`checks/codex-hook.py`、`checks/claude-hook.py`、`checks/hermes-plugin.py`(钩子与插件契约,假网关);`checks/install-wizard.py`(安装向导:装 → 幂等 → 卸载,沙箱 HOME);`checks/omp-links.py`(需要 PATH 里有 bun,没有则跳过);`checks/orca-mockcdp.js`(daemon:假 CDP + 假网关);`checks/inject-sel.py` 与 `checks/orca-browser.js`(真实 Chrome 里的页面脚本与选择器,`--fast` 不跑)。
+
+端到端检查驱动真实宿主:联网,但模型是本地假上游(不花模型额度),配置目录隔离在 `.work/` 下,不碰你自己的 `~/.omp`、`~/.hermes`、`~/.codex`、`~/.dsh`:
+
+| 脚本 | 验证什么 | 需要 |
+|---|---|---|
+| `checks/omp-demo.sh` | 真实 omp TUI:译文出现、代码块原样、译文没进模型历史 | omp、tmux |
+| `checks/omp-display.sh` | 显示 / 链接配置在真实 omp 里的渲染;断言在 `checks/omp-display-assert.py` | omp、tmux;要先过 `omp-demo.sh` |
+| `checks/codex-demo.sh` | 真实 Codex TUI(隔离的 `CODEX_HOME`):`↳ Hook · 译文`、译文没进历史也没进落盘会话 | codex、tmux |
+| `checks/hermes-demo.sh` | 真实 Hermes TUI(隔离的 `HERMES_HOME`):译文卡片出现;首次在沙箱里复制运行时(约 1.4 GB) | hermes、tmux |
+| `checks/dsh-demo.sh` | 隔离的 `DSH_HOME` + 假模型 + 真实浏览器里译文卡出现 | dsh、Google Chrome、node ≥22 |
+| `checks/ui-rust.js` | 管理界面在真实 headless Chrome + 真实网关里点遍各视图与设置页 | Chrome(`CHROME` 可指定路径) |
+
+它们经 `checks/lib.sh` 的 `start_gateway` 起 release 构建的网关(`TCN_GATEWAY` 可换成别的二进制)。
+
+CI(`.github/workflows/checks.yml`)三个作业:`rust`(stable:fmt / clippy / test)、`python`(3.10–3.13:适配器钩子检查)、`node`(18 / 20 / 22:语法检查、dsh 纯函数、mock CDP、真实 Chrome 里的页面脚本与选择器)。端到端依赖本机宿主,不进 CI。
+
+## 目录结构
+
+```text
+aiThink2cn/
+├── Cargo.toml · Cargo.lock     # Rust workspace,成员只有 crates/tcn-gateway
+├── package.json                # npm workspaces:packages/orca-injector、packages/omp-bilingual
+├── start.sh                    # 起网关 + 页面注入 daemon
+├── config.json5                # 运行时配置(不入库;--write-defaults 生成)
+├── crates/tcn-gateway/         # 翻译网关(Rust)
+│   ├── src/                    # http.rs 端点 · config.rs 配置 · registry.rs 配置项注册表 · policy.rs 该不该译
+│   │                           # router.rs 路由 / 去重 / 背压 · engine/ 引擎链 · mask.rs 遮罩 · guard.rs 守卫
+│   │                           # cache.rs SQLite 缓存 · records.rs JSONL 记录 · plugins.rs + manifest.rs 插件清单
+│   ├── tests/                  # 集成测试:协议契约、CLI、缓存键、各模块
+│   └── ui/                     # 管理界面:index.html · ui.css · ui.js · nav.js(编进二进制)
+├── packages/                   # 六个适配器目录(见上表)
+├── checks/                     # 离线自检与端到端检查
+├── scripts/install.py          # 安装向导
+└── docs/                       # 架构、运行架构、界面规格
+```
+
+运行时还会生成 `data/`(缓存库)、`records/`(记录)、`logs/`(daemon 日志),三者与 `config.json5` 一样不入库。
 
 ## 已知限制
 
-- **机翻质量是公共翻译的水平**,比本地大模型粗。想要更好的译文,在 `config.yaml` 配自己的模型。
-- Hermes 是**一张整卡**(不能逐段穿插);Codex 只在**整回合结束时**触发、思考内容拿不到;Hermes 的思考默认不译。
-- omp 的正文渲染器默认关闭,插件会在内存里打开(不落盘);你在 omp 设置里显式关过就以你为准。
-- Orca 端依赖 CDP 注入:Orca 要带 `--remote-debugging-port=9222` 冷启动,且页面结构变了可能要调整选择器。
-- 免登录翻译依赖公共接口的可用性;接口不通时自动尝试下一个通道,都失败就静默不显示译文(不缓存失败结果)。
+- 机翻质量是公共翻译的水平;想要更好的译文,在 `translator` 段配自己的模型。
+- Hermes 是**一张整卡**,不逐段穿插;Codex 与 Claude Code 只在**整回合结束时**触发、只译最后一条回答;Codex 的思考内容是加密的,拿不到。
+- Orca / WorkBuddy 依赖 CDP 注入:要带调试端口冷启动;WorkBuddy 的页面选择器没有在真实页面上核实过。
+- 免登录翻译依赖公共接口的可用性;全部通道都失败时网关回 `{ zh: null, miss }`,插件不显示译文、不重试。
+
+## 延伸阅读
+
+- [`AGENTS.md`](AGENTS.md):仓库指南——架构、代码约定、宿主契约。
+- [`docs/core-architecture.md`](docs/core-architecture.md):核心架构与协议(端点、请求 / 返回语义、路由、引擎链、记录)。
+- [`docs/architecture-runtime.md`](docs/architecture-runtime.md):运行架构——配置、插件生命周期、闭环。
+- [`docs/ui-spec-magpie.md`](docs/ui-spec-magpie.md):管理界面的界面规格。
+- [`PRODUCT.md`](PRODUCT.md):产品定位与原则。
 
 ## 社区
 
 参与前请读 [行为准则](CODE_OF_CONDUCT.md)(Contributor Covenant 2.1);安全问题请走[私密报告通道](SECURITY.md),不要开公开 issue。
 
-## License
+## 许可证
 
-[MIT](LICENSE)。免登录翻译引擎移植自 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)(MIT),归属见 [NOTICE](NOTICE)。
+[MIT](LICENSE)。免登录翻译通道移植自 [WhiteBr1ck/agy-powertools](https://github.com/WhiteBr1ck/agy-powertools)(MIT);管理界面的外壳与导航动效移植自 [yetone/magpie](https://github.com/yetone/magpie)(MIT)。归属与原始许可全文见 [NOTICE](NOTICE)。

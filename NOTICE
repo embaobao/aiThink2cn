@@ -3,10 +3,16 @@
 本仓库按 MIT License 发布(见 LICENSE)。以下文件包含从第三方项目移植的代码,
 其原始版权声明与许可在此保留:
 
-## packages/translator-core/src/bsc_translator/free.py
+## crates/tcn-gateway/src/engine/free.rs、crates/tcn-gateway/src/mask.rs
 
-免登录翻译引擎(技术片段遮罩、通道轮询、占位符完整性审计)移植自
-**agy-powertools** —— https://github.com/WhiteBr1ck/agy-powertools 的 `lib/translator.mjs`。
+免登录公共翻译(技术片段遮罩、微软 Edge / Google GTX 两个通道的请求与轮询、通道粘性、
+占位符完整性审计)移植自 **agy-powertools** —— https://github.com/WhiteBr1ck/agy-powertools
+的 `lib/translator.mjs`(`translateMicrosoftEdge` / `translateGoogleGtx`、
+`maskTechnicalMarkdown` / `unmaskTechnicalMarkdown` / `shouldSkipTranslation`,
+以及 `createThinkingTranslator` 里的通道选择与粘性逻辑)。Rust 版逐行对照本仓库此前的
+Python 移植 `free.py`:请求格式逐字段对照 `_edge` / `_google_gtx`,遮罩对照 `_mask` / `mask` /
+`unmask` / `should_skip` / `_is_target_language`;Python `re` 的 look-around 与反向引用由
+fancy-regex 承载,`re.ASCII` 语义用显式 ASCII 字符类与边界 look-around 还原。
 
     MIT License
 
@@ -30,8 +36,46 @@
     OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
     SOFTWARE.
 
-与上游的差异(有意扩展,见 `checks/free-port.py` 的「对上游的有意扩展」断言):
+与上游的差异:
 
-- 只移植不需要密钥的两个通道(微软 Edge、Google GTX);上游的 Google HTML 通道内嵌了作者的第三方 API 密钥,不移植。
+- 只移植不需要密钥的两个通道(微软 Edge、Google GTX);上游的 Google HTML 通道内嵌了作者的私有 API key,不移植。
+- 目标语言固定简体中文(Edge `zh-Hans`、Google `zh-CN`)。
 - 遮罩多保护两类「可跳转」的技术标记:`路径:行号` / `路径#L行号`,以及 issue 引用 `#42`。
-- 通道粘性与失败重试的参数按本项目的超时预算调整。
+- 通道粘性(10 分钟)与非末位通道的短超时(4.5 秒)按本项目的超时预算设定。
+- 移植没走样的证据:`crates/tcn-gateway/tests/mask_golden.rs`,期望值来自上游实测(`crates/tcn-gateway/tests/fixtures/mask-golden.jsonl`)。
+
+## crates/tcn-gateway/ui/{ui.css,nav.js,ui.js,index.html}
+
+管理界面的外壳(侧栏、顶栏、正文区)、通用组件(列表容器、行、按钮、输入框、开关、分段控件、图标按钮)
+与导航动效(选中形状的弹簧、侧栏拖宽、侧栏与顶栏两种布局的换位)参照并复刻自
+**yetone/magpie** —— https://github.com/yetone/magpie 的 `internal/gui/assets/`
+(`app.css`、`app.js` 的 navTop* / sideDrag / layoutNav / fitTop / navMorph 各段、`plugins/library/library.css` 的开关)。
+
+    MIT License
+
+    Copyright (c) 2026 yetone
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+与上游的差异(有意裁剪):
+
+- 只取浅色主题;深色、壁纸、缩放设置、Wails 桌面壳、i18n、触屏与手机导航的分支都不要。
+- 不抄 magpie 的文案、图标、logo;品牌是若山标识 + `tcn`,内容是翻译网关的五个工作区。
+- 分组子列表(`.nav-hl`)、侧栏覆盖滚动条(`sidebars.js`)、页面排序(`navorder.js` / `navpages.js`)不移植。
+- 译文卡(原文一行 + 译文一行 + 左侧竖线)、读数卡、插件线路、记录流水是本项目自己的版式,只用上面的组件拼。

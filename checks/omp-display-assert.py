@@ -2,7 +2,7 @@
 """checks/omp-display-assert.py — omp 显示配置 / 快速跳转的断言(与 checks/omp-display.sh 配套)。
 
 shell 里不内嵌 Python(引号一多就坏):这里一个用例一个函数,退出码 0/1,打印 PASS / FAIL。
-用法:omp-display-assert.py <用例> <标签> <capture.txt> <capture.ansi> <config.yaml>
+用法:omp-display-assert.py <用例> <标签> <capture.txt> <capture.ansi>
 """
 from __future__ import annotations
 

@@ -25,7 +25,8 @@ body:
         - 该不该译的策略(policy)
         - 快速跳转扩展(links)
         - 新的宿主适配器
-        - 翻译网关 / 内核
+        - 翻译网关(tcn-gateway)
+        - 管理界面(/ui)
         - 文档 / 安装体验
   - type: checkboxes
     id: help

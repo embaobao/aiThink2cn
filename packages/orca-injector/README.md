@@ -1,6 +1,6 @@
 # orca-injector · CDP 注入器(Orca / WorkBuddy)
 
-把中文译文直接显示在宿主自己的聊天界面里。`daemon.js` 逐个轮询各宿主的 CDP 端点,把页面脚本 `inject.js` 注入聊天页并保活;`inject.js` 按 daemon 下发的宿主名选 DOM 锚点,向翻译网关(`bsc-gateway`,默认 `http://127.0.0.1:18080`)要策略、调 `/translate`。翻译策略与显示设置不在这里配:全部由网关 `GET /config` 下发。
+把中文译文直接显示在宿主自己的聊天界面里。`daemon.js` 逐个轮询各宿主的 CDP 端点,把页面脚本 `inject.js` 注入聊天页并保活;`inject.js` 按 daemon 下发的宿主名选 DOM 锚点,向翻译网关 `tcn-gateway`(默认 `http://127.0.0.1:18080`)要配置、调 `/translate`。翻译策略、显示设置和 daemon 自己的运行参数都不在这里配:全部由网关 `GET /config` 下发。
 
 Orca 与 WorkBuddy 的插件系统都做不到消息级 UI,所以两者走同一条 CDP 注入路径。
 
@@ -14,20 +14,23 @@ WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy   # 完全退出 WorkBudd
 
 宿主起来后 daemon 下一轮轮询(默认 2 秒)自动注入,页面右下角出现工具条即生效。两个宿主可以只开一个。
 
-## 配置(`config.yaml`)
+## 配置(来自网关)
 
-daemon 只读自己的运行参数:网关地址(`gateway`)、CDP 端点(`inject.hosts`)、轮询间隔(`orca.poll_interval_s`)、日志目录(`log`)。
+daemon 不读配置文件。它唯一需要从外部知道的是网关地址:环境变量 `TCN_GATEWAY_URL`(兼容旧名 `BSC_GATEWAY_URL`),默认 `http://127.0.0.1:18080`。其余运行参数——CDP 端点(`inject.hosts`)、轮询间隔(`inject.poll_interval_s`)、日志目录(`inject.log`)——都向网关 `GET /config` 的 `inject` 段要。网关只在启动时和管理界面改配置时重新加载:轮询间隔与日志设置在设置页改,立即生效;`inject.hosts` 只能改文件(仓库根 `config.json5`,不存在时用 `./target/release/tcn-gateway --write-defaults config.json5` 生成),改完要重启网关。网关重新加载后,daemon 在下一轮心跳(5 秒)拿到新值,不用重启 daemon。`inject.log.dir` 相对配置文件所在目录解析,经 `/config` 下发时已是绝对路径:
 
-```yaml
+```json5
 inject:
-  hosts:
-    - {name: orca,      cdp_url: http://127.0.0.1:9222, url_match: "."}
-    - {name: workbuddy, cdp_url: http://127.0.0.1:9333, url_match: "."}
+  hosts: [
+    { name: "orca", cdp_url: "http://127.0.0.1:9222", url_match: "." },
+    { name: "workbuddy", cdp_url: "http://127.0.0.1:9333", url_match: "." },
+  ],
+  poll_interval_s: 2,
+  log: { dir: "logs", level: "info", max_bytes: 2000000, backup_count: 5 },
 ```
 
 每一项是一个 CDP 端点加一条认领规则。daemon 逐个端点轮询 `/json`,`type` 为 `page` 且 `url` 命中 `url_match`(正则)的 target 被注入,并带上 `host: name`。同一个端点配了多个宿主时按 `hosts` 的顺序,先命中的认领。
 
-- 没配 `inject.hosts` 时用默认清单:Orca 的端点跟随旧的 `orca.cdp_url`(只配了 `orca.cdp_url` 的单目标配置照常可用),WorkBuddy 走 `http://127.0.0.1:9333`。
+- 网关不在时 daemon 用内置的默认清单继续轮询(Orca `http://127.0.0.1:9222`、WorkBuddy `http://127.0.0.1:9333`),网关回来后自动换成网关下发的清单。
 - `name` 必须是 `inject.js` 认识的宿主名(`orca` / `workbuddy`)。写错时页面按 Orca 的锚点扫描,日志里会有一条 `page.host.unknown`。
 - 正则写错、或缺 `name` / `cdp_url` 的那一项会被跳过,并在 daemon 日志里说明。
 
@@ -51,7 +54,7 @@ DOM 锚点来自 app.asar 1.4.312 的 renderer bundle,已在真实页面上验�
 
 - **WorkBuddy 里没出译文时按顺序排查**:
   1. 调试端口开了没有:`curl -s http://127.0.0.1:9333/json/version`。不通说明 WorkBuddy 没有带着环境变量冷启动。
-  2. daemon 认领了没有:`./logs.sh tail` 里找 `target <id> <url> host=workbuddy`。没有这一行说明没有 target 的 `url` 命中 `url_match`,用 `curl -s http://127.0.0.1:9333/json` 列出的实际 url 来改规则。
+  2. daemon 认领了没有:`logs/daemon.log` 里找 `target <id> <url> host=workbuddy`。没有这一行说明没有 target 的 `url` 命中 `url_match`,用 `curl -s http://127.0.0.1:9333/json` 列出的实际 url 来改规则。
   3. 认领了、右下角有工具条、但没有译文卡:选择器与真实 DOM 不符。在 WorkBuddy 里打开 DevTools 查消息容器的 class,改 `inject.js` 的 `HOSTS.workbuddy`。保存即热重载,不用重启 daemon。
 
 ## 能力
@@ -73,4 +76,4 @@ DOM 锚点来自 app.asar 1.4.312 的 renderer bundle,已在真实页面上验�
 
 - `node checks/orca-mockcdp.js`:daemon 的行为(假 CDP + 假网关)。
 - `node checks/orca-browser.js`:`inject.js` 在真实 headless Chrome 里的行为(按 Orca 锚点搭的测试页)。
-- `.venv/bin/python checks/inject-sel.py`:多宿主路由(`inject.hosts` 的 `url_match` → `host`)与 WorkBuddy 选择器表。WorkBuddy 那一页是按类名搭的假页面,只能证明选择器表的逻辑,不能证明它匹配 WorkBuddy 的真实 DOM。
+- `python3 checks/inject-sel.py`:多宿主路由(`inject.hosts` 的 `url_match` → `host`)与 WorkBuddy 选择器表。WorkBuddy 那一页是按类名搭的假页面,只能证明选择器表的逻辑,不能证明它匹配 WorkBuddy 的真实 DOM。

@@ -8,11 +8,10 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-PY="$ROOT/.venv/bin/python"
+. "$ROOT/checks/lib.sh"  # start_gateway / stop_gateway:Rust 网关
 HERMES="${BSC_HERMES:-$(command -v hermes || true)}"
 command -v tmux >/dev/null || { echo "tmux not found: brew install tmux"; exit 2; }
 [ -n "$HERMES" ] || { echo "hermes not found in PATH (set BSC_HERMES)"; exit 2; }
-[ -x "$PY" ] || { echo "missing $PY: run uv sync"; exit 2; }
 
 HOME_DIR="${BSC_HERMES_HOME:-$ROOT/.work/hermes-demo/home}"
 OUT="$ROOT/.work/hermes-demo"
@@ -25,8 +24,8 @@ rm -f "$OUT"/*.log "$OUT"/requests.log 2>/dev/null || true
 cleanup() {
 	tmux kill-session -t "$SESSION" 2>/dev/null || true
 	tmux kill-session -t "$SESSION-grant" 2>/dev/null || true
-	for p in ${KERNEL_PID:-} ${UPSTREAM_PID:-}; do kill "$p" 2>/dev/null || true; done
-	for port in "$KPORT" "$UPORT"; do for p in $(lsof -nP -t -iTCP:$port -sTCP:LISTEN 2>/dev/null); do kill "$p" 2>/dev/null || true; done; done
+	for p in ${UPSTREAM_PID:-}; do kill "$p" 2>/dev/null || true; done
+	for p in $(lsof -nP -t -iTCP:$UPORT -sTCP:LISTEN 2>/dev/null); do kill "$p" 2>/dev/null || true; done
 	# Hermes 的 gateway 是 TUI 另起的子进程,TUI 退出后它还会 idle 一会儿;不清掉,下一次运行会因「已有 gateway」拒绝启动。
 	# 只认沙箱 home 起的那个(按命令行形态 + 不属于用户自己的 supervised gateway)。绝不用 `hermes gateway stop`:
 	# HERMES_HOME 隔离不了 gateway 的控制通道,那条命令看到的是用户真实的 gateway。
@@ -35,16 +34,13 @@ cleanup() {
 trap cleanup EXIT
 
 # ---- 假上游(OpenAI 兼容,固定英文回复;与 omp-demo.sh 共用同一份源码,用环境变量错开端口和日志)与翻译内核 ----
-BSC_FAKE_UPSTREAM_PORT="$UPORT" BSC_REQUESTS_LOG="$OUT/requests.log" "$PY" checks/omp-demo/fake-upstream.py >"$OUT/upstream.log" 2>&1 &
+BSC_FAKE_UPSTREAM_PORT="$UPORT" BSC_REQUESTS_LOG="$OUT/requests.log" python3 checks/omp-demo/fake-upstream.py >"$OUT/upstream.log" 2>&1 &
 UPSTREAM_PID=$!
-sed -e "/^gateway:/,/^policy:/ s/^  port: .*/  port: $KPORT/" -e "s#^  cache_path: .*#  cache_path: $OUT/cache.db#" config.yaml >"$OUT/config-kernel.yaml"
-BSC_CONFIG="$OUT/config-kernel.yaml" "$PY" -m bsc_gateway.server >"$OUT/kernel.log" 2>&1 &
-KERNEL_PID=$!
+start_gateway "$OUT" "$KPORT" || exit 1
 for _ in $(seq 1 60); do
-	curl -sf -m 1 "http://127.0.0.1:$KPORT/healthz" >/dev/null 2>&1 && curl -sf -m 1 "http://127.0.0.1:$UPORT/v1/models" >/dev/null 2>&1 && break
+	curl -sf -m 1 "http://127.0.0.1:$UPORT/v1/models" >/dev/null 2>&1 && break
 	sleep 0.25
 done
-curl -sf -m 1 "http://127.0.0.1:$KPORT/healthz" >/dev/null || { echo "[FAIL] 内核没起来(见 $OUT/kernel.log)"; exit 1; }
 
 # ---- 沙箱:首次准备运行时,启用插件并授予能力(都只写沙箱 home) ----
 if [[ ! -f "$HOME_DIR/config.yaml" ]]; then
@@ -71,7 +67,7 @@ fi
 grep -q 'conversation.cards' "$HOME_DIR/config.yaml" || { echo "[FAIL] 沙箱里没授予 conversation.cards(见 $HOME_DIR/config.yaml)"; exit 1; }
 # 沙箱的模型端点:指向假上游(沙箱配置原本没有 model 段)
 if ! grep -q '^providers:' "$HOME_DIR/config.yaml"; then
-	"$PY" - "$HOME_DIR/config.yaml" "$UPORT" <<'EOF'
+	python3 - "$HOME_DIR/config.yaml" "$UPORT" <<'EOF'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
 block = f"""model:
@@ -116,7 +112,7 @@ echo "===== plugin log (this run) ====="; grep 'bilingual' "$AGENT" | tail -10 |
 fail=0
 check() { # check <描述> <python 代码> <参数...>:用 python 跑断言,按退出码判定
 	local desc="$1" code="$2"; shift 2
-	if "$PY" -c "$code" "$@" >/dev/null 2>&1; then echo "[PASS] $desc"; else echo "[FAIL] $desc"; fail=1; fi
+	if python3 -c "$code" "$@" >/dev/null 2>&1; then echo "[PASS] $desc"; else echo "[FAIL] $desc"; fail=1; fi
 }
 check "卡片投递成功(post_card ok=True)" 'import sys; t=open(sys.argv[1]).read(); sys.exit(not ("bilingual.card.posted" in t and "ok=True" in t))' "$AGENT"
 check "插件确实在本次运行里触发了钩子(有 translate.request)" 'import sys; sys.exit("bilingual.translate.request" not in open(sys.argv[1]).read())' "$AGENT"

@@ -5,33 +5,23 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-PY="$ROOT/.venv/bin/python"
+. "$ROOT/checks/lib.sh"  # start_gateway / stop_gateway:Rust 网关
 command -v omp >/dev/null || { echo "omp not found in PATH (set BSC_OMP)"; exit 2; }
 command -v tmux >/dev/null || { echo "tmux not found: brew install tmux"; exit 2; }
-[ -x "$PY" ] || { echo "missing $PY: run uv sync"; exit 2; }
 STEPS="${1:-wait:8,key:Escape,wait:1,type:hi,key:Enter,wait:22,capture:1,wait:2,type:and_now_check_the_browser,key:Enter,wait:24,capture:2}"
 OUT="$ROOT/.work/omp-demo"
 mkdir -p "$OUT"
 rm -f "$OUT/requests.log"
 PORT="${BSC_KERNEL_PORT:-18085}"
 
-# 翻译网关(微内核):仓库默认配置(零配置 = 免登录翻译),只换 gateway 段的端口和缓存位置,避免和 ./start.sh 的 18080 抢
-sed -e "/^gateway:/,/^policy:/ s/^  port: .*/  port: $PORT/" -e "s#^  cache_path: .*#  cache_path: $OUT/cache.db#" config.yaml >"$OUT/config-check.yaml"
-BSC_CONFIG="$OUT/config-check.yaml" "$PY" -m bsc_gateway.server >"$OUT/kernel.log" 2>&1 &
-KERNEL=$!
 cleanup() {
-	kill "$KERNEL" 2>/dev/null || true
-	wait "$KERNEL" 2>/dev/null || true
 	tmux kill-session -t bsc-omp-demo 2>/dev/null || true
 }
 trap cleanup EXIT
-for _ in $(seq 1 50); do
-	curl -sf -m 1 "http://127.0.0.1:$PORT/healthz" >/dev/null 2>&1 && break
-	sleep 0.2
-done
-curl -sf -m 1 "http://127.0.0.1:$PORT/healthz" >/dev/null || { echo "FAIL kernel did not start (see $OUT/kernel.log)"; exit 1; }
+# 翻译网关(Rust):网关默认配置(零配置 = 免登录翻译),只换端口和缓存位置,避免和 ./start.sh 的 18080 抢
+start_gateway "$OUT" "$PORT" || exit 1
 
-BSC_KERNEL_PORT="$PORT" "$PY" checks/omp-demo/demo.py "$STEPS" >"$OUT/run.log" 2>&1 || { echo "FAIL demo driver exited non-zero"; tail -20 "$OUT/run.log"; exit 1; }
+BSC_KERNEL_PORT="$PORT" python3 checks/omp-demo/demo.py "$STEPS" >"$OUT/run.log" 2>&1 || { echo "FAIL demo driver exited non-zero"; tail -20 "$OUT/run.log"; exit 1; }
 cat "$OUT/run.log"
 
 # ---- 断言 ----
@@ -40,7 +30,7 @@ check() { # check <描述> <python 表达式文件路径>...:用 python 跑断�
 	# 不能写 "$2":那只会按命令名解析出 PATH 上的外部命令(本机有 ~/.local/bin/q),断言形同虚设
 	local desc="$1" code="$2"
 	shift 2
-	if "$PY" -c "$code" "$@" >/dev/null 2>&1; then echo "[PASS] $desc"; else echo "[FAIL] $desc"; fail=1; fi
+	if python3 -c "$code" "$@" >/dev/null 2>&1; then echo "[PASS] $desc"; else echo "[FAIL] $desc"; fail=1; fi
 }
 # 正文译文是引用块(终端里显示为 ▏ [译] …);思考译文行是 │ 译 …
 check "正文段落下出现 [译] 译文" 'import sys; t=open(sys.argv[1]).read(); sys.exit(not any("[译]" in l and any("\u4e00"<=c<="\u9fff" for c in l) for l in t.splitlines()))' "$OUT/capture-1.txt"
@@ -50,7 +40,7 @@ check "译文未进入发给模型的历史(助手消息里无汉字)" 'import j
 check "至少两轮对话都发了请求" 'import json,sys; sys.exit(sum(1 for l in open(sys.argv[1]))<2)' "$OUT/requests.log"
 check "扩展加载无报错(omp stderr 无 Failed to load)" 'import sys; t=open(sys.argv[1]).read() if __import__("os").path.exists(sys.argv[1]) else ""; sys.exit("Failed to load" in t or "error" in t.lower())' "$OUT/omp.err"
 # 日志:扩展走 omp 官方通道 pi.logger(JSON 行,~/.omp/logs/omp.<日期>.<pid>.log),消息带 bsc. 前缀
-OMP_LOG="$("$PY" -c '
+OMP_LOG="$(python3 -c '
 import glob, os, sys
 pids = open(sys.argv[1]).read().split()
 logs = [p for p in glob.glob(os.path.expanduser("~/.omp/logs/omp.*.log")) if any(p.endswith(f".{pid}.log") for pid in pids)]

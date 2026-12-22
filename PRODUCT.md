@@ -32,8 +32,8 @@ tcn 是一个**翻译核心加插件平台**。核心只做一件事：把英文
 
 ## Operating Context
 
-- 运行在本机：一个常驻的翻译网关（HTTP），各助手里的插件连它取配置、发翻译。
-- 三种使用方式并存，操作同一套数据：**CLI**（安装向导、日志、检索）、**管理界面**（浏览器里的网页）、**agent + skill**（用户在对话里说一句话，agent 读 skill 完成）。
+- 运行在本机：一个常驻的翻译网关（Rust 二进制 `tcn-gateway`，HTTP），各助手里的插件连它取配置、发翻译；Orca、WorkBuddy 经页面注入 daemon 接入。
+- 三种使用方式并存，操作同一套数据：**CLI**（安装向导 `python3 scripts/install.py`、网关的 `--check` / `--write-defaults`）、**管理界面**（浏览器里的网页，含记录检索）、**agent + skill**（用户在对话里说一句话，agent 读 skill 完成；仓库目前还没有随附 skill）。
 - 插件装在各助手自己的目录里（`~/.omp`、`~/.codex` 等），其中几步只能用户本人确认（Hermes 的能力授权、Codex 的钩子信任）。
 
 ## Capabilities and Constraints
@@ -41,12 +41,12 @@ tcn 是一个**翻译核心加插件平台**。核心只做一件事：把英文
 **核心提供**（HTTP）：
 
 - 翻译：单段、批量；原文和译文可检索。
-- 配置：读、写（写回时保留用户在 `config.yaml` 里的注释），保存后下一轮生效。
-- 状态：网关是否在线、各插件是否已装、缓存条数。
+- 配置：读、写（`config.json5`；在管理界面改的写回文件、保留注释并立即生效，手改文件要重启网关），下一轮生效。
+- 状态：网关版本与运行状况、插件目录里各插件的状态（ready / incompatible / invalid / disabled）、缓存条数、最近记录的统计。
 
-**插件 = 一份清单 + 一份说明（SKILL.md）+ 可选的脚本**，通过 HTTP 使用核心。粒度是**每个助手一个插件**。当前出厂自带：omp、Codex、Claude Code、Hermes、dsh（原生插件）；Orca、WorkBuddy（页面注入）。
+**插件 = 一份清单（`tcn-plugin.json5`）+ 可选的脚本**，通过 HTTP 使用核心。粒度是**每个助手一个插件**。当前出厂自带：omp、Codex、Claude Code、Hermes、dsh（原生插件）；Orca、WorkBuddy（页面注入）。出厂适配器目前都不带清单——清单决定插件在网关插件注册表里的登记与版本核对，不带也能调翻译接口。
 
-**每个插件能配的**：显示模式（双语 / 仅译文 / 关闭）、样式、代码块是否译（只译独立注释行）、思考内容是否译、单段长度上限。做不到的项由插件忽略。
+**每个插件能配的**：显示模式（双语 / 仅译文 / 关闭）、样式、代码块是否译（只译独立注释行）、思考内容是否译、单段长度上限；dsh 另有译文形态（卡片 / 按钮）。做不到的项由插件忽略。
 
 **翻译策略**（下发给所有插件，核心是权威）：最短长度、最少英文单词数、已含中文的判定、请求超时。另有一项给页面注入类插件用的元素级最短长度。
 
@@ -56,7 +56,7 @@ tcn 是一个**翻译核心加插件平台**。核心只做一件事：把英文
 
 **明确不做**：不改任何助手的模型请求；不替换助手自带的消息渲染器（dsh、Orca 的官方插件系统没有安全的落点，正文内联只在不破坏官方渲染的助手里做）。
 
-**未定**：翻译引擎能否由插件注册（当前不能，引擎只在核心里配置）；插件配置文件夹的具体位置和格式（当前是 `config.yaml` 里的一个段）。
+**已定**：翻译引擎不由插件注册，引擎链（自有模型 → 回退模型 → 免登录通道）只在网关配置 `config.json5` 的 `translator` 段里配；插件没有自己的配置文件夹，插件读到的配置是 `config.json5` 顶层的 `policy` / `display` / `links` / `inject` 段，经网关 `GET /config` 下发。
 
 ## Brand Commitments
 
@@ -66,8 +66,8 @@ tcn 是一个**翻译核心加插件平台**。核心只做一件事：把英文
 
 ## Evidence on Hand
 
-- 真实译文：免登录通道，本机实测单段 2–3 秒；批量三段并发约 3 秒（串行约 7.5 秒）。
-- 各插件的效果均有真实宿主里的端到端检查（omp、Codex、Claude、Hermes、dsh、Orca；WorkBuddy 的页面选择器未在真实应用上验证）。
+- 真实译文：免登录通道，本机实测单通道 2–3 秒。
+- 各插件的效果有端到端检查：omp（`checks/omp-demo.sh`、`checks/omp-display.sh`）、Codex（`checks/codex-demo.sh`）、Hermes（`checks/hermes-demo.sh`）、dsh（`checks/dsh-demo.sh`）在真实宿主里跑；Orca（`checks/orca-browser.js`）在真实 Chrome 里按 Orca 锚点搭的测试页上跑，不是真实的 Orca 应用；Claude 只有离线的钩子契约检查（`checks/claude-hook.py`）；WorkBuddy 的页面选择器未在真实应用上验证。
 - 用户使用 tcn 的截图、评价、案例：**无**。不得编造。
 
 ## Product Principles

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Bilingual-Sidecar · Codex `Stop` 钩子:整回合结束后,把最终回答译成中文,以 systemMessage 显示在 TUI 里。
+"""tcn · Codex `Stop` 钩子:整回合结束后,把最终回答译成中文,以 systemMessage 显示在 TUI 里。
 
 TUI 把 systemMessage 渲染成 `↳ Hook · <文本>`,紧跟在回合最后一条助手消息之后。只进 UI / 事件流,
-不进模型上下文。译文来自翻译网关(Bilingual-Sidecar 的 bsc-gateway):POST {gateway}/translate/batch。
+不进模型上下文。译文来自翻译网关(tcn-gateway):POST {gateway}/translate/batch。
 
 契约(https://developers.openai.com/codex/hooks 的 Stop 一节):
 - 输入:stdin 上的 JSON,含 last_assistant_message(string | null)、turn_id、session_id 等;
@@ -11,7 +11,7 @@ TUI 把 systemMessage 渲染成 `↳ Hook · <文本>`,紧跟在回合最后一�
 - 钩子是同步的:Codex 等它跑完。翻译慢会拖住回合收尾,所以总耗时上限 TOTAL_TIMEOUT_S,超时就不显示。
 
 配置:只认网关 —— 环境变量 BSC_GATEWAY_URL(默认 http://127.0.0.1:18080);策略与显示配置每回合向网关 /config 取
-(钩子每回合新起一个进程,所以改了 config.yaml 保存,下一回合就生效)。共用逻辑在同目录 _bsc_kit.py。
+(钩子每回合新起一个进程,所以改了网关配置,下一回合就生效)。共用逻辑在同目录 _bsc_kit.py。
 只用标准库。登记方式见同目录 README.md。
 """
 

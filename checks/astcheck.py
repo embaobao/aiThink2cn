@@ -1,4 +1,4 @@
-"""AST 自查:函数体里引用了但模块里未定义的全局名、以及占位标记。运行:.venv/bin/python checks/astcheck.py <file>
+"""AST 自查:函数体里引用了但模块里未定义的全局名、以及占位标记。运行:python3 checks/astcheck.py <file>
 """
 import ast, builtins, sys
 src = open(sys.argv[1], encoding='utf-8').read()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""install.py — 把 Bilingual-Sidecar 的适配器装进各个助手。
+"""install.py — 把 tcn 的适配器装进各个助手。
 
     python3 scripts/install.py            # 列出全部宿主与将要做的事(dry-run)
     python3 scripts/install.py omp hermes # 只看这两个宿主将要做的事(dry-run)
@@ -220,7 +220,7 @@ CDP_HOSTS = {"orca": ('open -a "Orca" --args --remote-debugging-port=9222',), "w
 def main() -> int:
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     mode = "卸载" if UNINSTALL else ("安装计划(dry-run,加 --yes 才真的动手)" if DRY else "安装")
-    print(f"Bilingual-Sidecar {mode}\n")
+    print(f"tcn {mode}\n")
     if not args or "all" in args:
         args = list(HOSTS) + list(CDP_HOSTS)
     unknown = [a for a in args if a not in HOSTS and a not in CDP_HOSTS]

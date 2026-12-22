@@ -1,7 +1,7 @@
 {
   "name": "ai-think2cn",
   "private": true,
-  "description": "Bilingual-Sidecar: zero-intrusion EN->CN bilingual translation sidecar suite (monorepo root)",
+  "description": "tcn: zero-intrusion EN->CN translation gateway in Rust (tcn-gateway) plus display-only host adapters for omp, Codex, Claude Code, Hermes, dsh, Orca and WorkBuddy (monorepo root)",
   "workspaces": [
     "packages/orca-injector",
     "packages/omp-bilingual"

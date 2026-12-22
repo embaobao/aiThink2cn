@@ -1,5 +1,5 @@
 /**
- * Bilingual-Sidecar · omp 插件
+ * tcn · omp 插件
  *
  * 在助手正文与思考块下方显示中文译文。纯显示:会话、/export、模型上下文都保持原文
  * (omp 对这两个渲染器的契约)。译文来自共享内核:POST {translateUrl} {text} → {zh, cached}。
@@ -26,7 +26,7 @@ type Display = { mode: "bilingual" | "zh_only" | "off"; translateCode: boolean; 
 const policy: Policy = { minChars: 6, minWords: 2, hanRun: 4, wordRun: 3, requestTimeoutMs: 8000 };
 const display: Display = { mode: "bilingual", translateCode: false, translateThinking: true, style: "card", maxChars: 2000 };
 const links = { enabled: true, providers: [] as string[] };
-let configVersion = -1; // 网关的配置版本号(ETag):每次回合开始带它查一次,没变就是 304
+let configVersion: string | number | null = null; // 网关的配置版本号(ETag,内容哈希字符串):每次回合开始带它查一次,没变就是 304
 let skip: (s: string) => boolean = () => false;
 
 /** 按策略重建预筛:与内核 should_translate 同一语义(内核才是权威;这里只是省掉必然被拒的往返)。 */
@@ -41,12 +41,12 @@ applyPolicy(policy);
 async function refreshConfig(reason: string): Promise<void> {
 	try {
 		const headers: Record<string, string> = {};
-		if (configVersion >= 0) headers["If-None-Match"] = `"${configVersion}"`;
+		if (configVersion !== null) headers["If-None-Match"] = `"${configVersion}"`;
 		const r = await fetch(`${GATEWAY_URL}/config`, { headers, signal: AbortSignal.timeout(3000) });
 		if (r.status === 304) return;
 		if (!r.ok) throw new Error(`http ${r.status}`);
 		const j = (await r.json()) as {
-			version?: number;
+			version?: string | number;
 			policy?: { min_chars?: unknown; min_words?: unknown; han_run?: unknown; word_run?: unknown; request_timeout_s?: unknown };
 			display?: Record<string, unknown>;
 			links?: { enabled?: unknown; providers?: unknown };
@@ -69,7 +69,7 @@ async function refreshConfig(reason: string): Promise<void> {
 		display.maxChars = num(d.max_chars, display.maxChars);
 		links.enabled = j.links?.enabled !== false;
 		links.providers = Array.isArray(j.links?.providers) ? j.links.providers.filter((p): p is string => typeof p === "string") : [];
-		configVersion = typeof j.version === "number" ? j.version : configVersion;
+		configVersion = j.version ?? configVersion;
 		L.info("init", "config.loaded", { gateway: GATEWAY_URL, reason, version: configVersion, ...policy, ...display, links });
 	} catch (e) {
 		L.warn("init", "config.load_failed", { gateway: GATEWAY_URL, reason, error: String(e instanceof Error ? e.message : e), fallback: { ...policy, ...display } });
@@ -177,7 +177,7 @@ function clip(zh: string): string {
 }
 
 // ---- 快速跳转(可插拔):把译文里可跳转的东西包成 markdown 链接 —— omp 渲染 markdown,原生 OSC 8 序列会被剥掉(实测)。 ----
-// 每种跳转是一个 provider;config.yaml 的 links.providers 列出谁,谁就生效。新增一种 = 往 LINK_PROVIDERS 加一项。
+// 每种跳转是一个 provider;网关配置的 links.providers 列出谁,谁就生效。新增一种 = 往 LINK_PROVIDERS 加一项。
 // 文件路径不用管:omp 原生就把 路径:行号 识别成可跳转(实测 🟦 标记),译文里保留原样即可。
 const REPO_URL = (process.env.BSC_REPO_URL ?? "").replace(/\/$/, ""); // 形如 https://github.com/me/repo;issue / PR 跳转要用
 type LinkProvider = { name: string; test: (s: string) => boolean; apply: (s: string) => string };
@@ -253,7 +253,7 @@ export default function bscBilingual(pi: ExtensionAPI): void {
 		ctx = handlerCtx;
 		L.info("session", "session_start", { model: handlerCtx.model ? `${handlerCtx.model.provider}/${handlerCtx.model.id}` : undefined });
 	});
-	// 每条回答开始前刷一次配置(带版本号,没变就是 304):改了 config.yaml 保存,下一条回答就按新设置显示
+	// 每条回答开始前刷一次配置(带版本号,没变就是 304):改了网关配置,下一条回答就按新设置显示
 	pi.on("turn_start", () => void refreshConfig("turn_start"));
 
 	pi.registerAssistantTextRenderer(({ message, contentIndex, text, streaming }) => {

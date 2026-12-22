@@ -1,6 +1,6 @@
 """驱动 tmux 里的真实 omp(TUI):假上游出英文,按步骤发输入并抓屏。零模型成本。
 
-用法:.venv/bin/python checks/omp-demo/demo.py "wait:6,capture:0,type:hi,key:Enter,wait:14,capture:1"
+用法:python3 checks/omp-demo/demo.py "wait:6,capture:0,type:hi,key:Enter,wait:14,capture:1"
 步骤:wait:<秒> / capture:<名> / type:<文本> / key:<tmux 键名>(如 Enter、C-o)
 环境:BSC_KERNEL_PORT 复用已起好的内核(不再自己起);BSC_OMP 指定 omp 可执行文件(默认 PATH 里的 omp)。
       BSC_EXT 换成别的扩展文件(探 API 用);BSC_EXT_ENV 给扩展传额外环境变量(KEY=VAL,可重复,逗号分隔)。

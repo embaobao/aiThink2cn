@@ -7,7 +7,7 @@
   - 已经是 markdown 链接的不再重复包
   - 新增一种跳转 = 往 LINK_PROVIDERS 加一项(表驱动,不用改 linkify)
 真实 omp TUI 里的渲染由 checks/omp-display.sh 覆盖。
-用法:.venv/bin/python checks/omp-links.py   (需要 PATH 里有 bun)
+用法:python3 checks/omp-links.py   (需要 PATH 里有 bun)
 """
 from __future__ import annotations
 

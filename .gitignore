@@ -1,8 +1,8 @@
 .work/
 logs/
 data/
+records/
 node_modules/
-.venv/
 __pycache__/
 *.pyc
 .DS_Store
@@ -17,6 +17,5 @@ checks/omp-demo/agent/*
 !checks/omp-demo/agent/config.yml
 !checks/omp-demo/agent/last-changelog-version
 
-# checks/ 的运行时临时配置(mock-CDP / 浏览器检查每次运行都会重写)
-checks/config.yaml
-checks/config-browser.yaml
+# Rust 网关(tcn-gateway)的默认配置文件名:没设 TCN_CONFIG 时读 ./config.json5,是运行时产物
+config.json5

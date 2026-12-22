@@ -2,7 +2,6 @@
 
 ## Scope
 `crates/tcn-gateway/ui/` — 由 Rust 网关在 `/ui` 提供的单页应用。四个视图 + 一个设置页。
-替代旧的 `packages/translate-gateway/src/bsc_gateway/ui.html`（旧 Python 网关的界面）。
 
 ## Mode
 Operate。用户来完成任务：看状态、管插件、调显示、查记录。

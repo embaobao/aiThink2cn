@@ -1,5 +1,5 @@
 {
-  "description": "Bilingual-Sidecar:回答结束后把最终回答译成中文",
+  "description": "tcn:回答结束后把最终回答译成中文",
   "hooks": {
     "Stop": [
       {

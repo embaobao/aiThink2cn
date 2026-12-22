@@ -7,7 +7,7 @@
 插件登记:hooks.json 只登记 Stop、命令经 ${CLAUDE_PLUGIN_ROOT} 找到脚本、登记的 timeout 大于钩子的时间预算。
 marketplace.json 的条目与插件同名,README 里的安装 id 才装得到。
 真实 Claude Code 会话里的显示效果不在本检查范围内。
-用法:.venv/bin/python checks/claude-hook.py
+用法:python3 checks/claude-hook.py
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "packages/claude-bilingual"
 HOOK = PKG / "stop_hook.py"
-PY = ROOT / ".venv/bin/python"
+PY = Path(sys.executable)  # 钩子只用标准库:拿什么解释器跑检查,就拿它跑钩子
 REPLY = "The build finished without errors, and all three checks passed.\n\n```bash\nbsc-proxy --selfcheck   # keep_me_intact\n```\n\nNext I will run the browser check on a real page, then commit the result."
 ZH = "译:"
 WANT = f"{ZH}The build fi\n\n{ZH}Next I will "  # REPLY 的两段正文各回「译:<前 12 字>」,空行分隔
@@ -78,7 +78,7 @@ class FakeGateway(BaseHTTPRequestHandler):
 
 
 def run_hook(payload: object, env: dict[str, str] | None = None, gateway: str | None = None, argv: list[str] | None = None) -> Result:
-	"""跑真实钩子(argv 给了就按它执行,否则用 venv 的 python 跑 HOOK)。payload 是 bytes 就原样喂 stdin,否则按 JSON 序列化。"""
+	"""跑真实钩子(argv 给了就按它执行,否则用当前解释器跑 HOOK)。payload 是 bytes 就原样喂 stdin,否则按 JSON 序列化。"""
 	e = {k: v for k, v in os.environ.items() if not k.startswith("BSC_") and k != "PYTHONIOENCODING"}  # 不受调用方环境污染
 	e["BSC_GATEWAY_URL"] = gateway or f"http://127.0.0.1:{PORT}"
 	e.update(env or {})

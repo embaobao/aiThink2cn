@@ -1,14 +1,14 @@
 # claude-bilingual
 
-Bilingual-Sidecar 的 Claude Code 插件:回答结束后,把最终回答译成中文,以一块纯文本显示在这轮回复之后(transcript 里)。
+tcn 的 Claude Code 插件:回答结束后,把最终回答译成中文,以一块纯文本显示在这轮回复之后(transcript 里)。
 
-插件只登记一个 `Stop` 钩子。Claude Code 自己的盘点(`claude plugin details`)把它标成 **harness-only — no model context cost**:译文只进界面,**不进模型上下文**。译文来自 Bilingual-Sidecar 的**翻译网关**(`bsc-gateway`,默认 `http://127.0.0.1:18080`)。钩子每回合新起一个进程,每次都向网关要配置,所以改了 `config.yaml` 保存,下一回合就生效。
+插件只登记一个 `Stop` 钩子。Claude Code 自己的盘点(`claude plugin details`)把它标成 **harness-only — no model context cost**:译文只进界面,**不进模型上下文**。译文来自 tcn 的翻译网关(`tcn-gateway`,默认 `http://127.0.0.1:18080`)。钩子每回合新起一个进程,每次都向网关要配置,所以网关那边配置一变,下一回合就生效(在管理界面设置页改的立即生效;手改 `config.json5` 要重启网关)。
 
 插件名是 `bilingual-sidecar-claude` 而不是目录名 `claude-bilingual`:宿主校验器把 `claude-` 开头的名字判为 Anthropic 官方保留,第三方插件不能用。
 
 ## 安装
 
-先起翻译网关(在 Bilingual-Sidecar 仓库根目录;零配置即可用):
+先起翻译网关(在 aiThink2cn 仓库根目录;零配置即可用):
 
 ```bash
 ./start.sh
@@ -16,7 +16,7 @@ Bilingual-Sidecar 的 Claude Code 插件:回答结束后,把最终回答译成�
 
 钩子由 `python3` 运行:PATH 上有 Python 3.9+ 即可,只用标准库。
 
-**长期安装(推荐)**——插件目录自带一个本地 marketplace,两条命令:
+**长期安装(推荐)**——插件目录自带一个本地 marketplace,两条命令(安装向导 `python3 scripts/install.py claude` 做的也是这两步):
 
 ```bash
 claude plugin marketplace add <仓库>/packages/claude-bilingual
@@ -63,11 +63,11 @@ claude plugin marketplace remove bilingual-sidecar
 
 ### 显示效果
 
-完整配置表见仓库根 `README.md` 的「配置(`config.yaml`)」一节。钩子只有一块纯文本显示区域,所以能实现的项有限——做不到的项钩子会忽略:
+每个配置项的说明在网关配置文件 `config.json5` 的注释里(`tcn-gateway --write-defaults <path>` 生成)或管理界面的设置视图里;在设置视图里改的立即生效,手改文件要重启网关。钩子只有一块纯文本显示区域,所以能实现的项有限——做不到的项钩子会忽略:
 
 | 配置项 | 在 Claude Code 里 |
 |---|---|
-| `mode` | `bilingual` / `zh_only`:回复后显示译文;`"off"`:不译 |
+| `mode` | `"bilingual"` / `"zh_only"`:回复后显示译文;`"off"`:不译 |
 | `translate_code` | 译代码块里独立的注释行(`#` / `//` / `--`);代码行与行尾注释逐字原样 |
 | `max_chars` | 单次显示的译文上限,超出截断加 `…`。宿主对钩子的纯文本 stdout 另有 10,000 字符上限(超过会存成文件、只留预览),别调到 1 万以上 |
 | `style` | **不适用**:显示样式由 Claude Code 决定 |
@@ -77,9 +77,9 @@ claude plugin marketplace remove bilingual-sidecar
 
 | | 本适配器 |
 |---|---|
-| 正文 | ✅ 整条最终回复;回答结束后跟一块译文 |
-| 思考 | ✗ 本轮未做 |
-| 内联(译文紧贴原文段落) | ✗ `Stop` 钩子只有「回复后追加一块文本」这一个出口 |
+| 正文 | 支持:整条最终回复;回答结束后跟一块译文 |
+| 思考 | 不支持(未做) |
+| 内联(译文紧贴原文段落) | 不支持:`Stop` 钩子只有「回复后追加一块文本」这一个出口 |
 
 ## 行为约束
 
@@ -96,13 +96,13 @@ claude plugin marketplace remove bilingual-sidecar
 ## 已知限制
 
 - **只在回答结束时触发**:只译最后一条回复(`last_assistant_message`),中间的工具调用后不显示。
-- **思考内容没做**:Claude Code 的思考是明文,在 `transcript_path` 指向的 JSONL 里(`content[].type == "thinking"` 的 `thinking` 字段);拿得到,但本轮没做。
+- **思考内容没做**:Claude Code 的思考是明文,在 `transcript_path` 指向的 JSONL 里(`content[].type == "thinking"` 的 `thinking` 字段);拿得到,但没做。
 - **不是内联**:译文是整块跟在回复后面,不是逐段贴在原文下方。
-- **代理环境**:shell 里设了 `http_proxy` 时要把本机地址加进 `no_proxy`(如 `no_proxy=127.0.0.1,localhost`),否则钩子连网关的请求会被送进代理,译文静默消失。这是 Hermes / Codex / Claude 三个适配器共用的 `_bsc_kit.py` 的行为。
+- **代理环境**:钩子发往网关的请求不走代理——shell 里设了 `http_proxy` 也不需要配 `no_proxy`。这是 Hermes / Codex / Claude 三个适配器共用的 `_bsc_kit.py` 的行为(显式给空的 `ProxyHandler`)。
 
 ## 开发注意
 
-- 契约与显示配置的离线测试:`checks/claude-hook.py`(假网关,3 秒跑完)。`stop_hook.py` 与 `_bsc_kit.py` 要一起部署,`_bsc_kit.py` 在 Hermes / Codex / 这里是同一份文件(`checks/kit-sync.py` 挡漂移)。
+- 契约与显示配置的离线测试:`checks/claude-hook.py`(假网关)。`stop_hook.py` 与 `_bsc_kit.py` 要一起部署;`_bsc_kit.py` 在 Hermes / Codex / 这里是同一份文件(`python3 checks/kit-sync.py` 挡漂移),改一份必须同步三份。
 - 宿主自己的校验器:`claude plugin validate packages/claude-bilingual`(需要装了 Claude Code,所以不在 `checks/all.sh` 里)。第三方插件名不能以 `claude-`、`anthropic-`、`anthropics-`、`cc-plugin-` 开头,不能是 `claude`、`anthropic`、`anthropics`、`claude-code`、`claude-mods`,也不能把 `official` 和 `claude` / `anthropic` 放在一起——改插件名前先过一遍它。
 - 钩子命令登记成 exec form(`command` + `args`):宿主文档建议凡是引用 `${CLAUDE_PLUGIN_ROOT}` 的钩子都用它,路径里有空格也不用操心引号。
 - 隔离调试用 `CLAUDE_CONFIG_DIR=<沙箱目录>`:插件的安装记录和 marketplace 登记都写在这个目录里,不碰 `~/.claude`。

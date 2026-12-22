@@ -4,9 +4,46 @@
 
 ## [Unreleased]
 
+翻译网关从 Python 迁到 Rust:网关、翻译核心与管理界面合并成一个二进制 `tcn-gateway`(`crates/tcn-gateway`),Python 网关及其配置、检查、工具全部移除。宿主适配器不变,仍只通过 HTTP 调网关。
+
+### 新增
+
+- Rust 网关 `tcn-gateway`(`cargo build --release -p tcn-gateway` → `target/release/tcn-gateway`):翻译核心(遮罩 / 守卫 / 策略 / SQLite 缓存 / 引擎链:自有模型 → 回退模型 → 免登录公共翻译)+ 配置下发(`GET /config` 带 `policy` / `display` / `links` / `inject` 四个插件契约块;`version` 是配置内容哈希,响应带 ETag,`If-None-Match` 命中回 304)。
+- 管理界面 `http://127.0.0.1:18080/ui`,编译进二进制,五个视图:概览(overview)/ 试译(translate)/ 记录(records)/ 插件(plugins)/ 设置(settings);设置页的控件按配置项注册表生成,改动即保存。外壳与动效移植自 yetone/magpie(见 `NOTICE`)。
+- 管理 API:`GET /status`(网关版本与运行时长、配置版本与路径、插件状态统计、缓存条数、最近记录的统计)、`GET /config`、`PATCH /config`(改配置并写回文件,只改目标行、保留注释)、`GET /plugins`、`PATCH /plugins/{name}`(启停,状态落盘)、`GET /records`、`GET /records/search?q=`(在原文 / 译文与 `rid` / 插件 / 引擎里检索)。
+- 插件清单 `tcn-plugin.json5`(name / version / host / engine 版本范围 / protocol / translate 模式)与插件注册表:扫描插件目录(环境变量 `TCN_PLUGINS`,默认配置文件所在目录下的 `plugins/`),每份清单与网关版本核对,状态 ready / incompatible / invalid / disabled。
+- 命令行:`tcn-gateway --check` 只校验配置、不启动服务(非法枚举、越界值都会报出);`tcn-gateway --write-defaults <path>` 生成带注释的完整默认配置;配置文件路径由环境变量 `TCN_CONFIG` 指定(默认 `./config.json5`)。
+- `inject` 配置段由网关下发:页面注入 daemon 的宿主清单(`inject.hosts`)、轮询间隔(`inject.poll_interval_s`)、日志设置(`inject.log`)都在网关配置里,daemon 向 `GET /config` 要。
+- `display.dsh_form`:dsh 上译文的显示形态(`"card"` / `"button"` / `"both"` / `"off"`),由网关配置下发。
+- CI 新增 Rust 作业(`rust (stable)`):`cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`。
+
 ### 变更
 
-- 检查脚本读取网关地址的环境变量统一为 `BSC_GATEWAY_URL`(网关根地址);`checks/orca-browser.js` 是最后一个还在读旧名的,现在两个名字都认(旧名 `BSC_TRANSLATE_URL` 指完整的 `/translate` 地址,仍可用)。
+- 网关配置文件改为 `config.json5`(JSON5;原 `config.yaml`),文件不存在时用内置默认值;每个配置项的说明写在 `--write-defaults` 生成的注释里与注册表(`crates/tcn-gateway/src/registry.rs`)。
+- 配置不再监听文件变化:网关只在启动时和管理界面改配置(`PATCH /config`)时重新加载。在设置页改的立即生效并写回文件;手改 `config.json5` 后要重启网关才生效。
+- 管理 API:写配置由 `PUT /config` 改为 `PATCH /config`;检索由 `GET /search` 改为 `GET /records/search?q=`。
+- 页面注入 daemon(`packages/orca-injector/daemon.js`)不读配置文件:除网关地址(环境变量 `TCN_GATEWAY_URL`,兼容旧名 `BSC_GATEWAY_URL`)外,宿主清单、轮询间隔、日志目录都来自网关 `GET /config` 的 `inject` 段;网关不在时用内置默认值,网关配置版本变了就重注入页面。
+- `inject.log.dir` 经 `/config` 下发时已是绝对路径(相对配置文件所在目录解析):daemon 不读配置文件、不知道它在哪,由网关代为解析。
+- `checks/all.sh` 与端到端检查(`checks/omp-demo.sh`、`checks/omp-display.sh`、`checks/hermes-demo.sh`、`checks/codex-demo.sh`、`checks/dsh-demo.sh`)改用 Rust 网关,统一经 `checks/lib.sh` 的 `start_gateway` / `stop_gateway` 起 release 构建;管理界面的端到端检查是 `checks/ui-rust.js`。
+- `./start.sh` 只起 Rust 网关与页面注入 daemon,不再接受参数;首跑自动 `cargo build --release` 与 `npm install`。
+- 检查脚本与适配器钩子读网关地址的环境变量统一为 `BSC_GATEWAY_URL`(网关根地址);`checks/orca-browser.js` 是最后一个还在读旧名的,现在两个名字都认(旧名 `BSC_TRANSLATE_URL` 指完整的 `/translate` 地址,仍可用)。
+
+### 移除
+
+- Python 网关 `bsc-gateway`(`packages/translate-gateway`)、翻译内核 `bsc-translator`(`packages/translator-core`)、SSE 旁路代理 `bsc-proxy`(:18081,`packages/cli-sidecar-proxy`)。
+- 配置文件 `config.yaml` 与环境变量 `BSC_CONFIG`;`./start.sh --with-proxy`。
+- uv 工作区:`pyproject.toml`、`uv.lock`、`.venv/`。
+- `./logs.sh`、`scripts/logs.py`、`scripts/hosts.py`。
+- 只测 Python 网关的检查:`checks/body-coverage.py`、`checks/free-port.py`、`checks/proxy-selfcheck.py`、`checks/proxy_mocks.py`、`checks/fixtures/upstream-mask-expected.json`;Python 版管理界面检查 `checks/ui-browser.js`。
+- Python 时期的设计文档:`docs/prompts/`、`docs/proposals/`、`docs/reviews/`。
+- 管理 API 的 `DELETE /cache`(清空译文缓存)。
+
+### 修复
+
+- `translate_code` 开关此前在网关里没有生效:适配器把代码块送来了,网关却把整个代码块当一个整体遮罩,注释行译不出来。现在网关按行遮罩,只译独立的注释行,代码行与行尾注释逐字原样。
+- 页面注入 daemon 对网关配置版本号的比较:网关下发的 `version` 是内容哈希(字符串),daemon 此前只认数字,配置变了也不会重注入页面。现在按字符串比较。
+- 浏览器里跑的插件(dsh、Orca / WorkBuddy 的页面脚本)与网关不同源:网关补上 CORS,预检 `OPTIONS` 直接应答,并把 `ETag` 暴露给跨源脚本(插件靠它做 304)。
+- 缓存库:沿用 0.1.0 留下的 `translate-cache.db` 时,旧库缺 `src` 列(原文是后来为检索加的),每次写入都因「no column」失败并被路由层静默吞掉。现在打开时自动补列(`crates/tcn-gateway/src/cache.rs` 的 `add_src_column_if_missing`)。
 
 ## [0.1.0] - 2026-12-21
 

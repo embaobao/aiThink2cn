@@ -4,7 +4,7 @@
 契约(https://developers.openai.com/codex/hooks 的 Stop 一节):退出 0、stdout 是 JSON、只含 systemMessage、绝不含 decision。
 显示配置:mode=off 不译 / translate_code 决定代码块送不送 / max_chars 截断 / YAML 把裸 off 读成 false 的陷阱。
 真实 Codex TUI 里的端到端效果由 checks/codex-demo.sh 覆盖。
-用法:.venv/bin/python checks/codex-hook.py
+用法:python3 checks/codex-hook.py
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "packages/codex-bilingual/stop_hook.py"
-PY = ROOT / ".venv/bin/python"
+PY = Path(sys.executable)  # 钩子只用标准库:拿什么解释器跑检查,就拿它跑钩子
 PORT = 18099
 REPLY = "The build finished without errors, and all three checks passed.\n\n```bash\nbsc-proxy --selfcheck   # keep_me_intact\n```\n\nNext I will run the browser check on a real page, then commit the result."
 RESULTS: list[tuple[str, bool, str]] = []

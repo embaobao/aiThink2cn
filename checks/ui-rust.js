@@ -69,26 +69,29 @@ async function main() {
     await send("Page.navigate", { url: `http://127.0.0.1:${GW}/ui` });
     // 就绪的标志:读数卡有中文译文(说明 /status 和试译都回来了)、插件线路画出来了
     // 就绪 = 页面自己把首屏填完了:读数卡有真译文(不是占位)、插件线路画好、记录数 > 0(试译已落盘并刷新回来)
-    const ready = await waitFor("/[\\u4e00-\\u9fff]/.test(document.querySelector('#g-zh')?.textContent || '') && !document.querySelector('#g-zh').classList.contains('empty') && document.querySelectorAll('#p-lines .pl').length === 3 && Number(document.querySelector('#n-total').textContent) >= 1", 40000);
+    // 概览页的插件区是 .pl-row > .pl-slot(奇数个时补一格 .empty-slot);三格真插件都画出来才算就绪
+    const ready = await waitFor("/[\\u4e00-\\u9fff]/.test(document.querySelector('#g-zh')?.textContent || '') && !document.querySelector('#g-zh').classList.contains('empty') && document.querySelectorAll('#p-lines .pl-slot:not(.empty-slot)').length === 3 && Number(document.querySelector('#n-total').textContent) >= 1", 40000);
     check("首屏就绪(读数卡 + 插件线路 + 记录数)", !!ready);
 
     console.log("== 概览 ==");
     check("标题是产品名", (await ev("document.title")) === "tcn");
-    check("顶栏:版本 + 协议 + 地址", /tcn 0\.\d+\.\d+/.test(await ev("document.querySelector('.bar').textContent")) && (await ev("document.querySelector('#v-addr').textContent")).includes(`127.0.0.1:${GW}`));
-    check("侧栏有若山标识", await ev("!!document.querySelector('.rail .mark path')"));
+    // 版本 + 协议在顶栏(header.top);地址在侧栏脚的网关那一行(.side-gw:「tcn <地址>」)
+    check("顶栏:版本 + 协议 + 地址", /^\d+\.\d+\.\d+$/.test(await ev("document.querySelector('header.top #v-version').textContent")) && /protocol \d+/.test(await ev("document.querySelector('header.top #v-proto').textContent")) && (await ev("document.querySelector('.side-gw').textContent")).includes(`tcn 127.0.0.1:${GW}`));
+    check("侧栏有若山标识", await ev("!!document.querySelector('.side-top .mark path')"));
     const gSrc = String(await ev("document.querySelector('#g-src').textContent")), gZh = String(await ev("document.querySelector('#g-zh').textContent")), gMeta = String(await ev("document.querySelector('#g-meta').textContent")), nums = await ev("[...document.querySelectorAll('.num .v')].map(n=>n.textContent.trim())");
     check("读数卡:原文 + 中文译文", /The build finished/.test(gSrc) && /[\u4e00-\u9fff]/.test(gZh), `src=${JSON.stringify(gSrc.slice(0, 40))} zh=${JSON.stringify(gZh.slice(0, 30))}`);
     check("读数卡标了引擎和耗时", /engine\s*(free|cache)/.test(gMeta.replace(/\s+/g, " ")), `meta=${JSON.stringify(gMeta)}`);
     check("三个数有值", nums.every((t) => t && t !== "—"), `nums=${JSON.stringify(nums)}`);
-    check("插件线路:2 ready + 1 bad", JSON.stringify(await ev("[...document.querySelectorAll('#p-lines .pl')].map(p=>p.className.includes('bad')?'bad':p.className.includes('off')?'off':'ready').sort()")) === JSON.stringify(["bad", "ready", "ready"]));
+    // .pl-slot 的第二个 class 就是状态:ready / incompatible / invalid / disabled(不兼容和清单坏的都算 bad)
+    check("插件线路:2 ready + 1 bad", JSON.stringify(await ev("[...document.querySelectorAll('#p-lines .pl-slot:not(.empty-slot)')].map(p=>/incompatible|invalid/.test(p.className)?'bad':p.className.includes('disabled')?'off':'ready').sort()")) === JSON.stringify(["bad", "ready", "ready"]));
     check("不兼容的插件说明了原因", /upgrade tcn/.test(await ev("document.querySelector('#p-lines .why')?.textContent || ''")));
     check("核心节点汇总", /2 ready/.test(await ev("document.querySelector('#p-core').textContent")));
     check("侧栏角标:插件 3", (await ev("document.querySelector('#b-plugins').textContent")) === "3");
     let e0 = errsNow();
 
     console.log("== 插件页 ==");
-    await click('.rail a[data-view="plugins"]');
-    check("视图切换", await ev("document.querySelector('#view-plugins').classList.contains('on')"));
+    await click('.sidebar button.nav-s[data-view="plugins"]');
+    check("视图切换", await ev("!document.querySelector('#view-plugins').hidden"));
     const plReady = await waitFor("document.querySelectorAll('#pl-list .pl').length === 3 && [...document.querySelectorAll('#pl-list .pl .m')].some(m=>m.textContent.includes('protocol'))", 10000);
     const plText = await ev("[...document.querySelectorAll('#pl-list .pl')].map(p=>p.textContent).join(' ')");
     check("三个插件,每个带 host / 版本 / engine", !!plReady && plText.includes("codex") && plText.includes("protocol"), plText.slice(0, 120));
@@ -104,7 +107,7 @@ async function main() {
     check("再点「启用」→ 恢复", !!(await waitFor("![...document.querySelectorAll('#pl-list .pl')].some(p=>p.className.includes('off'))", 8000)));
 
     console.log("== 记录页 ==");
-    await click('.rail a[data-view="records"]');
+    await click('.sidebar button.nav-s[data-view="records"]');
     await waitFor("document.querySelectorAll('#r-list .rec:not(.head)').length >= 1", 10000);
     const recN = await ev("document.querySelectorAll('#r-list .rec:not(.head)').length");
     const hasHead = await ev("!!document.querySelector('#r-list .rec.head')");
@@ -120,7 +123,7 @@ async function main() {
     await waitFor("document.querySelectorAll('#r-list .rec').length >= 3", 10000);
 
     console.log("== 翻译页 ==");
-    await click('.rail a[data-view="translate"]');
+    await click('.sidebar button.nav-s[data-view="translate"]');
     check("试译框有内容", String(await ev("document.querySelector('#t-src')?.textContent || ''")).includes("The build"));
     await waitFor("/[\\u4e00-\\u9fff]/.test(document.querySelector('#t-zh').textContent)");
     check("试译出中文", /[\u4e00-\u9fff]/.test(await ev("document.querySelector('#t-zh').textContent")));
@@ -130,7 +133,7 @@ async function main() {
     check("换一句 → 重新翻译", !!retranslated);
 
     console.log("== 设置页(按 registry 自动生成) ==");
-    await click('.rail a[data-view="settings"]');
+    await click('.sidebar button.nav-s[data-view="settings"]');
     await waitFor("document.querySelectorAll('#g-body .field').length > 10");
     const fieldCount = await ev("document.querySelectorAll('#g-body .field').length");
     check("每个配置项一个 field", fieldCount >= 30, `got ${fieldCount}`);

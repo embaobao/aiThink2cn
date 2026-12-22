@@ -4,8 +4,7 @@
 > 翻译这件事的全部——高并发、高可用地翻，翻了有据可查——都在这一层。
 > 显示效果、DOM 选择器、终端样式**不在核心**，是插件自己的事。
 >
-> 状态：`[现行]` 已有实现；`[期一]` Rust 网关落地；`[待定]` 需你拍板。
-> **不兼容老架构**：Python 网关只是参照，Rust 版按本文档从头做。
+> 状态：本文按现状描述，代码在 `crates/tcn-gateway/src/`。每一节都对照过代码；没做的能力在 §8 列出。
 
 ## 0. 一张图
 
@@ -17,10 +16,10 @@ flowchart TB
 
     subgraph core["tcn 核心（一个进程）"]
         direction TB
-        R["① 路由<br/>策略 → 去重 → 缓存 → 背压"]
+        R["① 路由<br/>限长 → 策略 → 缓存 → 去重"]
         T["③ 翻译服务<br/>遮罩 → 引擎链 → 完整性"]
-        M["② 插件管理<br/>注册表 · 版本核对 · 状态"]
-        A["④ 记录分析<br/>链路 · 检索 · 统计"]
+        M["② 插件管理<br/>扫描清单 · 版本核对 · 状态 · 启停"]
+        A["④ 记录分析<br/>检索 · 统计"]
         C[("缓存 SQLite")]
         L[("记录 JSONL")]
     end
@@ -44,169 +43,201 @@ flowchart TB
 
 ### 1.1 端点
 
+插件契约（四个，插件只依赖这些）：
+
 | 端点 | 方法 | 用途 |
 |---|---|---|
-| `/translate` | POST | 单段 |
-| `/translate/batch` | POST | 多段并发（**回答结束型插件必须用它**） |
-| `/translate/async` `[期一]` | POST | 丢过去就返回 202，译好了经 `/events` 推 |
-| `/events` `[期一]` | GET (SSE) | 推送译文、配置变更 |
-| `/config` | GET | 下发策略（带 ETag） |
-| `/healthz` | GET | `{ protocol, version }` |
-| `/plugins` `[期一]` | GET | 注册表：每个插件的状态、版本 |
-| `/plugins/{name}` `[期一]` | GET / PATCH | 单个插件的详情 / 启停 |
-| `/records` `[期一]` | GET | 记录查询（按 rid / 插件 / 时间 / 引擎） |
-| `/records/search` | GET | 在原文 / 译文里检索 |
-| `/cache` | DELETE | 清缓存 |
+| `/translate` | POST | 单段（omp、Orca / WorkBuddy 页面脚本用） |
+| `/translate/batch` | POST | 多段并发，顺序与输入一致（**回答结束型插件用它**：Codex、Claude、Hermes、dsh） |
+| `/config` | GET | 下发策略 / 显示 / 跳转 / 注入四块契约 + 配置与注册表（带 ETag） |
+| `/healthz` | GET | `{ ok, protocol, version }`，`Cache-Control: no-store` |
+
+管理端点（管理界面用，插件不依赖）：
+
+| 端点 | 方法 | 用途 |
+|---|---|---|
+| `/config` | PATCH | 改配置并写回文件，见 §1.5 |
+| `/status` | GET | 概览：网关版本 / 协议 / 运行时长 / 地址、配置版本与路径、插件计数、缓存与记录条数、最近 100 条的统计 |
+| `/plugins` | GET | 注册表：每个插件的状态 + `doctor` 汇总 |
+| `/plugins/{name}` | PATCH | 启停 `{ "enabled": bool }`，落盘 `plugins.state.json`；不认识的插件 → 404 |
+| `/records` | GET | `plugin` 按插件过滤；`limit` 默认 50、上限 500；`with_text=1` 每条附上原文 / 译文（从缓存库取） |
+| `/records/search` | GET | `q`（必填，空 → 400）在 rid / 插件 / 引擎以及缓存库的原文 / 译文里检索；`limit` 默认 20、上限 500 |
+| `/records/text/{key}` | GET | 按缓存键取 `{ src, zh }`；不在缓存 → 404 |
+| `/ui`、`/ui/`、`/ui.css`、`/ui.js`、`/ui.nav.js` | GET | 管理界面（编进二进制，`Cache-Control: no-store`） |
+
+跨源：在浏览器里跑的插件（dsh、Orca / WorkBuddy 的页面脚本）与网关不同源，所以 CORS 来源放开到任意（网关只监听本机回环）；允许 `POST` / `GET` / `PATCH`；请求头允许 `Content-Type`、`If-None-Match`；`ETag` 显式暴露给跨源脚本；预检 `OPTIONS` 由 CORS 层应答 204。未知路径 → 404 + JSON `{ "error": "not found" }`。
 
 ### 1.2 翻译请求
 
 ```json
-POST /translate/batch
-{
-  "plugin": "codex",
-  "texts": ["<段1>", "<段2>"],
-  "rids": ["codex-a1.1", "codex-a1.2"],
-  "hint": { "kind": "body" }          // [期一] 可选: body | reasoning | ui,供路由排队用
-}
+POST /translate
+{ "plugin": "codex", "text": "<段>", "rid": "codex-a1.1" }
+
+→ 200
+{ "rid": "codex-a1.1", "zh": "…", "cached": false, "engine": "free", "ms": 2450,
+  "attempts": [ { "engine": "free", "ms": 2450, "result": "ok" } ] }
 ```
 
 ```json
+POST /translate/batch
+{ "plugin": "codex", "texts": ["<段1>", "<段2>"], "rids": ["codex-a1.1", "codex-a1.2"] }
+
+→ 200
 { "items": [
-  { "rid": "codex-a1.1", "zh": "…", "cached": false, "engine": "free", "ms": 2450 },
-  { "rid": "codex-a1.2", "zh": null,  "skip": "already_zh" }
-]}
+  { "rid": "codex-a1.1", "zh": "…", "cached": false, "engine": "free", "ms": 2450, "attempts": [ … ] },
+  { "rid": "codex-a1.2", "zh": null, "cached": false, "skip": "already_zh" } ] }
 ```
 
-**响应里每个条目带三样东西**：译文、**谁译的**（`engine`）、**多久**（`ms`）。没译的带 `skip` 或 `miss` 的原因——插件不用猜。
+**响应里每个条目带三样东西**：译文、**谁译的**（`engine`）、**多久**（`ms`）。没译的带 `skip` 或 `miss` 的原因——插件不用猜。`skip` / `miss` / `engine` / `ms` / `attempts` 只在有的时候出现；命中缓存的条目只有 `zh` 和 `cached: true`。
 
 | 字段 | 必填 | 约束 |
 |---|---|---|
-| `plugin` | 是 | `[A-Za-z0-9_-]{1,32}`。注册表就位前只做格式校验；`/plugins` 上线后不在注册表里 → 401 |
-| `text` / `texts` | 是 | 每段 ≤ 8000 字符，超 → 413 |
-| `rids` | 否 | 与 `texts` 等长，≤ 64 字符 |
-| `hint.kind` | 否 | 影响排队优先级，不影响结果 |
+| `plugin` | 否 | `[a-z0-9][a-z0-9_-]{0,31}`，不合法 → 400，**不清洗**。给了就用它；没给就从 `rid` 前缀推断，且只认插件目录里真有清单的名字；推不出留空。**不在注册表里不是错误**——没有 401，归因缺了只是「未知」，不让翻译请求失败 |
+| `text` / `texts` | 是 | `text` 去空白后为空 → 400；`texts` 不是数组 → 400。每段字符数 > `policy.max_chars`（默认 8000）：单段端点 → 413；批量端点 → 该条 `skip: "too_long"`，整体仍 200 |
+| `rid` / `rids` | 否 | 单段：超过 64 字符截断。批量：必须与 `texts` 等长，否则 400。没给时网关生成 `gw-<序号>` |
+| 请求体 | — | 不是合法 JSON → 400 |
 
 ### 1.3 返回语义
 
 | 情况 | HTTP | 条目 | 插件做什么 |
 |---|---|---|---|
 | 译出 | 200 | `zh` 非空 | 显示 |
-| 不需要译 | 200 | `zh: null, skip: <原因>` | 不显示，**不重试** |
-| 译不出 | 200 | `zh: null, miss: <原因>` | 不显示，**不重试**（三档都试过了） |
-| 请求不合法 | 400 | — | 修请求 |
-| 段太长 | 413 | — | 截断或拆段 |
-| 插件未登记 | 401 | — | `tcn plugin add` |
-| 网关过载 | 429 | `Retry-After` | 放弃这段 |
+| 不需要译 | 200 | `zh: null, skip: short` / `already_zh` / `no_latin_words` | 不显示，**不重试** |
+| 译不出 | 200 | `zh: null, miss: <最后一档的结果>`，`attempts` 带每一档 | 不显示，**不重试**（引擎链都试过了） |
+| 请求不合法 | 400 | `{ "error": "…" }` | 修请求 |
+| 段太长 | 413 | `{ "error": "text too long" }`（仅单段端点） | 截断或拆段 |
+| 网关过载 | 429 | `{ "error": "overloaded" }` + `Retry-After: 1` | 放弃这段 |
+| 路径不存在 | 404 | `{ "error": "not found" }` | — |
 
-### 1.4 协议版本：插件声明依赖的内核版本
+`miss` 的取值是最后一档的 `result`：`timeout` / `error:<上游错误>` / `rejected:<原因>`（如 `placeholder_left`）；一档引擎都没配 → `no_engine`。批量端点里某个任务 panic → 该条 `miss: "internal_error"`（release 构建配置了 `panic = "abort"`，这种情况实际会是进程退出）。
+
+### 1.4 协议版本：清单声明依赖的内核版本
 
 ```json5
-// tcn-plugin.json5
-{ name: "codex", engine: ">=0.2.0 <0.3", protocol: 1 }
+// <插件目录>/<name>/tcn-plugin.json5
+{ name: "codex", version: "0.1.0", host: "codex", engine: ">=0.2.0 <0.3", protocol: 1, translate: { mode: "batch" } }
 ```
 
-加载时：`GET /healthz` → 网关版本不在范围内、或 `protocol` 不等 → **拒绝工作**，打一条明确日志（`plugin "codex" needs engine >=0.2.0 <0.3, gateway is 0.1.4`），**不猜着跑**。
+| 字段 | 必填 | 规则 |
+|---|---|---|
+| `name` | 是 | `[a-z0-9][a-z0-9_-]{0,31}`，必须等于目录名 |
+| `version` | 是 | `major.minor.patch` |
+| `host` | 是 | 宿主名 |
+| `engine` | 是 | 版本范围（`^0.2` 或 `>=0.2.0 <0.3`） |
+| `protocol` | 是 | 正整数 |
+| `translate.mode` | 否 | `batch` / `stream` / `scan`，默认 `batch`；写别的值是错，不猜 |
+
+**核对在网关侧做**：扫描插件目录时（`plugins.rs` 的 `Plugin::check` → `Manifest::check_against`）拿网关版本和 `http.rs` 的 `PROTOCOL` 核对每份清单。对不上 → 该插件 `incompatible`，原因带修法（`plugin "codex" needs engine >=0.2.0 <0.3, this tcn is 0.1.4 — upgrade tcn`；协议不等 → `upgrade` / `downgrade tcn`），**不猜着跑**。
 
 - `protocol` **只在破坏性变更时**升。加字段、加端点不升；插件**必须忽略**不认识的字段。
-- 核心**不维护旧插件兼容表**。核心升级后旧插件自己拒绝加载——这是对的。
+- 核心**不维护旧插件兼容表**。核心升级后旧插件在 `GET /plugins` 里就是 `incompatible`。
+- 插件自己启动时调 `/healthz` 比版本、不匹配就拒绝工作——**没有做**：没有任何插件这么做，见 §8。
 
-## 2. 路由 `[期一]`
+### 1.5 配置下发
 
-每段原文走这条流水线，任何一步拦下就返回 `null` + 原因：
+`GET /config` → `{ config, registry, version, policy, display, links, inject }`：
+
+- `policy` / `display` / `links` / `inject` 是插件契约块（snake_case）。`inject` 给页面注入 daemon：宿主清单、轮询间隔、日志设置——daemon 不读配置文件，全靠这一块。
+- `config` 是整份配置，密钥打码为 `***`；`registry` 是每个键的说明、取值范围、控件类型，设置页按它生成。
+- `version` 是配置内容的 SHA-256 前 16 位，同时放在 `ETag`。带 `If-None-Match`（弱校验 `W/` 和 `*` 也认）且未变 → 304。插件靠它做配置热更新。
+
+`PATCH /config`，请求体 `{ "set": { "<键>": <值> } }`，键用短名（`policy.min_chars`）。按注册表校验每个值（类型、范围、选项；`file-only` 的键拒改并说明去哪改），不认识的键 → 400；然后按行改写文件、写前解析、写盘、重载。响应同 `GET /config`，带新的 `ETag`。
+
+## 2. 路由
+
+每段原文走这条流水线（`router.rs` 的 `Router::translate`），任何一步拦下就返回 `null` + 原因。背压在它之前，由 HTTP 层的 `admit` 做：
 
 ```
-请求
+HTTP 层 admit   并发许可 max_concurrency → 满了排队(队列上限 queue_max)→ 队列满 429
  │
- ├─ ① 鉴权      plugin 在注册表里?启用了吗?          → 401 / 403
- ├─ ② 策略      min_chars / min_words / han_run       → skip
- ├─ ③ 限长      ≤ 8000 字符                            → 413
- ├─ ④ 去重      single-flight:同键在途请求共享结果     → (合并)
- ├─ ⑤ 缓存      SHA-256(v{管线} \0 {引擎} \0 {原文})  → 命中,0.3 ms
- ├─ ⑥ 背压      在途 ≤ max_concurrency?队列 ≤ max?    → 排队 / 429
- └─ ⑦ 引擎链    见 §3
+ └─ Router::translate
+     ├─ ① 限长   字符数 > policy.max_chars          → 413(单段)/ skip too_long(批量)
+     ├─ ② 策略   min_chars / min_words / han_run / word_run → skip
+     ├─ ③ 缓存   键 = sha256("v4\0v1\0" + 原文.trim());translate_code 开着时是 "v4c\0…"   → 命中直接返回
+     ├─ ④ 去重   single-flight:同键在途请求共享结果
+     └─ ⑤ 引擎链 见 §3;成功才写缓存
 ```
+
+缓存键的 `v4` 是管线版本 `PIPELINE_VERSION`（`cache.rs`）：改了遮罩 / 提示词 / 守卫的任何逻辑就要升它，否则修好的 bug 在缓存里永远是坏的。
 
 ### 2.1 去重（single-flight）
 
-两个插件同时送同一句、或流式场景同一段反复触发——**只打一次上游**。相同缓存键的在途请求共享同一个 future。
+两个插件同时送同一句、或流式场景同一段反复触发——**只打一次上游**。相同缓存键的在途请求订阅同一个结果（`broadcast`）；发起者半路崩了，订阅者自己再跑一次。`scheduler.single_flight = false` 时各打各的。
 
 ### 2.2 背压
 
-- 在途到 `max_concurrency` → 排队。
-- 队列到 `queue_max` → 429。
-- 单插件到 `max_inflight_per_plugin` → 该插件排队，别的插件不受影响。
-- `hint.kind`：`ui` > `body` > `reasoning`（用户先看到正文）。
+- 在途到 `max_concurrency` → 排队等并发许可。
+- 排队数到 `queue_max` → 429 + `Retry-After: 1`。
+- 没有按插件的配额：`max_inflight_per_plugin` 只是配置键，调度不读它。
+- 没有优先级：请求体里没有 `hint`。
 
 ### 2.3 参数
 
 ```json5
 {
-  policy: { min_chars: 6, min_words: 2, han_run: 4, word_run: 3, max_chars: 8000 },
+  policy: { min_chars: 6, min_words: 2, han_run: 4, word_run: 3, request_timeout_s: 8, element_min_chars: 12, max_chars: 8000 },
   scheduler: {
     max_concurrency: 8,
-    max_inflight_per_plugin: 4,
+    max_inflight_per_plugin: 4,   // 配置键存在,调度不读
     queue_max: 256,
-    debounce_ms: 400,          // 流式文本稳定多久才发(服务端防抖)
+    debounce_ms: 400,             // 配置键存在,调度不读
     single_flight: true,
   },
 }
 ```
 
-## 3. 翻译服务 `[现行]` + `[期一]`
+`policy.request_timeout_s` / `element_min_chars` 网关自己不用，随 `/config` 的 `policy` 块下发给插件，由插件用。
+
+## 3. 翻译服务
 
 ### 3.1 引擎链
 
 ```
-自有模型(OpenAI 兼容)  →  回退模型  →  免登录(Edge → Google)
-     timeout_s               同左          free_timeout_s
+自有模型(OpenAI 兼容,timeout_s)  →  回退模型(timeout_s)  →  免登录(Edge → Google GTX,free_timeout_s)
 ```
 
-逐档降级。一档失败（超时 / 连不上 / 返回垃圾 / 完整性不过）就试下一档。全败 → `miss`。
+逐档降级（`engine/mod.rs` 的 `Engines::translate`）。`base_url` 空的模型档不建、不记 attempt；`translator.free = false` 关掉免登录档。一档失败（超时 / 连不上 / 返回垃圾 / 完整性不过）就试下一档。全败 → `miss`。
 
 ### 3.2 每档的处理
 
 ```
-原文 → 遮罩(代码/路径/URL/#issue → {{n}}) → 引擎 → 守卫(剥拒答前后缀)
-     → 完整性(占位符全还原?有汉字?不等于原文?) → 还原 → 译文
+原文 → 遮罩(代码/路径/URL/#issue → {{n}}) → 引擎 → 剥拒答前后缀
+     → 还原(占位符全在?)→ 守卫(有汉字?不等于原文?)→ 译文
 ```
 
-任何一步不过 → 这一档失败。**绝不让半成品进缓存**。
+任何一步不过 → 这一档失败，原因记进 `attempts`。**绝不让半成品进缓存**（`router.rs` 只在 `zh` 非空时写）。
 
 ### 3.3 可用性
 
 | 故障 | 行为 |
 |---|---|
 | 某档挂起 | 熔断（各自的 timeout），降级 |
-| 某档返回原文 | 判失败，降级 |
+| 某档返回原文 / 没有汉字 | 守卫判失败，降级 |
 | 译文丢占位符 | 判失败，降级 |
-| 全败 | `miss`，**不写缓存** |
-| 缓存库损坏 | 禁用缓存，继续服务 |
-| 配置坏了 | 保留上一份 |
+| 全败 | `miss`，**不写缓存**，下次还会重试 |
+| 缓存库打不开 | 告警，禁用缓存继续服务（`Store::ephemeral`） |
+| 配置语法坏了 | 启动时报行列号后退出；运行中只有 `PATCH /config` 会改配置，写盘前校验，坏了不写 |
+
+每一条对应的测试见 `docs/quality-verification.md` §2。
 
 **最坏结果永远是「这一段没译文」，不是「宿主卡住」或「返回错的东西」。**
 
 ### 3.4 性能——时间花在哪
 
-| 环节 | 耗时 | 怎么优化 |
-|---|---|---|
-| 核心自身（路由 + 缓存 + 序列化） | 0.57 ms（Python）→ **≤ 0.3 ms**（Rust） | 换语言 |
-| 免登录通道 | 2000–3000 ms | 连接复用、通道粘性 |
-| 本地模型 | 300–800 ms | 配 `base_url` |
-| 解释器启动（钩子） | 50 ms → **2 ms** | 编译成二进制 |
+一次翻译的时间几乎全在引擎：免登录通道是秒级，本地模型是百毫秒级，网关自身（路由 + 缓存 + 序列化）的开销远小于它们。基线数字与测法见 `docs/quality-verification.md` §1（Rust 网关落地后没有再测）。
 
-**网关不是瓶颈**。有效的优化按收益：缓存（4400×）> 批量并发（2.4×）> 本地模型（3–8×）> 策略预筛（不发请求）> single-flight（请求数 < 1/3）。
+能缩短等待的手段，代码里都有：缓存命中不打上游、批量端点并发处理、配 `base_url` 用本地模型、策略预筛不发请求、single-flight 合并在途请求。
 
-## 4. 插件管理 `[期一]`
+## 4. 插件管理
 
 ### 4.1 核心管什么
 
 | 做 | 不做 |
 |---|---|
-| 注册表：每个插件的清单、状态、版本要求 | **不加载插件代码**（宿主加载） |
-| 清单校验：`tcn plugin validate` | 不控制加载时机 |
-| 版本核对：`tcn doctor` 报哪个插件不兼容 | 不管插件内部实现 |
-| 状态探测：装了没、通不通（只读宿主的登记文件） | |
-| 启停：`PATCH /plugins/{name} { enabled: false }` | |
+| 注册表：扫描插件目录，每份清单的状态、版本要求（`GET /plugins`） | **不加载插件代码**（宿主加载） |
+| 清单校验：能解析、名字合规、目录名 = `name` | 不控制加载时机 |
+| 版本核对：`doctor` 汇总报哪个插件不兼容 | 不管插件内部实现 |
+| 启停：`PATCH /plugins/{name} { enabled: false }`，落盘 | 不探测宿主目录（装没装、通不通） |
 
 ### 4.2 生命周期（五种，各由宿主管）
 
@@ -220,85 +251,111 @@ POST /translate/batch
 
 **崩溃隔离是白捡的**：插件不在核心进程里。核心自己不崩靠 §3.3 的防线。
 
-### 4.3 沙箱
+### 4.3 进程内第三方代码
 
-跑在核心进程里的第三方代码（翻译引擎插件、后处理器）——如果将来支持——**必须**是 WASM（wasmtime）：内存隔离、无文件 / 网络、CPU 可限。原生动态库不行。`[待定]` 要不要支持。
+不支持。没有任何第三方代码跑在核心进程里（翻译引擎、后处理器都是核心自己的模块），所以没有沙箱这一层。要不要支持见 §8。
 
-## 5. 记录分析 `[期一]`
+## 5. 记录分析
 
 ### 5.1 记什么
 
-每条翻译一条记录（JSONL + 缓存库）：
+每条翻译一条记录（JSONL，`records/records.jsonl`），原文与译文只在缓存库：
 
 ```json
-{ "ts": 1734500000.123, "rid": "codex-a1.1", "plugin": "codex",
-  "engine": "free", "channel": "edge", "ms": 2450, "cached": false,
-  "chars": 63, "quality": { "placeholders_ok": true, "refusal": false, "changed": true },
-  "attempts": [ { "engine": "openai", "ms": 4001, "result": "timeout" }, { "engine": "free", "ms": 2450, "result": "ok" } ] }
+{ "ts": 1797900000.123, "rid": "codex-a1.1", "plugin": "codex",
+  "engine": "free", "ms": 2450, "cached": false, "chars": 63,
+  "quality": { "placeholders_ok": true, "refusal": false, "changed": true },
+  "attempts": [ { "engine": "openai", "ms": 4001, "result": "timeout" }, { "engine": "free", "ms": 2450, "result": "ok" } ],
+  "cache_key": "<sha256>", "outcome": { "kind": "ok" } }
 ```
 
-- **原文只进缓存库**（`src` 列），不进日志——日志会轮转，缓存库才是可检索的。
-- `quality` 是**自动信号**，零成本：占位符完整性、是否空、是否等于原文、是否拒答。不调用模型打分。
+- **原文只进缓存库**（`src` 列），不进记录——记录文件会长期保留、轮转、被复制去排查。记录靠 `cache_key` 指回缓存库取「原文 → 译文」。
+- 跳过 / 失败的条目没有缓存键，记 `outcome` 的原因和原文前 ≤ 120 个字符（`src_head`）。
+- `quality` 是**自动信号**，零成本：`changed`（译文不等于原文）；`placeholders_ok` / `refusal` 在记录里恒为 `true` / `false`——守卫不过的候选到不了记录。不调用模型打分。
 - `attempts` 记每一档的结果——「谁译的、试了几次、前面为什么失败」一目了然。
 
 ### 5.2 查什么
 
 | 需要 | 怎么查 |
 |---|---|
-| 这段为什么没译 | `tcn logs rid <id>` |
-| 哪个插件用得多 | `GET /records?group=plugin` |
-| 哪个引擎最快 / 最常失败 | `GET /records?group=engine` |
-| 缓存命中率 | `tcn cache stats` |
-| 某句话怎么翻的 | `tcn search "<关键词>"` |
-| 质量趋势 | `GET /records?metric=quality&window=7d` |
+| 这段为什么没译 | `GET /records/search?q=<rid>`，看 `outcome` / `attempts`；`with_text=1` 附原文 |
+| 某句话怎么翻的 | `GET /records/search?q=<关键词>`（缓存库的原文 / 译文 + 记录的 rid / 插件 / 引擎，取并集） |
+| 哪个插件用得多 | `GET /records` 的 `by_plugin`；`?plugin=<name>` 只看一个 |
+| 译文总数、命中率、P50 / P95 | `GET /status` 的 `overview`（最近 100 条） |
+| 缓存里多少条 | `GET /status` 的 `cache.entries` |
+| 按缓存键取原文 / 译文 | `GET /records/text/{key}` |
+
+没有按引擎分组、没有质量趋势、没有 `tcn logs rid` / `tcn cache stats` 这类命令，见 §8。
 
 ### 5.3 闭环
 
 | 事件 | 动作 |
 |---|---|
-| 日志到 `max_bytes` | 轮转，保留 `backup_count` 份 |
-| 缓存到 `ttl_days` | 读时判过期；每 100 次写入修剪 |
-| 缓存 > `cache_max_mb` `[期一]` | LRU 淘汰最旧的 |
-| `tcn clean` | 清过期缓存、旧日志、`.work/` 临时文件 |
+| 记录文件再加一行会超过 `records.max_bytes` | 轮转成 `.1`，旧的往后挪，保留 `records.backup_count` 份 |
+| 缓存条目早于 `translator.cache_ttl_days` | 读时判过期，当作不存在 |
+| 启动 | 不清理任何东西（`Cache::prune` 有实现但没有调用方） |
 
 ## 6. 验证矩阵
 
 每个属性配一个**可执行的证明**。详见 `docs/quality-verification.md`。
 
 ```
-        端到端  7 个插件 × 真实宿主
-      契约     每个端点一组请求→响应快照
-    属性测试  遮罩往返 / 键唯一 / 策略单调
-   单元      58 黄金 + 17 回归 + 参数有效性
+checks/all.sh(本地与 CI 共用;不联网、不需要真实宿主)
+  cargo fmt --all -- --check · cargo clippy --workspace --all-targets -- -D warnings · cargo test --workspace
+  checks/kit-sync.py(+ --selftest)· checks/dsh-demo/kit-test.js · checks/codex-hook.py · checks/claude-hook.py
+  checks/install-wizard.py · checks/hermes-plugin.py · checks/omp-links.py(需要 bun)· checks/orca-mockcdp.js
+  --fast 之外:checks/inject-sel.py、checks/orca-browser.js(需要本机 Chrome)
+CI(.github/workflows/checks.yml)
+  rust(stable):fmt / clippy / test
+  py 3.10–3.13:kit-sync、omp-links、codex-hook、claude-hook、hermes-plugin、install-wizard
+  node 18 / 20 / 22:语法、dsh 纯函数、mock CDP、真实 Chrome 里的页面脚本与选择器
+端到端(真实宿主,联网,不进 CI)
+  checks/omp-demo.sh · checks/omp-display.sh(断言在 checks/omp-display-assert.py)· checks/codex-demo.sh
+  checks/hermes-demo.sh · checks/dsh-demo.sh · checks/ui-rust.js(管理界面)
+Rust 测试(crates/tcn-gateway/tests/)
+  遮罩黄金 58 例(mask_golden.rs)· 策略回归 17 例(policy.rs)· 契约(router.rs / admin_api.rs / http_contract.rs)
+  引擎链(engine.rs,wiremock 假上游)· 清单 / 注册表 / 记录 / 配置 / CLI / semver
 ```
 
-**参数不是「配了」，是「配了且有效」**——每个性能参数都有一条「改了它，行为确实变」的测试。
+**参数不是「配了」，是「配了且有效」**——`router.rs` 里有一组「改了它，行为确实变」的测试：`policy_min_words_change_flips_a_short_sentence`、`policy_max_chars_change_moves_the_413_boundary`、`cache_ttl_zero_expires_immediately`、`single_flight_off_deduplicates_nothing`。哪些参数还没有这种测试见 `docs/quality-verification.md` §1.3。
 
 ## 7. 模块划分（高内聚）
 
 ```
 crates/tcn-gateway/src/
-├── mask.rs       遮罩与还原(纯函数)          ← 黄金数据
+├── main.rs       二进制入口:--check / --write-defaults / 起服务
+├── http.rs       全部端点 + 管理界面静态资源(薄)
+├── config.rs     JSON5 读、默认值、校验
+├── registry.rs   配置项注册表:设置页与 --write-defaults 按它生成
 ├── policy.rs     要不要译(纯函数)            ← 回归用例
+├── mask.rs       遮罩与还原(纯函数)          ← 黄金数据
 ├── guard.rs      完整性与拒答(纯函数)
-├── cache.rs      SQLite
-├── router.rs     ① 路由流水线(鉴权 → 策略 → 去重 → 缓存 → 背压)
+├── cache.rs      缓存键 + SQLite
+├── router.rs     ① 路由流水线(限长 → 策略 → 缓存 → 去重)
 ├── engine/       ③ 引擎链
-│   ├── mod.rs    调度:降级、超时、attempts
+│   ├── mod.rs    调度:降级、每档 attempts
 │   ├── openai.rs 自有模型 / 回退
 │   └── free.rs   免登录两通道 + 粘性
-├── plugins.rs    ② 注册表、清单校验、版本核对
-├── records.rs    ④ JSONL、检索、统计
-├── config.rs     JSON5 读、校验、热重载
-├── http.rs       路由(薄)
-└── main.rs
+├── manifest.rs   清单 tcn-plugin.json5 的解析与核对
+├── plugins.rs    ② 注册表:扫描、状态、启停、doctor
+├── records.rs    ④ JSONL 记录、检索、统计、轮转
+├── semver.rs     版本与范围
+└── lib.rs
+crates/tcn-gateway/ui/   管理界面(index.html、ui.css、ui.js、nav.js),编进二进制
 ```
 
-`mask` / `policy` / `guard` 不得 `use` 任何 I/O。`http.rs` 不得含业务逻辑。
+`mask` / `policy` / `guard` 不得 `use` 任何 I/O。`http.rs` 不得含业务逻辑。这两条没有自动化检查，靠评审。
 
-## 8. 待你定
+## 8. 未实现与待定
 
-1. **`/translate/async` + `/events`** 做不做？做了钩子类插件能「丢过去就走」。
-2. **WASM 第三方引擎插件**要不要？不要的话 §4.3 删掉。
-3. **超长段**：413 拒绝，还是截断后翻？
-4. **`hint.kind` 优先级**要不要？不要的话调度更简单。
+| 项 | 现状 |
+|---|---|
+| `/translate/async` + `/events`（SSE） | 没做。钩子类插件用 `/translate/batch` 同步等。**待定**：值不值得做 |
+| `hint.kind` 优先级（`ui` > `body` > `reasoning`） | 没做。请求体没有 `hint`，调度没有优先级。**待定**：要不要 |
+| 进程内第三方代码（WASM 引擎插件） | 没做，也没有需求。**待定**：不要的话 §4.3 就到此为止 |
+| 配置文件监听热重载 | 没做。网关只在启动时和 `PATCH /config` 时重新加载配置，手工改 `config.json5` 后要重启。**待定**：要不要做 |
+| `scheduler.max_inflight_per_plugin` / `scheduler.debounce_ms` | 配置键与注册表条目都在，设置页上能改，调度不读。**待定**：实现，还是删掉 |
+| 插件启动时自己核对 `/healthz` 的 `protocol` / `version` | 没做。版本核对只在网关侧（`GET /plugins`） |
+| 按插件鉴权（不在注册表 → 401 / 403） | 没做。`plugin` 只做格式校验；归因靠 `rid` 前缀推断 |
+| `GET /plugins/{name}` 单个详情、`GET /records?group=` / `?metric=` | 没做。详情看 `GET /plugins` 的列表，统计看 `GET /status` |
+| `DELETE /cache`、`tcn cache stats` / `tcn clean` / `tcn logs rid` / `tcn search` / `tcn plugin validate` / `tcn doctor` | 没做。`Cache::clear` / `prune` 有实现但没有调用方 |

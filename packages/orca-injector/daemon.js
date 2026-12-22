@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 "use strict";
 
-// Bilingual-Sidecar / orca-injector daemon
+// tcn / orca-injector daemon
 // 通过 CDP 发现各宿主(Orca / WorkBuddy)的 page target,注入 inject.js 并保活:
 // 逐个端点轮询 /json,按 url 认出宿主(带 host 注入);心跳发现页面重载后在同一 socket 上重注入;
-// watchFile 热重载脚本与配置。
+// watchFile 热重载脚本。配置不读文件:除了网关地址,全部向网关的 /config 要(和其余插件一样)。
 
 const fs = require("fs");
 const path = require("path");
 const WebSocket = require("ws");
-const yaml = require("js-yaml");
 
-const CONFIG_PATH = process.env.BSC_CONFIG || path.resolve(__dirname, "..", "..", "config.yaml");
+// 引导信息:网关在哪。这是 daemon 唯一必须从外部知道的事 —— 其余配置都向它要。
+// 兼容旧名 BSC_GATEWAY_URL;也接受完整的 /translate 地址(自动去掉后缀)。
+const GATEWAY = String(process.env.TCN_GATEWAY_URL || process.env.BSC_GATEWAY_URL || "http://127.0.0.1:18080")
+  .trim()
+  .replace(/\/+$/, "")
+  .replace(/\/translate$/, "");
 const INJECT_PATH = path.resolve(__dirname, "inject.js");
 const HEARTBEAT_MS = 5000;
 // 心跳顺带取走页面的日志队列(inject.js 没有文件系统,它的事件经这里回到 daemon 落盘)
@@ -19,20 +23,17 @@ const HEARTBEAT_EXPR = "(() => { const q = (window.__BSC_LOG__ || []).splice(0);
 const POLL_TIMEOUT_MS = 3000;
 const RELOAD_DEBOUNCE_MS = 300;
 
-// 与根 config.yaml 的缺省值一致;只取本模块用到的 section,按 section 浅合并
+// 网关不在时的回退值:与网关 /config 下发的同名段同形。网关侧才是权威。
 const DEFAULTS = {
-  orca: { cdp_url: "http://127.0.0.1:9222", poll_interval_s: 2 },
-  // CDP 端点清单:逐个轮询 /json,url 命中 url_match(正则)的 page target 注入并带上 host = name
-  // (WorkBuddy 的端口来自启动时的 WORKBUDDY_REMOTE_DEBUGGING_PORT)。inject.hosts 没配时用这份默认,
-  // 其中 orca 一项跟随旧的 orca.cdp_url:只配了 orca.cdp_url 的单目标配置照常可用
+  // 与网关 config 的 inject 段一致(crates/tcn-gateway/src/config.rs 的 defaults())
   inject: {
     hosts: [
       { name: "orca", cdp_url: "http://127.0.0.1:9222", url_match: "." },
       { name: "workbuddy", cdp_url: "http://127.0.0.1:9333", url_match: "." },
     ],
+    poll_interval_s: 2,
+    log: { dir: "logs", level: "info", max_bytes: 2000000, backup_count: 5 },
   },
-  gateway: { host: "127.0.0.1", port: 18080 },
-  log: { dir: "logs", level: "info", max_bytes: 2000000, backup_count: 5 },
 };
 // 网关不在时的保守默认值:与内核 DEFAULTS 一致(内核侧的判定才是权威)
 const FALLBACK_CONFIG = {
@@ -44,7 +45,7 @@ const FALLBACK_CONFIG = {
 // ---- 统一日志:与 Python 侧同构的 JSON 行(ts / level / component / rid / msg + 事件字段)----
 // 文件 <log.dir>/daemon.log 按大小轮转;stderr 打简短格式(前台运行时看)。
 const LEVELS = ["debug", "info", "warning", "error"];
-let LOG = { dir: null, level: "info", maxBytes: DEFAULTS.log.max_bytes, backupCount: DEFAULTS.log.backup_count };
+let LOG = { dir: null, level: "info", maxBytes: DEFAULTS.inject.log.max_bytes, backupCount: DEFAULTS.inject.log.backup_count };
 
 function logAt(level, msg, fields) {
   if (LEVELS.indexOf(level) < LEVELS.indexOf(LOG.level)) return;
@@ -86,64 +87,64 @@ function log(msg, fields) {
   logAt("info", msg, fields);
 }
 
-function loadConfig() {
-  let file = {};
-  try {
-    file = yaml.load(fs.readFileSync(CONFIG_PATH, "utf8")) || {};
-  } catch (err) {
-    log(`config unreadable (${err.message}), using defaults`);
-  }
-  const lc = { ...DEFAULTS.log, ...(file.log || {}) };
+// 日志设置:网关下发的 inject.log(缺键用默认值;网关不在时就是默认值)。
+// 网关下发的是绝对路径(它已按自己的配置文件所在目录解析过);只有用内置默认值时,相对目录才相对 daemon 的工作目录
+function setLog(settings) {
+  const lc = { ...DEFAULTS.inject.log, ...(settings || {}) };
   LOG.level = LEVELS.includes(String(lc.level).toLowerCase()) ? String(lc.level).toLowerCase() : "info";
-  LOG.maxBytes = Number(lc.max_bytes) || DEFAULTS.log.max_bytes;
+  LOG.maxBytes = Number(lc.max_bytes) || DEFAULTS.inject.log.max_bytes;
   LOG.backupCount = Number(lc.backup_count) || 0;
-  // 相对路径相对 config.yaml 所在目录(与 Python 侧一致)
-  LOG.dir = path.isAbsolute(String(lc.dir)) ? String(lc.dir) : path.resolve(path.dirname(path.resolve(CONFIG_PATH)), String(lc.dir));
+  LOG.dir = path.resolve(String(lc.dir));
   try {
     fs.mkdirSync(LOG.dir, { recursive: true });
   } catch (err) {
     process.stderr.write(`daemon: cannot create log dir ${LOG.dir}: ${err.message}\n`);
     LOG.dir = null;
   }
-  const orca = { ...DEFAULTS.orca, ...file.orca };
-  const listed = file.inject && Array.isArray(file.inject.hosts) && file.inject.hosts.length ? file.inject.hosts : DEFAULTS.inject.hosts.map((h) => (h.name === "orca" ? { ...h, cdp_url: orca.cdp_url } : h));
+}
+
+// 宿主清单:网关下发的 inject.hosts。同名同端点的宿主沿用原来的 down 状态(poll failed 只在由通转断时记一次)
+function buildHosts(list, prev) {
   const hosts = [];
-  for (const h of listed) {
+  for (const h of list) {
     // 正则在加载时编译:留到轮询里才抛就是未处理的 rejection,整个 daemon 会退出
     if (!h || !h.name || !h.cdp_url) {
       logAt("warning", `inject.hosts: entry needs name and cdp_url, skipped: ${JSON.stringify(h)}`);
       continue;
     }
     try {
-      hosts.push({ name: String(h.name), cdp_url: String(h.cdp_url), url_match: new RegExp(h.url_match ?? "."), down: false });
+      const old = prev.find((p) => p.name === h.name && p.cdp_url === h.cdp_url);
+      hosts.push({ name: String(h.name), cdp_url: String(h.cdp_url), url_match: new RegExp(h.url_match ?? "."), down: old ? old.down : false });
     } catch (err) {
       logAt("warning", `inject.hosts ${h.name}: bad url_match ${JSON.stringify(h.url_match)} (${err.message}), skipped`);
     }
   }
-  return {
-    orca,
-    hosts,
-    gateway: { ...DEFAULTS.gateway, ...file.gateway },
-    log: lc,
-  };
+  return hosts;
 }
 
-// 页面里 fetch 的目标:网关地址。0.0.0.0 / :: 这类监听地址要换成回环地址
-function gatewayBase() {
-  const { host, port } = cfg.gateway;
-  const h = !host || host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host;
-  return `http://${h.includes(":") ? `[${h}]` : h}:${port}`;
+// 网关的 inject 段落地:宿主清单、轮询间隔、日志。没下发(或网关不在)时用默认清单,下一次心跳再要
+function applyInject(inject) {
+  const hosts = buildHosts(inject && Array.isArray(inject.hosts) && inject.hosts.length ? inject.hosts : DEFAULTS.inject.hosts, cfg.hosts);
+  const interval = Number(inject && inject.poll_interval_s) || DEFAULTS.inject.poll_interval_s;
+  const names = (list) => JSON.stringify(list.map((h) => [h.name, h.cdp_url]));
+  const hostsChanged = names(hosts) !== names(cfg.hosts);
+  setLog(inject && inject.log);
+  cfg = { hosts, poll_interval_s: interval };
+  clearInterval(pollTimer);
+  pollTimer = setInterval(poll, pollMs());
+  log("inject config applied", { hosts: hosts.map((h) => h.name).join(","), poll_s: interval });
+  if (hostsChanged) poll(); // 新增的宿主不等下一个间隔
 }
 
 function pollMs() {
   // 下限 200ms:防止误配成 0 把 /json 打爆
-  return Math.max(200, Number(cfg.orca.poll_interval_s) * 1000 || DEFAULTS.orca.poll_interval_s * 1000);
+  return Math.max(200, cfg.poll_interval_s * 1000);
 }
 
-let cfg = loadConfig();
-let translateUrl = `${gatewayBase()}/translate`;
-let remote = structuredClone(FALLBACK_CONFIG); // 网关 /config 下发的部分(policy + display);取不到用默认值
-let version = -1; // 网关的配置版本号:变了(用户改了 config.yaml)就重注入页面,新显示设置立即生效
+let cfg = { hosts: buildHosts(DEFAULTS.inject.hosts, []), poll_interval_s: DEFAULTS.inject.poll_interval_s }; // 网关应答前的默认清单
+const translateUrl = `${GATEWAY}/translate`;
+let remote = structuredClone(FALLBACK_CONFIG); // 网关 /config 下发的部分(policy + display + links);取不到用默认值
+let version = null; // 网关的配置版本号(内容哈希):变了就重注入页面,新显示设置立即生效
 let pollTimer = null;
 let polling = false;
 
@@ -180,24 +181,28 @@ function buildExpression(t, reinject) {
   return `${preamble}\n${fs.readFileSync(INJECT_PATH, "utf8")}`;
 }
 
-// 向网关要配置(策略 + 显示:规则只在内核定义一次,页面脚本不再各写一套)。
+// 向网关要配置:inject 段(宿主 / 轮询 / 日志)在这里落地;policy / display / links 原样交给页面
+// (规则只在内核定义一次,页面脚本不再各写一套)。
 // 取不到就用默认值并记一条 warning:页面照样注入,内核侧的判定会兜底。
 // 返回 true = 网关配置版本变了(调用方据此重注入页面)。
-async function loadPolicy() {
+async function fetchConfig() {
   try {
     const headers = {};
-    if (version >= 0) headers["If-None-Match"] = `"${version}"`; // 没变就是 304:心跳里每次都调,不能每次都重拉
-    const r = await fetch(`${gatewayBase()}/config`, { headers, signal: AbortSignal.timeout(3000) });
+    if (version !== null) headers["If-None-Match"] = `"${version}"`; // 没变就是 304:心跳里每次都调,不能每次都重拉
+    const r = await fetch(`${GATEWAY}/config`, { headers, signal: AbortSignal.timeout(3000) });
     // 304 必须在 ok 之前判:fetch 对 304 的 r.ok 是 false(ok = 200–299),否则每个心跳都会把它当成失败记一条假警告
     if (r.status === 304) return false;
     if (!r.ok) throw new Error(`http ${r.status}`);
     const j = await r.json();
     remote = { policy: { ...FALLBACK_CONFIG.policy, ...(j.policy || {}) }, display: { ...FALLBACK_CONFIG.display, ...(j.display || {}) }, links: { ...FALLBACK_CONFIG.links, ...(j.links || {}) } };
-    const changed = typeof j.version === "number" && j.version !== version;
-    version = typeof j.version === "number" ? j.version : version;
+    // 网关给的版本号是内容哈希(字符串);检查里的假网关用数字 —— 按字符串比,两种都对
+    const changed = j.version != null && String(j.version) !== String(version);
+    if (j.version != null) version = j.version;
     logAt("debug", "config.loaded", { version, display: remote.display });
-    if (changed) log(`gateway config changed (version ${version})`);
-    return changed;
+    if (!changed) return false;
+    log(`gateway config changed (version ${version})`);
+    applyInject(j.inject);
+    return true;
   } catch (err) {
     logAt("warning", `config fetch failed: ${err.message} (using defaults)`, remote.policy);
   }
@@ -301,12 +306,7 @@ async function poll() {
 
 async function heartbeat() {
   // 心跳顺带问网关「配置变了没」(带 ETag,没变是 304):变了就重注入,页面按新的显示设置重画
-  if (await loadPolicy()) {
-    for (const t of targets.values()) {
-      if (t.ws?.readyState !== WebSocket.OPEN) continue;
-      inject(t, true).catch((err) => log(`reinject (config changed) failed ${t.id}: ${err.message}`, { host: t.host }));
-    }
-  }
+  if (await fetchConfig()) reinjectAll("config changed");
   for (const t of targets.values()) {
     if (t.ws?.readyState !== WebSocket.OPEN) continue;
     try {
@@ -325,41 +325,24 @@ async function heartbeat() {
   }
 }
 
-function reloadAll(reason) {
-  const prevUrl = translateUrl;
-  const prevRemote = JSON.stringify(remote);
-  cfg = loadConfig();
-  translateUrl = `${gatewayBase()}/translate`;
-  clearInterval(pollTimer);
-  pollTimer = setInterval(poll, pollMs());
-  loadPolicy().then(() => {
-    log(`reloaded ${reason}: translateUrl ${translateUrl}, poll every ${pollMs() / 1000}s, hosts ${cfg.hosts.map((h) => h.name).join(",")}`);
-    // 只改了与本模块无关的配置项时不必重注入,免得页面闪一下
-    if (!reason.includes("inject.js") && translateUrl === prevUrl && JSON.stringify(remote) === prevRemote) return;
-    for (const t of targets.values()) {
-      if (t.ws?.readyState !== WebSocket.OPEN) continue;
-      inject(t, true).catch((err) => log(`reinject failed ${t.id}: ${err.message}`, { host: t.host }));
-    }
-  });
+// 给所有连着的页面重注入(带 reinject 标记:页面自己清掉旧 UI 再来)
+function reinjectAll(reason) {
+  for (const t of targets.values()) {
+    if (t.ws?.readyState !== WebSocket.OPEN) continue;
+    inject(t, true).catch((err) => log(`reinject (${reason}) failed ${t.id}: ${err.message}`, { host: t.host }));
+  }
 }
 
+// inject.js 改了就重注入。watchFile 用 stat 轮询,编辑器"原子替换"式的保存也能感知;去抖:一次保存可能触发两次 stat 变化
 let reloadTimer = null;
-const reloadReasons = new Set(); // 去抖窗口内的变更原因都留着:inject.js 与 config.yaml 同时改时不能只剩后者
-function scheduleReload(reason) {
-  reloadReasons.add(reason);
+fs.watchFile(INJECT_PATH, { interval: 500 }, (cur, prev) => {
+  if (cur.mtimeMs === prev.mtimeMs) return;
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(() => {
-    const reasons = [...reloadReasons];
-    reloadReasons.clear();
-    reloadAll(reasons.join(" + "));
+    log("reloaded inject.js");
+    reinjectAll("inject.js");
   }, RELOAD_DEBOUNCE_MS);
-}
-// watchFile 用 stat 轮询,编辑器"原子替换"式的保存也能感知
-for (const [file, reason] of [[INJECT_PATH, "inject.js"], [CONFIG_PATH, "config.yaml"]]) {
-  fs.watchFile(file, { interval: 500 }, (cur, prev) => {
-    if (cur.mtimeMs !== prev.mtimeMs) scheduleReload(reason);
-  });
-}
+});
 
 function shutdown() {
   log("exit");
@@ -369,8 +352,13 @@ function shutdown() {
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
-log(`start: cdp ${cfg.hosts.map((h) => `${h.name}=${h.cdp_url}`).join(" ")}, gateway ${gatewayBase()}, config ${CONFIG_PATH}`);
-loadPolicy();
-poll();
-pollTimer = setInterval(poll, pollMs());
-setInterval(heartbeat, HEARTBEAT_MS);
+(async () => {
+  // 先问一次网关再开始轮询:网关在,第一轮就用它下发的宿主清单;不在(或超时)用默认清单
+  await fetchConfig();
+  if (LOG.dir === null) setLog(); // 网关没应答:日志按默认设置落盘
+  log(`start: gateway ${GATEWAY}, hosts ${cfg.hosts.map((h) => `${h.name}=${h.cdp_url}`).join(" ")}`);
+  poll();
+  // 网关应答过的话 applyInject 已经建好了定时器:再建一个会泄漏,泄漏的那个会一直按启动时的间隔轮询
+  pollTimer ??= setInterval(poll, pollMs());
+  setInterval(heartbeat, HEARTBEAT_MS);
+})();

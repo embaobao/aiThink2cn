@@ -3,7 +3,7 @@
 
 它守住的是几类真实出现过的 bug:重跑重复登记、卸载「说完成却没做」、dry-run 假报完成、
 比对用 json.dumps 字符串导致永远匹配不上。需要本机有 claude / dsh 命令(没有则跳过对应宿主)。
-用法:.venv/bin/python checks/install-wizard.py
+用法:python3 checks/install-wizard.py
 """
 from __future__ import annotations
 

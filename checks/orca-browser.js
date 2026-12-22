@@ -24,7 +24,7 @@ const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/M
 const CDP_PORT = 19333;
 const WORKBUDDY_PORT = 9333;
 const PORT = 18081;
-const CFG = path.join(__dirname, "config-browser.yaml");
+const LOG_DIR = path.resolve(__dirname, "..", ".work", "orca-browser-logs"); // 下发给 daemon 的日志目录(inject.log.dir):运行产物不进 checks/
 const PROFILE = path.resolve(__dirname, "..", ".work", "orca-browser-profile"); // 运行产物不进 checks/
 
 // 测试页按 Orca 真实锚点搭:消息容器 data-native-chat-message-id、推理块 group/reasoning、
@@ -61,6 +61,12 @@ const server = http.createServer((req, res) => {
   if (req.method === "GET" && req.url === "/page.html") {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     return res.end(PAGE);
+  }
+  // daemon 不读配置文件,只向网关的 /config 要 inject 段(宿主清单 / 轮询间隔 / 日志)。这个检查里没有真网关,
+  // 由本脚本扮演:只下发 daemon 要用的那段,策略与显示让 daemon 用它的内置默认值
+  if (req.method === "GET" && req.url === "/config") {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ version: "browser-check", inject: { hosts: [{ name: "orca", cdp_url: `http://127.0.0.1:${CDP_PORT}`, url_match: "." }], poll_interval_s: 0.3, log: { dir: LOG_DIR } } }));
   }
   if (req.method === "POST" && req.url === "/translate") {
     let body = "";
@@ -174,8 +180,6 @@ const hasCard = (id) => `!!document.querySelector("#${id} + .bilingual-zh")`;
 
 async function main() {
   await new Promise((r) => server.listen(PORT, "127.0.0.1", r));
-  // daemon 从 gateway 段取网关地址(不再从 proxy 段推):这个检查里 mock 服务的 /translate 扮演网关
-  fs.writeFileSync(CFG, `# browser-check override\norca:\n  cdp_url: http://127.0.0.1:${CDP_PORT}\n  poll_interval_s: 0.3\ngateway:\n  host: 127.0.0.1\n  port: ${PORT}\n`);
   helpersBefore = chromeHelperPids();
 
   chrome = spawn(
@@ -185,7 +189,8 @@ async function main() {
   );
   await waitFor(async () => (await fetch(`http://127.0.0.1:${CDP_PORT}/json/version`)).ok, "chrome cdp endpoint", 15000);
 
-  daemon = spawn(process.execPath, ["daemon.js"], { cwd: ORCA, env: { ...process.env, BSC_CONFIG: CFG }, stdio: ["ignore", "pipe", "pipe"] });
+  // 网关地址是 daemon 唯一要从外部知道的事:指向本脚本(/translate 与 /config 都由它扮演)
+  daemon = spawn(process.execPath, ["daemon.js"], { cwd: ORCA, env: { ...process.env, TCN_GATEWAY_URL: `http://127.0.0.1:${PORT}` }, stdio: ["ignore", "pipe", "pipe"] });
   for (const s of [daemon.stdout, daemon.stderr]) {
     s.on("data", (d) => {
       const text = d.toString();
@@ -456,4 +461,5 @@ main()
       }
     }
     fs.rmSync(PROFILE, { recursive: true, force: true });
+    fs.rmSync(LOG_DIR, { recursive: true, force: true });
   });

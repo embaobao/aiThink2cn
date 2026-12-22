@@ -1,238 +1,207 @@
 # tcn 运行架构:用户配置、插件生命周期、闭环
 
-> 状态:**方案,待实施**。实施时以本文为准;与代码不一致时改本文并注明原因。
+> 状态:本文按现状描述(`crates/tcn-gateway`)。已实施的部分按本文;未实施的部分在文末 §6 列出,每条附现状替代物。
 > 产品事实见 [PRODUCT.md](../PRODUCT.md)。
 
 ## 0. 一句话
 
-tcn = **一个翻译核心(Rust 单二进制)+ 七个插件(每个 agent 一个)+ 一个管理界面**。核心只管翻译,其余都是插件。译文永不进入模型上下文。
+tcn = **一个翻译核心(Rust 单二进制 `tcn-gateway`)+ 七个插件(每个 agent 一个)+ 一个管理界面**。核心只管翻译,其余都是插件。译文永不进入模型上下文。
 
-## 1. 用户级配置:初始化与使用
+## 1. 用户级配置:目录与配置文件
 
 ### 1.1 目录布局
 
-tcn 把**所有**用户数据放在一个根目录下。默认 `~/.tcn`,可用环境变量 `TCN_HOME` 覆盖。
+没有统一的家目录。所有可写路径都从**配置文件所在目录**出发(相对路径相对它解析,`http.rs` 的 `resolve_relative_paths`):
 
 ```
-~/.tcn/
-├── config.json5          # 用户配置(带注释,唯一的配置入口)
-├── bin/
-│   ├── tcn               # 主二进制(gateway + CLI 子命令)
-│   └── tcn-<version>     # 保留上一版,升级失败可回滚
-├── plugins/              # 插件登记(每个插件一份清单)
-│   ├── omp.json5
-│   ├── codex.json5
-│   └── …
-├── data/
-│   └── translate-cache.db    # SQLite 缓存(原文 ↔ 译文)
-├── logs/
-│   ├── tcn.jsonl         # 运行日志(JSONL,自动轮转)
-│   └── records.jsonl     # 翻译记录:每条译文的来历
-├── run/
-│   └── tcn.pid           # 运行中的网关 pid + 端口
-└── backups/              # 改动用户文件前的备份
+<配置文件所在目录>/
+├── config.json5              # 配置(可选;没有就用内置默认值)
+├── plugins/                  # 插件清单,每个插件一个子目录
+│   ├── omp/tcn-plugin.json5
+│   ├── codex/tcn-plugin.json5
+│   └── plugins.state.json    # 被显式关掉的插件(重启后仍是关着的)
+├── data/translate-cache.db   # SQLite 缓存:原文 ↔ 译文(translator.cache_path)
+├── records/records.jsonl     # 翻译记录:每条译文的来历(records.dir)
+└── logs/daemon.log           # 页面注入 daemon 的日志(inject.log.dir)
 ```
 
-**规矩**:除了 `~/.tcn/`,tcn 只往各宿主自己的目录写插件文件(见 §2.2),别的地方不碰。
+| 路径 | 怎么定 |
+|---|---|
+| 配置文件 | 环境变量 `TCN_CONFIG`;默认工作目录下的 `config.json5` |
+| 插件目录 | 环境变量 `TCN_PLUGINS`;默认配置文件所在目录下的 `plugins/` |
+| 缓存库 | `translator.cache_path`(默认 `data/translate-cache.db`) |
+| 记录目录 | `records.dir`(默认 `records`) |
+| daemon 日志 | `inject.log.dir`(默认 `logs`) |
 
-### 1.2 首次初始化(`tcn init`)
+**规矩**:网关只写上面这几处。往宿主目录写文件的只有 `scripts/install.py`(见 §2.2)。
 
-一条命令,幂等(重复跑不会覆盖已有配置):
+### 1.2 配置文件:`config.json5`
+
+为什么是 JSON5:能写 `//` 注释(用户理解每个键靠它)、尾逗号、无引号键;Rust(`json5` crate)、Node、Bun 都能解析。
+
+生成一份带注释的完整默认配置(44 个键,每个键的说明来自注册表 `registry.rs`;已存在的文件不覆盖):
 
 ```
-$ tcn init
-tcn 0.2.0 → /Users/you/.tcn
-
-✓ 写入 config.json5(38 项,带注释)
-✓ 建目录 data/ logs/ run/ backups/
-✓ 扫描本机已装的 agent:
-    omp        已装插件  ✓
-    codex      未装
-    claude     未装
-    …
-✓ 网关已启动  127.0.0.1:18080  (pid 1234)
-✓ 管理界面    http://127.0.0.1:18080/ui
-
-下一步(任选):
-    tcn install codex claude     装插件
-    打开管理界面点按钮
-    或在 agent 里说:帮我装 tcn 的 codex 插件
+./target/release/tcn-gateway --write-defaults config.json5
 ```
 
-`tcn init` 做的事,**每一步都可单独重跑**:
+默认值(`config.rs` 的 `defaults()`),按段:
 
-| 步骤 | 做什么 | 幂等性 |
-|---|---|---|
-| 建目录 | `~/.tcn` 下六个子目录 | 已存在就跳过 |
-| 写配置 | 从内置模板生成 `config.json5` | **已存在不动**;模板有新键时追加并标注 `# 新增于 x.y.z` |
-| 扫描 agent | 探测本机装了哪些宿主、插件装没装 | 只读 |
-| 起网关 | 后台启动,写 `run/tcn.pid` | 已在跑就复用 |
-| 自检 | 试译一句,确认核心通 | 只读 |
+| 段 | 键与默认值 |
+|---|---|
+| `gateway` | `host: "127.0.0.1"`,`port: 18080` |
+| `display` | `mode: "bilingual"`(`bilingual` / `zh_only` / `off`),`style: "card"`(`card` / `inline` / `compact`),`translate_code: false`,`translate_thinking: true`,`max_chars: 2000`,`dsh_form: "card"`(`card` / `button` / `both` / `off`,只对 dsh 生效) |
+| `policy` | `min_chars: 6`,`min_words: 2`,`han_run: 4`,`word_run: 3`,`request_timeout_s: 8`,`element_min_chars: 12`,`max_chars: 8000` |
+| `links` | `enabled: true`,`providers: ["jump"]` |
+| `inject` | `hosts`(Orca `http://127.0.0.1:9222`、WorkBuddy `http://127.0.0.1:9333`),`poll_interval_s: 2`,`log: { dir: "logs", level: "info", max_bytes: 2000000, backup_count: 5 }` |
+| `scheduler` | `max_concurrency: 8`,`max_inflight_per_plugin: 4`,`queue_max: 256`,`debounce_ms: 400`,`single_flight: true` |
+| `translator` | `base_url: ""`,`model: ""`,`api_key: ""`,`timeout_s: 8`,`free: true`,`free_timeout_s: 8`,`cache_ttl_days: 30`,`cache_path: "data/translate-cache.db"`,`fallback: { base_url: "", model: "", api_key: "" }` |
+| `records` | `dir: "records"`,`level: "info"`,`max_bytes: 10485760`,`backup_count: 3` |
 
-### 1.3 配置文件:`config.json5`
+`scheduler.max_inflight_per_plugin` 与 `scheduler.debounce_ms` 只是配置键,网关的调度逻辑不读它们(见 §6)。
 
-为什么是 JSON5:能写 `//` 注释(用户理解每个键靠它)、尾逗号、无引号键;Python / Node / Rust 三端都有可靠解析器,Bun 可直接 `import`。
+**读取规则**(`config.rs`):
 
-```jsonc
-{
-  // ===== 网关 =====
-  gateway: { host: "127.0.0.1", port: 18080 },
+- 文件不存在 → 全部默认值,正常启动。
+- 缺的键补默认值;多出来的键忽略。
+- 枚举写错(`display.mode` / `display.style`)→ 退回默认值继续跑;`--check` 会把它报出来。
+- 语法 / 类型错误 → 启动失败,错误带行号和列号。
+- 负数、零、越界 → 不阻止启动;`--check` 集中报告(`validate`)。
 
-  // ===== 翻译策略(核心是权威,下发给所有插件)=====
-  policy: {
-    min_chars: 6,      // 短于此不译(拦碎片,如 "OK")
-    min_words: 2,      // 至少几个英文单词才算一句话
-    han_run: 4,        // 连续几个汉字 = 已是中文
-    request_timeout_s: 8,
-  },
+**校验**(只校验、不启动):
 
-  // ===== 显示(每个插件按自己的能力实现,做不到的项忽略)=====
-  display: {
-    mode: "bilingual",     // "bilingual" | "zh_only" | "off"  ← off 必须加引号!
-    style: "card",         // "card" | "inline" | "compact"
-    translate_code: false, // true = 译代码块里的独立注释行
-    translate_thinking: true,
-    max_chars: 2000,
-  },
-
-  // ===== 翻译引擎(留空 = 只用免登录通道,零配置)=====
-  translator: {
-    base_url: "",          // 填了就优先用你的模型(OpenAI 兼容)
-    model: "",
-    fallback: { base_url: "", model: "" },
-  },
-
-  // ===== 各插件自己的设置(见 §2.3)=====
-  plugins: {
-    omp:    { /* … */ },
-    codex:  { /* … */ },
-  },
-}
+```
+./target/release/tcn-gateway --check
 ```
 
-**写回规则**(管理界面 / CLI 改配置时):
+**写回规则**(管理界面设置页 → `PATCH /config`,`http.rs`):
 
-- **按行改写**,不用库序列化——用户的注释、空行、顺序一条不动。
-- 写前先备份到 `~/.tcn/backups/config.<时间戳>.json5`。
-- 写后校验能解析;解析失败回滚到备份。
-- 热重载:网关监听文件,保存后下一轮生效。
+- **按行改写**(`rewrite_config_lines`):只换目标键的值,注释、空行、顺序、行尾逗号都不动。
+- 文件里没有的键:加进对应的段,段不存在就建;文件写得过于紧凑(全在一行)没法插行 → 400,并提示用 `--write-defaults` 生成新文件再拷值。
+- 写盘前先把改完的文本解析一遍,解析失败 → 400,文件不动。
+- 密钥类键(`translator.api_key` 等)PATCH 里送 `"***"` 表示不改。
+- 生效:写回后立即重载,不用重启。只改策略 / 显示不重建引擎;改了 `translator.*` 的引擎字段才重建(`engine::config_changes_engines`)。`gateway.host` / `gateway.port` 改了要重启——监听地址只在启动时绑定。
+- 手工编辑文件后也要重启:网关不监听文件变化(见 §6)。
 
-### 1.4 日常使用
+### 1.3 日常使用
 
-| 想做什么 | 命令 | 或 |
-|---|---|---|
-| 装插件 | `tcn install <插件…>` | 界面点按钮 / 告诉 agent |
-| 看状态 | `tcn status` | 界面概览 |
-| 改配置 | 直接编辑 `~/.tcn/config.json5` | 界面「显示」页 |
-| 查译文 | `tcn search <关键词>` | 界面「记录」页 |
-| 看日志 | `tcn logs -f` | — |
-| 体检 | `tcn doctor` | — |
-| 卸载插件 | `tcn uninstall <插件…>` | — |
-| 彻底移除 | `tcn uninstall --purge` | — |
+| 想做什么 | 现在怎么做 |
+|---|---|
+| 起网关 + 页面注入 daemon | `./start.sh`(首跑自动 `cargo build --release` 与 `npm install`) |
+| 只起网关 | `./target/release/tcn-gateway` |
+| 改配置 | 管理界面设置页(`PATCH /config`,立即生效);或直接编辑 `config.json5` 后重启 |
+| 校验配置 | `./target/release/tcn-gateway --check` |
+| 看状态 | 管理界面概览页 / `GET /status` |
+| 查译文 | 管理界面记录页 / `GET /records/search?q=<关键词>` |
+| 启停插件 | 管理界面插件页 / `PATCH /plugins/{name}` |
+| 装适配器 | `python3 scripts/install.py`(默认只打印计划,`--yes` 才写) |
+| 卸载适配器 | `python3 scripts/install.py --yes --uninstall <宿主…>` |
+| 看日志 | 网关与 daemon 的输出都在 `./start.sh` 的终端;daemon 另写 `logs/daemon.log` |
 
 ## 2. 插件:运行时与生命周期
 
 ### 2.1 关键事实
 
-**tcn 不运行插件。** 每个插件活在它宿主自己的进程/页面里,由宿主拉起和回收:
+**tcn 不运行插件。** 每个插件活在它宿主自己的进程 / 页面里,由宿主拉起和回收:
 
 | 插件 | 运行在 | 谁拉起 | 活多久 | 怎么更新 |
 |---|---|---|---|---|
-| omp | omp 进程 | omp | 随会话 | 重开会话 |
+| omp | omp 进程 | omp | 随会话 | 重开会话(link 形式安装,改源码即生效) |
 | codex / claude | 独立进程 | 宿主每回合 | 单次钩子 | 下一回合 |
 | hermes | Hermes 进程 | Hermes | 随会话 | 重启 Hermes |
-| dsh | 浏览器页面 | dsh | 随页面 | dsh 自带 HMR,或刷新 |
-| orca / workbuddy | 宿主页面 | **tcn 的 daemon 注入** | 随页面;页面重载后 daemon 重注 | daemon 检测到配置变化即重注 |
+| dsh | 浏览器页面 | dsh | 随页面 | 刷新页面(link 形式安装) |
+| orca / workbuddy | 宿主页面 | **tcn 的 daemon 注入** | 随页面;页面重载后 daemon 重注 | daemon 检测到 `inject.js` 或网关配置版本变化即重注 |
 
-所以 tcn 对插件能做的只有三件事:**登记**(装了什么)、**探测**(还在不在、通不通)、**引导**(告诉用户下一步)。
+所以 tcn 对插件能做的只有三件事:**登记**(插件目录里有什么)、**核对**(清单合不合法、版本对不对)、**启停**(让某个插件在界面上算关着的)。它不探测宿主目录,不知道插件装没装、通不通(见 §6)。
 
 ### 2.2 安装 = 把文件放到宿主认的位置
 
-每个宿主认的位置不同,这是宿主的规矩,tcn 照做:
+每个宿主认的位置不同,这是宿主的规矩,tcn 照做。`scripts/install.py` 按这张表干活:默认 dry-run,`--yes` 才写;改已有文件先备份成 `<文件>.bsc-bak`;只增不删别人的东西;任何一步失败就停下并说明做到哪了。
 
 | 插件 | 放哪 | 怎么登记 | 需要用户本人做的 |
 |---|---|---|---|
-| omp | `~/.omp/plugins/`(`omp install <目录>`) | omp 的 lock 文件 | — |
-| codex | `~/.codex/bsc-bilingual/` 两个文件 | 并进 `~/.codex/hooks.json`(只增不删) | 在 Codex 里 `/hooks` 信任 |
-| claude | `~/.claude/plugins/` | `claude plugin install` | — |
-| hermes | `~/.hermes/plugins/<name>/` | `hermes plugins enable` | 交互终端里授予 `conversation.cards` |
-| dsh | `~/.dsh/profiles/<p>/node_modules` | `dsh plugin --profile <p> add` | — |
-| orca | (无文件) | daemon 轮询 CDP 端口 | 带 `--remote-debugging-port=9222` 启动 Orca |
-| workbuddy | (无文件) | 同上 | `WORKBUDDY_REMOTE_DEBUGGING_PORT=9333` 启动 |
+| omp | `packages/omp-bilingual`(link 形式,写 `~/.omp/plugins/`) | `omp install <目录>` | — |
+| codex | `~/.codex/bsc-bilingual/` 两个文件(`stop_hook.py`、`_bsc_kit.py`) | 并进 `~/.codex/hooks.json` 的 `Stop`(只增不删) | 在 Codex 里 `/hooks` 信任这个钩子 |
+| claude | `packages/claude-bilingual` | `claude plugin marketplace add <目录>` + `claude plugin install bilingual-sidecar-claude@bilingual-sidecar` | — |
+| hermes | `~/.hermes/plugins/hermes-bilingual/` | `hermes plugins enable hermes-bilingual` | 交互终端里授予 `conversation.cards` |
+| dsh | `packages/dsh-bilingual`(link 形式) | `dsh plugin --profile <p> add <目录>` + 激活条目追加到 `~/.dsh/profiles/<p>/cordis.patch.yml` | — |
+| orca | (无文件) | daemon 轮询 CDP 端口 | `open -a "Orca" --args --remote-debugging-port=9222` |
+| workbuddy | (无文件) | 同上 | `WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy` |
 
-### 2.3 插件清单:`tcn.plugin.json5`
+### 2.3 插件清单:`tcn-plugin.json5`
 
-每个插件一份清单,放在 `~/.tcn/plugins/<name>.json5`。它是 tcn 看插件的**唯一**依据——加一个插件 = 加一份清单,不改核心代码。
+每个插件一份清单,放在插件目录下的 `<name>/tcn-plugin.json5`。它是网关看插件的**唯一**依据——加一个插件 = 加一份清单,不改核心代码。
 
-```jsonc
+```json5
 {
-  name: "codex",
-  version: "0.2.0",
-  kind: "hook",              // hook | extension | page
-  // 这个插件能实现哪些显示配置(做不到的项核心照样下发,插件忽略)
-  capabilities: ["mode", "translate_code", "max_chars"],
-  // 装到哪、怎么探测
-  install: {
-    files: ["~/.codex/bsc-bilingual/stop_hook.py", "~/.codex/bsc-bilingual/_bsc_kit.py"],
-    registry: "~/.codex/hooks.json",
-    detect: "registry-has:Stop[].hooks[].command~=_bsc_kit",
-  },
-  // 需要用户本人做的(安装向导如实提示,不替做)
-  manual: ["在 Codex 里运行 /hooks 信任 bsc-bilingual"],
-  // 这个插件的默认配置(用户可在 config.json5 的 plugins.<name> 覆盖)
-  config: { timeout_s: 6, total_timeout_s: 9 },
+  name: "omp",
+  version: "0.1.0",
+  host: "omp",                  // 宿主
+  engine: "^0.2",               // 内核版本范围,如 "^0.2" 或 ">=0.2.0 <0.3"
+  protocol: 1,                  // 说的协议版本
+  translate: { mode: "stream" }, // batch | stream | scan,默认 batch
 }
 ```
 
-**`kind` 决定生命周期形态**(见 §2.1):`hook` = 每回合新进程;`extension` = 宿主进程内常驻;`page` = 页面注入。
+| 字段 | 必填 | 规则 |
+|---|---|---|
+| `name` | 是 | `[a-z0-9][a-z0-9_-]{0,31}`;**必须等于目录名**(装进去的路径和请求里的 `plugin` 字段要对得上) |
+| `version` | 是 | `major.minor.patch` |
+| `host` | 是 | 宿主名 |
+| `engine` | 是 | 版本范围 |
+| `protocol` | 是 | 正整数 |
+| `translate.mode` | 否 | `batch` / `stream` / `scan`,默认 `batch`;写错是错,不猜 |
+
+清单坏了插件也不会从表里消失:`GET /plugins` 照样列出它,状态 `invalid`,`problem` 带原因。
+
+启停状态单独落在插件目录的 `plugins.state.json`:只记被显式关掉的插件;文件坏了当作全开。
+
+清单文件靠手工放进插件目录;仓库不带任何清单,也没有安装清单的命令(见 §6),所以干净检出下 `GET /plugins` 是空的。
 
 ### 2.4 状态机
 
-tcn 眼里每个插件只有这几个状态:
+网关眼里每个插件只有四个状态(`plugins.rs` 的 `PluginState`),每次 `GET /plugins` / `GET /status` 扫描插件目录时现算:
 
 ```mermaid
 stateDiagram-v2
-    [*] --> 未安装
-    未安装 --> 已安装: tcn install
-    已安装 --> 需确认: 探测到"需要用户本人做"的步骤未完成
-    需确认 --> 已就绪: 用户在宿主里确认
-    已安装 --> 已就绪: 探测通过
-    已就绪 --> 失联: 宿主没开 / 网关没起 / 配置不合法
-    失联 --> 已就绪: 原因消除
-    已就绪 --> 未安装: tcn uninstall
-    需确认 --> 未安装: tcn uninstall
+    [*] --> ready: 清单能解析、目录名等于 name、engine 与 protocol 对得上
+    [*] --> incompatible: engine 范围或 protocol 对不上
+    [*] --> invalid: 清单解析不了 / 目录名对不上
+    ready --> disabled: PATCH /plugins/{name} { enabled: false }
+    disabled --> ready: PATCH /plugins/{name} { enabled: true }
 ```
 
-| 状态 | 含义 | 界面上 |
+| 状态 | 含义 | `problem` |
 |---|---|---|
-| 未安装 | 清单有,但宿主目录里没有文件 | 进「开始使用」引导条 |
-| 已安装 | 文件在,但还没验证通 | 灰 |
-| 需确认 | 有只能用户本人做的步骤(信任 / 授权) | 琥珀 + 说明怎么做 |
-| 已就绪 | 装了、通了 | 实心 |
-| 失联 | 之前就绪,现在不通 | 红 + 原因 |
+| `ready` | 装了、核对通过 | 无 |
+| `incompatible` | 版本 / 协议对不上 | 人能读的原因,带修法:`plugin "omp" needs engine ^0.2, this tcn is 0.1.4 — upgrade tcn` |
+| `invalid` | 清单解析不了或自相矛盾 | 原因(语法错误带行号) |
+| `disabled` | 被用户关了 | 无;先看启停,再看清单,所以关着的插件不再报不兼容 |
+
+`GET /plugins` 另给一个 `doctor` 汇总:四种状态各多少个,`all_good` = 没有 `incompatible` 也没有 `invalid`。这就是「哪个插件不兼容」的出处;管理界面插件页画的是同一份数据。
 
 ### 2.5 运行时:插件和核心怎么交互
 
 **只有一条通道:HTTP。** 插件不 import 核心的代码,不共享内存。
 
 ```
-插件启动 ──→ GET /config(带 ETag)──→ 拿到策略 + 自己的配置
-                                            │ 304 = 没变,复用
-有文本要译 ─→ POST /translate/batch ──→ [{zh, cached, rid}, …]
-                                            │
-网关改配置 ─→ 文件变化 ─→ 插件下次 GET /config 拿到新值
+插件启动 / 每回合 ──→ GET /config(带 If-None-Match)──→ 拿到策略 + 自己的配置
+                                                      │  304 = 没变,复用
+有文本要译 ────────→ POST /translate 或 /translate/batch ──→ { zh, cached, rid, engine, ms, … }
+                                                      │
+管理界面改配置 ──→ PATCH /config 写回并重载 ─→ version 变 ─→ 插件下次 GET /config 拿到新值
 ```
 
 **契约(4 个端点,插件只依赖这些)**:
 
 | 端点 | 用途 | 谁用 |
 |---|---|---|
-| `GET /config` | 下发策略 + 显示配置 + 调用插件自己的配置 | 全部 7 个 |
-| `POST /translate` | 单段 | omp、Orca |
+| `GET /config` | 下发策略 / 显示 / 跳转 / 注入四块契约 + 配置与注册表 | 全部 7 个(Orca / WorkBuddy 由 daemon 代取) |
+| `POST /translate` | 单段 | omp、Orca / WorkBuddy 页面脚本 |
 | `POST /translate/batch` | 多段并发,顺序与输入一致 | Codex、Claude、Hermes、dsh |
-| `GET /healthz` | 探活 | CLI、界面 |
+| `GET /healthz` | 探活,`{ ok, protocol, version }` | 管理界面、`./start.sh`、检查脚本 |
 
-**`rid` 规约**:插件发的每个请求带 `rid`,格式 `<插件名>-<类型>-<序号>`,如 `omp-text-3`。网关原样回显并记进翻译记录——这是「谁用了翻译」能追溯的唯一依据。
+**`rid` 规约**:插件发的每个请求带 `rid`,格式 `<插件名>-<类型>-<序号>`,如 `omp-text-3`。网关原样回显并记进翻译记录——这是「谁用了翻译」能追溯的唯一依据。`plugin` 字段可省略:网关从 `rid` 前缀推断归因,但只认插件目录里真有清单的名字;推不出就留空,不让翻译请求失败。没带 `rid` 时网关生成 `gw-<序号>`。协议细节见 `docs/core-architecture.md` §1。
 
 **零污染**:插件只读宿主的消息、只往显示层写。不碰模型请求、不写会话记录。这条无法靠测试穷举,靠结构保证——插件代码里没有任何往输入框派发或改写消息数据的路径。
 
@@ -241,98 +210,106 @@ stateDiagram-v2
 ### 3.1 配置的一生
 
 ```
-tcn init 写模板 ─→ 用户编辑 / 界面改 ─→ 网关热重载 ─→ 插件下一轮拿到
-                        │
-                        └─→ 写前备份到 backups/ ─→ 保留最近 20 份
+--write-defaults 生成模板 ─→ 用户编辑(改完重启)或界面改(PATCH /config,立即重载)
+                                      │
+                                      └─→ 插件下一轮 GET /config 拿到新值
 ```
 
 | 事件 | 发生什么 |
 |---|---|
-| 保存 | 网关监听到文件变化 → 重新解析 → 合法则切换,非法则**保留上一份好配置**并记一条 `config.invalid` |
-| 版本升级带来新键 | `tcn init` 再跑一次:新键追加进文件并标注来源,**已有值不动** |
-| 想回退 | `tcn config rollback` 列出备份,选一份还原 |
+| 启动 | 读 `config.json5`;不存在用默认值;语法错 → 报行列号后退出 |
+| 界面改(`PATCH /config`) | 校验值 → 按行改写 → 写前解析 → 写盘 → 重载;改了引擎字段才重建引擎链;响应带新的 `version` 与 `ETag` |
+| 手工编辑文件 | 不生效,直到重启(没有文件监听) |
+| 版本升级带来新键 | 文件里没有的键用默认值;界面上改它时 PATCH 会把它加进文件;要带注释的完整版就 `--write-defaults` 生成新文件手工拷值 |
 
-### 3.2 记录的一生(两份 JSONL)
+### 3.2 记录的一生(一份 JSONL)
 
 | 文件 | 记什么 | 谁写 | 谁读 |
 |---|---|---|---|
-| `logs/tcn.jsonl` | 运行事件:启动、配置变更、请求失败、告警 | 网关、CLI | `tcn logs`、排障 |
-| `logs/records.jsonl` | **每条译文**:谁发起、哪个引擎、耗时、质量信号 | 网关 | 界面「记录」页、`tcn records` |
+| `records/records.jsonl` | **每条翻译的元数据**:谁发起、哪档引擎、每档试了多久、结局 | 网关 | 管理界面概览 / 记录页、`GET /records`、`GET /records/search`、`GET /status` |
 
-翻译记录的一行:
+网关没有运行日志文件:启动打一行 `tcn-gateway listening on http://<addr>` 到 stdout,之后的告警也只在 stderr(`tracing`)。
+
+翻译记录的一行(`records.rs` 的 `Record`):
 
 ```jsonl
-{"ts":"2026-12-21T11:30:01.123","rid":"omp-text-3","plugin":"omp","engine":"free","channel":"edge","ms":2140,"cached":false,"chars":63,"policy":"ok","mask":"intact","quality":"good","src":"The build finished…","zh":"构建顺利完成…"}
+{"ts":1797900000.123,"rid":"omp-text-3","plugin":"omp","engine":"free","ms":2140,"cached":false,"chars":63,"quality":{"placeholders_ok":true,"refusal":false,"changed":true},"attempts":[{"engine":"free","ms":2140,"result":"ok"}],"cache_key":"<sha256 十六进制>","outcome":{"kind":"ok"}}
 ```
 
 | 字段 | 取值 |
 |---|---|
-| `engine` | `model`(自有)/ `fallback` / `free` |
-| `channel` | 免登录时具体哪个通道:`edge` / `google-gtx` |
-| `policy` | `ok` / `too_short` / `already_zh` / `no_english` / `code_only` |
-| `mask` | `intact`(技术标记全在)/ `lost`(译文丢了占位符,已丢弃) |
-| `quality` | `good` / `degraded`(走了回退或通道换挡)/ `failed` |
+| `engine` | 胜出的那一档:`openai`(自有)/ `fallback` / `free`;命中缓存是 `cache`;没译是 `none` |
+| `attempts[]` | 每档一次:`engine`、`ms`、`result`(`ok` / `timeout` / `error:<上游错误>` / `rejected:<原因>`) |
+| `outcome` | `{"kind":"ok"}` / `{"kind":"skip","reason":"short" | "already_zh" | "no_latin_words" | "too_long"}` / `{"kind":"miss","reason":"<最后一档的 result>"}` |
+| `quality` | `changed`:译文去空白后不等于原文;`placeholders_ok` 恒为 `true`、`refusal` 恒为 `false`——守卫不过的候选到不了记录 |
+| `cache_key` | 指向缓存库的键,译出来的条目才有;界面靠它去缓存库取「原文 → 译文」 |
+| `src_head` | 原文前 ≤ 120 个字符,**只在跳过 / 失败时记**(它们没有缓存键可指) |
 
-**隐私**:记录里有原文和译文。它们来自用户和模型的对话——**只存本机,不上传**。`config.json5` 里可关:`records: { keep_src_zh: false }` 只留元数据。
+**隐私**:记录里没有原文和译文,它们只在缓存库(`data/translate-cache.db` 的 `src` / `zh` 列),只存本机、不上传。唯一的例外是跳过 / 失败条目的 `src_head`。没有开关可以关掉它(见 §6)。
 
 ### 3.3 清理
 
-| 对象 | 策略 | 命令 |
-|---|---|---|
-| `logs/*.jsonl` | 单文件超 10 MB 轮转 → `.1`(保留 3 份) | 自动;`tcn logs --rotate` 手动 |
-| `records.jsonl` | 同上;默认保留 30 天 | `tcn records --purge 7d` |
-| 缓存 `translate-cache.db` | 条目 30 天过期;库超 50 MB 时 `VACUUM` | 自动;`tcn cache clear` 清空 |
-| `backups/` | 每种文件保留最近 20 份 | 自动 |
-| `bin/tcn-<旧版本>` | 只留上一版 | `tcn upgrade` 时滚动 |
-
-**启动时自动做**:网关每次启动跑一遍清理(过期缓存、旧日志、旧备份),不另起定时器。
-
-### 3.4 体检与自愈(`tcn doctor`)
-
-逐项检查,每项给「通 / 不通 + 怎么修」:
-
-| 检查 | 不通时提示 |
+| 对象 | 现状 |
 |---|---|
-| 网关在跑吗 | `tcn start` |
-| 配置能解析吗 | 指出第几行什么错;`tcn config rollback` 可回退 |
-| 翻译通吗(试译一句) | 免登录通道要能访问外网;或填自己的模型 |
-| 每个插件:装了吗 / 通吗 | 进对应引导 |
-| 日志里有近期告警吗 | `tcn logs --errors` |
-| 有新版本吗 | `tcn upgrade` |
+| `records.jsonl` | 每次写入前判断:再加这一行会超过 `records.max_bytes`(默认 10 MiB)→ 轮转成 `.1`,旧的往后挪,超过 `records.backup_count`(默认 3)份的删掉;`backup_count = 0` 时直接删。没有按天数的保留策略,也没有手动轮转的命令 |
+| 缓存库 | 读时判过期:`created` 早于 `translator.cache_ttl_days`(默认 30 天)的条目当作不存在。没有启动时清理、没有大小上限、没有 `VACUUM`;`Cache::prune` / `Cache::clear` 有实现但没有调用方 |
+| daemon 日志 | 按 `inject.log.*` 由 daemon 自己轮转 |
+
+**启动时不做任何清理。**
+
+### 3.4 体检
+
+| 想知道 | 看哪里 |
+|---|---|
+| 配置能解析吗 | `./target/release/tcn-gateway --check`(报全部问题,带键名);语法错带行列号 |
+| 插件都兼容吗 | `GET /plugins` 的 `doctor` 块 / 管理界面插件页 |
+| 网关在跑吗、跑了多久、用的哪份配置 | `GET /status` / 概览页 |
+| 译文通不通 | 概览页最近一条、`overview` 的 `p50_ms` / `p95_ms`;或「翻译」视图试译 |
+| 缓存多少条、记录多少条 | `GET /status` 的 `cache.entries`、`records.count` |
+
+没有 `tcn doctor` 这条命令,也没有试译自检、日志告警扫描、新版本检查(见 §6)。
 
 ## 4. 升级与卸载
 
-| 命令 | 做什么 |
+| 做什么 | 现在 |
 |---|---|
-| `tcn upgrade` | 下载新版到 `bin/tcn-<新版本>` → 原子替换 → 旧版改名 `tcn-<旧版本>` 保留 → 重启网关 → 跑 `doctor`。任一步失败回滚 |
-| `tcn uninstall <插件…>` | 只删插件文件 + 各宿主里的登记(只删自己的,别人的不动);改过的宿主文件先备份 |
-| `tcn uninstall --purge` | 卸全部插件 → 停网关 → **问一次确认** → 删 `~/.tcn`。宿主里的备份 `.bsc-bak` 一并列出,由用户决定留不留 |
+| 升级网关 | `cargo build --release -p tcn-gateway` 重新构建,重启 `./start.sh`(`./start.sh` 发现二进制不在会自动构建)。没有下载、原子替换、旧版本保留、失败回滚 |
+| 卸载适配器 | `python3 scripts/install.py --yes --uninstall <宿主…>`:只删自己的文件和登记(从 `hooks.json` 里只删自己那一项),改已有文件前备份 `.bsc-bak` |
+| 彻底移除 | 没有 `--purge`:卸完适配器后,手动删配置文件所在目录下的 `data/`、`records/`、`logs/`、`plugins/`;各宿主目录里的 `.bsc-bak` 也由用户自己决定留不留 |
 
-## 5. 三种使用方式,同一套数据
+## 5. 两种使用方式,同一套数据
 
 | 方式 | 给谁 | 怎么工作 |
 |---|---|---|
-| **CLI** `tcn …` | 熟悉终端的人 | 直接调网关的 HTTP API |
-| **界面** `/ui` | 想点按钮的人 | 同一套 API,浏览器里 |
-| **agent + SKILL.md** | 想说一句话的人 | agent 读 `SKILL.md`,照着调 `tcn` CLI |
+| **HTTP API** | 写脚本的人 | `GET /config`、`POST /translate`、`GET /status`、`GET /records` 等,协议见 `docs/core-architecture.md` §1 |
+| **界面** `/ui` | 想点按钮的人 | 同一套 API,浏览器里(概览 / 翻译 / 记录 / 插件 / 设置五个视图,编进二进制) |
 
-三者等价:`SKILL.md` 教 agent 用的就是 CLI 命令;界面按钮背后也是它们。**没有第四种逻辑**。
+两者等价:界面按钮背后就是这些 API。CLI 子命令(`tcn …`)和 `SKILL.md` 没有做,见 §6。
 
-## 6. 实施顺序(TDD)
+## 6. 未实现
 
-每一项**先写测试,再写实现**。测试分三层:
+下表每条都是本文旧版写成计划、但代码里没有的能力。「现状」一列是现在怎么达到同样的目的。
 
-| 层 | 测什么 | 怎么跑 | 多快 |
-|---|---|---|---|
-| 单元 | 遮罩、策略判定、切段、配置读写 | `cargo test` | 秒级,进 CI |
-| 契约 | 4 个端点的请求/响应形状;**新旧网关同请求同响应** | 对照测试 | 秒级,进 CI |
-| 端到端 | 7 个插件在真实宿主里的效果 | 各 `*-demo.sh` | 分钟级,本机 |
-
-| 期 | 内容 | 验收(先写这个) |
-|---|---|---|
-| **一** | 核心:策略 / 缓存 / 遮罩 / 引擎链 / 4 个端点 / JSON5 / JSONL | 单元 + 契约全绿;基准:冷启动 < 10 ms、缓存命中 < 0.1 ms、RSS < 10 MB |
-| **二** | `tcn init` / `install` / `status` / `doctor` / `logs` / `search`;钩子改调 `tcn` | 全新克隆里 `tcn init` 一条命令走通;7 个插件**不改代码**端到端全过 |
-| **三** | 插件清单化 + 记录视图 + 界面重做(tcn 品牌,安静克制) | 界面检查全绿;`PRODUCT.md` 的每条原则有对应断言 |
-| **四** | `upgrade` / `uninstall --purge` / 清理策略 / `SKILL.md` | 升级失败能回滚;agent 按 SKILL.md 走通安装 |
-
-期一验收通过后**删除 Python 网关**(你的决定),不留第二份实现。
+| 能力 | 现状 |
+|---|---|
+| `tcn init`:建 `~/.tcn`、写模板、扫描本机 agent、起网关、试译自检 | `./target/release/tcn-gateway --write-defaults config.json5` 生成带注释配置;缓存 / 记录目录在打开时自动建;`./start.sh` 起服务;不扫描本机宿主 |
+| `TCN_HOME` 与 `~/.tcn` 统一目录、`run/tcn.pid`、`backups/`、`bin/tcn-<旧版本>` | 数据落在配置文件所在目录(§1.1);没有 pid 文件、没有备份目录、没有旧版本二进制 |
+| `tcn install <插件…>` / `tcn uninstall` | `python3 scripts/install.py`(`--yes` 才写;`--uninstall` 卸载) |
+| `tcn status` / `tcn doctor` | `GET /status`、`GET /plugins`(含 `doctor` 块)、`./target/release/tcn-gateway --check`、管理界面概览与插件页 |
+| `tcn logs` / `tcn logs --rotate` | 网关日志只在终端 stdout;daemon 日志在 `logs/daemon.log` |
+| `tcn search` / `tcn records` / `tcn records --purge` | `GET /records`、`GET /records/search?q=`、管理界面记录页;记录只按大小轮转,没有 purge |
+| `tcn cache clear` / `tcn cache stats` | 没有;`Cache::clear` 有实现但没有端点和命令;条目数看 `GET /status` 的 `cache.entries` |
+| `tcn config rollback`、配置写前备份(保留 20 份)、新键追加并标注来源 | `PATCH /config` 写盘前只做解析校验,不备份;新键由 PATCH 直接加进对应段 |
+| 配置文件监听热重载(手工编辑保存即生效) | 没做。网关只在启动时和 `PATCH /config` 时重新加载配置;手工改完要重启 |
+| 运行日志 `logs/tcn.jsonl`(启动、`config.invalid`、请求失败、告警,自动轮转) | 网关日志只在 stdout / stderr;记录目录里只有 `records.jsonl` |
+| 启动时清理(过期缓存、旧日志、旧备份) | 不做。记录按 `records.max_bytes` / `backup_count` 轮转;缓存按 `cache_ttl_days` 读时判过期;`Cache::prune` 没有调用方 |
+| 缓存库 50 MB 上限 + `VACUUM` | 没有 |
+| `records.keep_src_zh` 开关 | 记录从不写原文 / 译文;跳过 / 失败条目固定留 ≤ 120 字符的 `src_head`,关不掉 |
+| 插件清单的安装流程(把 `tcn-plugin.json5` 放进插件目录)、仓库自带七份清单 | 手工放进 `<配置目录>/plugins/<name>/`;仓库不带任何清单文件 |
+| 清单字段 `kind` / `capabilities` / `install` / `detect` / `manual` / `config` | 清单只有 `name` / `version` / `host` / `engine` / `protocol` / `translate.mode`;「需要用户本人做」的步骤由 `scripts/install.py` 在终端里提示 |
+| 插件状态「未安装 / 已安装 / 需确认 / 失联」(探测宿主目录、信任状态) | 只有 `ready` / `incompatible` / `invalid` / `disabled`;网关不读宿主目录 |
+| `tcn upgrade`(下载、原子替换、回滚) | 重新 `cargo build --release`;没有回滚 |
+| `tcn uninstall --purge`(卸全部、停网关、问一次、删目录) | `python3 scripts/install.py --yes --uninstall <宿主…>` 只卸适配器;网关数据目录与 `.bsc-bak` 手动处理 |
+| CLI 子命令整体(`tcn …` 直接调 HTTP API) | 二进制只有 `--check` 与 `--write-defaults`;其余用 HTTP API 或界面 |
+| `SKILL.md`(agent 照着装) | 没有;agent 要装适配器只能照各 `packages/*/README.md` 或直接调 `scripts/install.py` |
+| `tcn doctor` 里的试译、近期告警、新版本检查 | 试译用管理界面「翻译」视图;告警与新版本检查没有 |

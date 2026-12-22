@@ -1,5 +1,5 @@
 /**
- * Bilingual-Sidecar · dsh(DeepSeek Harness)插件 — Node 半
+ * tcn · dsh(DeepSeek Harness)插件 — Node 半
  *
  * 只做一件事:把翻译网关地址带进浏览器。浏览器半(client.js)在页面里跑,没有环境变量;
  * 这里在 dsh 进程里跑,读得到 BSC_GATEWAY_URL,经 dsh 官方的 index 注入表发成一个页面全局

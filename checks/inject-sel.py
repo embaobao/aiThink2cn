@@ -4,7 +4,7 @@
 headless Chrome 开两页 —— Orca 锚点页、按 WorkBuddy 类名搭的假页面(同一个 CDP 端点,靠 url_match 区分)——
 daemon 认出宿主、带 host 注入 inject.js;假网关记下每页送译的文本:哪些元素被当成翻译目标一目了然。
 离线:不联网、不启动 Orca / WorkBuddy;WorkBuddy 那页按 CSS Module 类名搭,不代表真实 DOM。
-运行:.venv/bin/python checks/inject-sel.py(需本机 Chrome;CHROME 可指定可执行文件)
+运行:python3 checks/inject-sel.py(需本机 Chrome;CHROME 可指定可执行文件)
 """
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 INJECTOR = ROOT / "packages" / "orca-injector"
@@ -70,17 +69,15 @@ WB_PAGE = f"""<!doctype html><meta charset="utf-8"><title>wb</title><body>
   }})();
 </script>
 """
-# 两个宿主共用一个 CDP 端点,全靠 url_match 区分 —— 路由错了页面就会按另一张选择器表扫描
-CONFIG = {
-	"inject": {
-		"hosts": [
-			{"name": "orca", "cdp_url": f"http://127.0.0.1:{CDP_PORT}", "url_match": r"orca\.html"},
-			{"name": "workbuddy", "cdp_url": f"http://127.0.0.1:{CDP_PORT}", "url_match": r"wb\.html"},
-		]
-	},
-	"gateway": {"host": "127.0.0.1", "port": GW_PORT},
-	"orca": {"poll_interval_s": 0.3},
-	"log": {"dir": "logs"},
+# 两个宿主共用一个 CDP 端点,全靠 url_match 区分 —— 路由错了页面就会按另一张选择器表扫描。
+# daemon 不读配置文件:这段经假网关的 /config 下发(真网关里是配置的 inject 段)
+INJECT = {
+	"hosts": [
+		{"name": "orca", "cdp_url": f"http://127.0.0.1:{CDP_PORT}", "url_match": r"orca\.html"},
+		{"name": "workbuddy", "cdp_url": f"http://127.0.0.1:{CDP_PORT}", "url_match": r"wb\.html"},
+	],
+	"poll_interval_s": 0.3,
+	"log": {"dir": str(WORK / "logs")},
 }
 
 
@@ -110,7 +107,7 @@ class FakeGateway(BaseHTTPRequestHandler):
 		elif path == "/inject.js":
 			self._send((INJECTOR / "inject.js").read_bytes(), "text/javascript; charset=utf-8")
 		elif path == "/config":
-			config = {"policy": {}, "display": {"style": "card"}, "links": {"enabled": True, "providers": ["jump"]}, "version": 1}
+			config = {"policy": {}, "display": {"style": "card"}, "links": {"enabled": True, "providers": ["jump"]}, "inject": INJECT, "version": 1}
 			self._send(json.dumps(config).encode(), "application/json")
 		elif path == "/go":
 			self._send(json.dumps({"go": STATE["go"]}).encode(), "application/json")
@@ -198,7 +195,6 @@ def main() -> int:
 		return 2
 	shutil.rmtree(WORK, ignore_errors=True)
 	(WORK / "logs").mkdir(parents=True)
-	(WORK / "config.yaml").write_text(yaml.safe_dump(CONFIG), encoding="utf-8")
 	server = ThreadingHTTPServer(("127.0.0.1", GW_PORT), FakeGateway)  # 端口被占会在这里抛 OSError:先看 lsof -iTCP:<port>
 	threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -232,7 +228,7 @@ def main() -> int:
 		daemon = subprocess.Popen(
 			["node", "daemon.js"],
 			cwd=INJECTOR,
-			env={**os.environ, "BSC_CONFIG": str(WORK / "config.yaml")},
+			env={**os.environ, "TCN_GATEWAY_URL": BASE},
 			stdout=subprocess.DEVNULL,
 			stderr=subprocess.PIPE,
 		)

@@ -9,9 +9,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-PY="$ROOT/.venv/bin/python"
+. "$ROOT/checks/lib.sh"  # start_gateway / stop_gateway:Rust 网关
 command -v tmux >/dev/null || { echo "tmux not found: brew install tmux"; exit 2; }
-[ -x "$PY" ] || { echo "missing $PY: run uv sync"; exit 2; }
 if [[ -z "${BSC_CODEX:-}" ]]; then
 	for c in "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex" "$HOME/.hermes/node/bin/codex"; do
 		[[ -x "$c" ]] && { BSC_CODEX="$c"; break; }
@@ -29,22 +28,19 @@ rm -f "$OUT"/requests.log "$OUT"/tui.txt "$OUT"/tui.err
 
 cleanup() {
 	tmux kill-session -t "$SESSION" 2>/dev/null || true
-	for p in ${KERNEL_PID:-} ${UPSTREAM_PID:-}; do kill "$p" 2>/dev/null || true; done
-	for port in "$KPORT" "$UPORT"; do for p in $(lsof -nP -t -iTCP:$port -sTCP:LISTEN 2>/dev/null); do kill "$p" 2>/dev/null || true; done; done
+	for p in ${UPSTREAM_PID:-}; do kill "$p" 2>/dev/null || true; done
+	for p in $(lsof -nP -t -iTCP:$UPORT -sTCP:LISTEN 2>/dev/null); do kill "$p" 2>/dev/null || true; done
 }
 trap cleanup EXIT
 
 # ---- 假 Responses API(Codex 0.177+ 只讲这个协议)与翻译内核 ----
-BSC_REQUESTS_LOG="$OUT/requests.log" "$PY" checks/codex-demo/fake-responses.py >"$OUT/upstream.log" 2>&1 &
+BSC_REQUESTS_LOG="$OUT/requests.log" python3 checks/codex-demo/fake-responses.py >"$OUT/upstream.log" 2>&1 &
 UPSTREAM_PID=$!
-sed -e "/^gateway:/,/^policy:/ s/^  port: .*/  port: $KPORT/" -e "s#^  cache_path: .*#  cache_path: $OUT/cache.db#" config.yaml >"$OUT/config-kernel.yaml"
-BSC_CONFIG="$OUT/config-kernel.yaml" "$PY" -m bsc_gateway.server >"$OUT/kernel.log" 2>&1 &
-KERNEL_PID=$!
+start_gateway "$OUT" "$KPORT" || exit 1
 for _ in $(seq 1 60); do
-	curl -sf -m 1 "http://127.0.0.1:$KPORT/healthz" >/dev/null 2>&1 && curl -sf -m 1 "http://127.0.0.1:$UPORT/v1/models" >/dev/null 2>&1 && break
+	curl -sf -m 1 "http://127.0.0.1:$UPORT/v1/models" >/dev/null 2>&1 && break
 	sleep 0.25
 done
-curl -sf -m 1 "http://127.0.0.1:$KPORT/healthz" >/dev/null || { echo "[FAIL] 内核没起来(见 $OUT/kernel.log)"; exit 1; }
 
 # ---- 沙箱 CODEX_HOME:模型端点指向假上游,登记钩子 ----
 cat >"$HOME_DIR/config.toml" <<EOF
@@ -66,7 +62,7 @@ cp packages/codex-bilingual/hooks.json "$HOME_DIR/hooks.json"
 for f in stop_hook.py _bsc_kit.py; do
 	[[ -f "$HOME_DIR/bsc-bilingual/$f" ]] || { echo "[FAIL] 沙箱钩子目录缺 $HOME_DIR/bsc-bilingual/$f"; exit 1; }
 done
-BSC_GATEWAY_URL="http://127.0.0.1:1" "$PY" -c 'import importlib.util,sys; spec=importlib.util.spec_from_file_location("h", sys.argv[1]); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.exit(0 if hasattr(m, "kit") else 1)' "$HOME_DIR/bsc-bilingual/stop_hook.py" \
+BSC_GATEWAY_URL="http://127.0.0.1:1" python3 -c 'import importlib.util,sys; spec=importlib.util.spec_from_file_location("h", sys.argv[1]); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); sys.exit(0 if hasattr(m, "kit") else 1)' "$HOME_DIR/bsc-bilingual/stop_hook.py" \
 	|| { echo "[FAIL] 沙箱里的钩子 import 不到 _bsc_kit(见 README 的安装步骤:两个文件要一起拷)"; exit 1; }
 
 # ---- 真实 TUI:发一句,等回答 + 钩子 ----
@@ -87,8 +83,8 @@ done
 sleep 1
 tmux capture-pane -p -t "$SESSION" >"$OUT/tui.txt"
 echo "===== TUI ====="; sed '/^[[:space:]]*$/d' "$OUT/tui.txt" | tail -22 | cut -c1-116
-"$PY" checks/codex-demo/inspect-session.py "$HOME_DIR/sessions" "$SESSIONS_BEFORE" >"$OUT/session-check.txt" 2>&1 || true
+python3 checks/codex-demo/inspect-session.py "$HOME_DIR/sessions" "$SESSIONS_BEFORE" >"$OUT/session-check.txt" 2>&1 || true
 echo "===== session transcript ====="; cat "$OUT/session-check.txt" | cut -c1-140
 
 # ---- 断言(实现在 checks/codex-demo/assert.py:shell 里不内嵌 Python) ----
-"$PY" checks/codex-demo/assert.py "$OUT" "$HOME_DIR/sessions" "$SESSIONS_BEFORE" "$KPORT"
+python3 checks/codex-demo/assert.py "$OUT" "$HOME_DIR/sessions" "$SESSIONS_BEFORE" "$KPORT"

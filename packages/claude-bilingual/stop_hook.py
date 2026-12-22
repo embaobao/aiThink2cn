@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Bilingual-Sidecar · Claude Code `Stop` 钩子:回答结束后,把最终回答译成中文,打印到 stdout 显示在这轮回复之后。
+"""tcn · Claude Code `Stop` 钩子:回答结束后,把最终回答译成中文,打印到 stdout 显示在这轮回复之后。
 
 Claude Code 把 Stop 钩子(退出 0)的 stdout 当纯文本显示在 transcript 里,紧跟该轮回复之后;只进界面,不进模型上下文。
-译文来自翻译网关(Bilingual-Sidecar 的 bsc-gateway):POST {gateway}/translate/batch。
+译文来自翻译网关(tcn-gateway):POST {gateway}/translate/batch。
 
 契约(https://code.claude.com/docs/en/hooks 的 Stop 一节):
 - 输入:stdin 上的 JSON,含 last_assistant_message(本轮最终回复正文)、session_id、transcript_path、stop_hook_active 等;
@@ -13,7 +13,7 @@ Claude Code 把 Stop 钩子(退出 0)的 stdout 当纯文本显示在 transcript
 - 钩子是同步的:Claude Code 等它跑完。翻译慢会拖住回合收尾,所以总耗时上限 TOTAL_TIMEOUT_S,超时就不显示。
 
 配置:只认网关 —— 环境变量 BSC_GATEWAY_URL(默认 http://127.0.0.1:18080);策略与显示配置每回合向网关 /config 取
-(钩子每回合新起一个进程,所以改了 config.yaml 保存,下一回合就生效)。共用逻辑在同目录 _bsc_kit.py。
+(钩子每回合新起一个进程,所以改了网关配置,下一回合就生效)。共用逻辑在同目录 _bsc_kit.py。
 只用标准库。安装方式见同目录 README.md。
 """
 

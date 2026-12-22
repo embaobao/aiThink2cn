@@ -3,8 +3,8 @@
 
 回答结束型适配器(Hermes 插件 / Codex 钩子 / Claude 钩子)各自带一份工具包(宿主直接加载目录,不能 import 内核包)。
 多份一旦漂移,就会出现「修一个漏一个」—— 本检查把漂移挡在提交前;不同步时打印修复命令。
-用法:.venv/bin/python checks/kit-sync.py          比对
-      .venv/bin/python checks/kit-sync.py --selftest  先制造一次漂移,确认本检查能抓到(给 CI 用)
+用法:python3 checks/kit-sync.py          比对
+      python3 checks/kit-sync.py --selftest  先制造一次漂移,确认本检查能抓到(给 CI 用)
 """
 from __future__ import annotations
 
