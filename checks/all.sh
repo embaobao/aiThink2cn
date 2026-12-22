@@ -38,6 +38,11 @@ run install-wizard python3 checks/install-wizard.py  # 安装向导:装 → 幂�
 run hermes-plugin  python3 checks/hermes-plugin.py
 run omp-links      python3 checks/omp-links.py   # 需要 PATH 里有 bun(omp 的运行时);没有则跳过
 run orca-mockcdp   node checks/orca-mockcdp.js
+if [[ "$(uname -s)" == "Darwin" ]] && { command -v swiftc >/dev/null 2>&1 || xcrun -f swiftc >/dev/null 2>&1; }; then
+	run tcn-app        python3 checks/tcn-app.py   # macOS 菜单栏应用:构建 tcn.app → 拉起 → 子进程归属 → 退出清理
+else
+	echo "[SKIP] tcn-app        (需要 macOS + swiftc)"
+fi
 if [[ $FAST -eq 0 ]]; then
 	run inject-sel    python3 checks/inject-sel.py   # Orca + WorkBuddy 选择器(真实 Chrome,假页面)
 	if command -v google-chrome >/dev/null 2>&1 || command -v chromium >/dev/null 2>&1 || [[ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ]]; then

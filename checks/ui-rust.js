@@ -18,6 +18,21 @@ let pass = 0, fail = 0;
 const check = (name, ok, detail = "") => { if (ok) { pass++; console.log(`  [PASS] ${name}`); } else { fail++; console.log(`  [FAIL] ${name}${detail ? `  ${detail}` : ""}`); } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const get = (url) => new Promise((res, rej) => http.get(url, (x) => { let d = ""; x.on("data", (c) => (d += c)); x.on("end", () => res(d)); }).on("error", rej));
+const post = (url, body, headers = {}) => new Promise((res, rej) => {
+  const d = JSON.stringify(body);
+  const r = http.request(url, { method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(d), ...headers } }, (x) => { let s = ""; x.on("data", (c) => (s += c)); x.on("end", () => res(s)); });
+  r.on("error", rej); r.end(d);
+});
+// 帮助块里那段示例代码,一字不差
+const HELP_CODE = `// name.middleware.js
+export function onRequest(text, ctx) {        // 译前：进策略 / 缓存 / 引擎之前
+  return text.replace(/\\bLLM\\b/g, "大模型")    // 返回字符串 = 改写原文；返回别的 = 不改
+}
+export function onResponse(zh, ctx) {         // 译后：拿到译文之后（缓存命中也会经过）
+  return zh.replace("大语言模型", "大模型")
+}
+// ctx = { name, rid, plugin, options, state, log(...msgs), skip(reason) }
+// 译后还能读到 ctx.cached / ctx.engine / ctx.ms`;
 
 function chromeHelpers() {
   // 记下运行前已有的 Chrome 辅助进程,结束时只清「新出现的」—— 绝不碰用户自己的 Chrome
@@ -105,6 +120,122 @@ async function main() {
     check("状态落盘了", fs.existsSync(path.join(plugDir, "plugins.state.json")));
     await ev("(() => { const p=[...document.querySelectorAll('#pl-list .pl')].find(p=>p.className.includes('off')); p.querySelector('.sw').click(); })()");
     check("再点「启用」→ 恢复", !!(await waitFor("![...document.querySelectorAll('#pl-list .pl')].some(p=>p.className.includes('off'))", 8000)));
+
+    console.log("== 脚本(插件页下半) ==");
+    const scripts = async () => JSON.parse(await get(`http://127.0.0.1:${GW}/scripts`));
+    let sd = await scripts();
+    const scDir = sd.dir;
+    check("GET /scripts:空列表 + 目录在配置目录下", Array.isArray(sd.scripts) && sd.scripts.length === 0 && !!scDir && scDir.startsWith(cfgDir), JSON.stringify(sd).slice(0, 200));
+    // 进页面 / 点刷新时拉 /scripts(插件页上每 5 秒也会看一眼)
+    await click("#refresh");
+    const emptyShown = await waitFor("document.querySelector('#sc-list .empty')?.textContent.includes('还没有脚本')", 10000);
+    check("空状态:还没有脚本 + 目录", !!emptyShown && (await ev("document.querySelector('#sc-list .empty').textContent")).includes(scDir), await ev("document.querySelector('#sc-list .empty')?.textContent"));
+    // 帮助块:点开有代码,再点收起
+    await click("#sc-help-btn");
+    const helpTxt = await ev("(() => { const h=document.querySelector('#sc-help'); return h.hidden ? '' : h.textContent; })()");
+    check("帮助块:点开,带目录 / 要点 / 限额", helpTxt.includes(scDir) && /ctx\.options/.test(helpTxt) && /64 MB/.test(helpTxt) && /照原样翻译/.test(helpTxt), helpTxt.slice(0, 100));
+    check("帮助块里的代码一字不差", (await ev("document.querySelector('#sc-help pre').textContent")) === HELP_CODE);
+    await click("#sc-help-btn");
+    check("再点一下收起帮助", await ev("document.querySelector('#sc-help').hidden"));
+    // 放三个文件进去:两个钩子的、没钩子的、语法错的。热加载最晚 1 秒认出来,等网关列出来而不是睡固定秒数
+    for (const [f, src] of Object.entries({
+      "glossary.middleware.js": 'export function onRequest(text, ctx) { return text.replace(/\\bLLM\\b/g, "large language model") }\nexport function onResponse(zh, ctx) { return zh }\n',
+      "nohook.middleware.js": "export const unused = 1\n",
+      "broken.middleware.js": "export function onRequest(text, ctx) { return text\n",
+    })) fs.writeFileSync(path.join(scDir, f), src);
+    for (let i = 0; i < 60; i++) { sd = await scripts(); if (sd.scripts.length === 3 && sd.scripts.every((s) => s.loaded || s.error)) break; await sleep(100); }
+    check("放进 3 个文件 → 网关列出来(热加载)", sd.scripts.length === 3 && sd.scripts.every((s) => s.loaded || s.error), JSON.stringify(sd.scripts.map((s) => [s.name, s.loaded, s.error])));
+    await click("#refresh");
+    const rowsShown = await waitFor("document.querySelectorAll('#sc-list .sc').length === 3", 10000);
+    // 一行 = 名字 / 文件名 / 胶囊 / 开关;紧跟它的 .sc-why 是行下的字(错误或提醒)
+    const rowOf = (name) => ev(`(() => { const r=document.querySelector('#sc-list .sc[data-name=${JSON.stringify(name)}]'); if (!r) return null; const sib=[...r.parentElement.children]; const i=sib.indexOf(r); return { name:r.querySelector('.n').firstChild.textContent.trim(), file:r.querySelector('.n .m').textContent, pills:[...r.querySelectorAll('.pill')].map(p=>p.textContent), checked:r.querySelector('.tgl input').checked, disabled:!!r.querySelector('.tgl input').disabled, next:sib[i+1]&&sib[i+1].classList.contains('sc-why')?sib[i+1].textContent:'' }; })()`);
+    const clickBtn = (name, text) => ev(`(() => { const b=[...document.querySelectorAll('#sc-list .sc[data-name=${JSON.stringify(name)}] button')].find(b=>b.textContent===${JSON.stringify(text)}); if(!b) return false; b.click(); return true; })()`);
+    const clickTgl = (name) => ev(`document.querySelector('#sc-list .sc[data-name=${JSON.stringify(name)}] .tgl input').click()`);
+    let g = await rowOf("glossary"), nh = await rowOf("nohook"), br = await rowOf("broken");
+    check("脚本行:glossary = 名字 + 文件名 + 译前 / 译后 + 已启用", !!rowsShown && g && g.name === "glossary" && g.file === "glossary.middleware.js" && JSON.stringify(g.pills) === JSON.stringify(["译前", "译后", "已启用"]) && g.checked, JSON.stringify(g));
+    check("没导出钩子:无钩子(警告色)+ 提醒", nh && JSON.stringify(nh.pills) === JSON.stringify(["无钩子", "已启用"]) && nh.next === "导出 onRequest 或 onResponse 才会生效", JSON.stringify(nh));
+    check("坏文件:出错 + 「加载 · 信息」", br && br.pills.includes("出错") && /^加载 · /.test(br.next), JSON.stringify(br));
+    check("计数:3 个,1 个出错", (await ev("document.querySelector('#sc-count').textContent")) === "3" && (await ev("document.querySelector('#sc-errors').textContent")) === "1 个出错" && !(await ev("document.querySelector('#sc-errors').hidden")));
+    // 开关:停用 → 网关里 enabled 翻过去、行上胶囊变;再开回来
+    await clickTgl("glossary");
+    const off = await waitFor("(() => { const r=document.querySelector('#sc-list .sc[data-name=\"glossary\"]'); return !!r && !r.querySelector('.tgl input').checked && [...r.querySelectorAll('.pill')].some(p=>p.textContent==='已停用'); })()", 8000);
+    check("点开关 → 已停用", !!off);
+    sd = await scripts();
+    check("GET /scripts:enabled 翻过去了,状态落盘 middleware.state.json", sd.scripts.find((s) => s.name === "glossary").enabled === false && fs.existsSync(path.join(cfgDir, "middleware.state.json")));
+    await clickTgl("glossary");
+    check("再点开关 → 已启用", !!(await waitFor("(() => { const r=document.querySelector('#sc-list .sc[data-name=\"glossary\"]'); return !!r && r.querySelector('.tgl input').checked && [...r.querySelectorAll('.pill')].some(p=>p.textContent==='已启用'); })()", 8000)));
+    // 请求失败:让页面里的 PATCH /scripts/ 直接 reject,看提示和开关退回;顺手数 PATCH 发了几次
+    await ev("(() => { window.__fetch = window.fetch; window.__scPatches = 0; window.fetch = (u, o) => { if (String(u).startsWith('/scripts/') && o && o.method === 'PATCH') { window.__scPatches++; return Promise.reject(new Error('boom')); } return window.__fetch(u, o); }; })()");
+    await clickTgl("glossary");
+    const reverted = await waitFor("!document.querySelector('#toast').hidden && document.querySelector('#toast').textContent.includes('改不了') && (() => { const i=document.querySelector('#sc-list .sc[data-name=\"glossary\"] .tgl input'); return !!i && !i.disabled && i.checked; })()", 8000);
+    g = await rowOf("glossary");
+    check("开关:请求失败 → 提示 + 开关退回", !!reverted && g.checked && g.pills.includes("已启用") && !g.disabled, `toast=${await ev("document.querySelector('#toast').textContent")} row=${JSON.stringify(g)}`);
+    // 参数:行下的编辑器
+    await clickBtn("glossary", "参数");
+    check("参数:编辑器在行下,{ } 起步", !!(await waitFor("!!document.querySelector('#sc-opts textarea') && document.querySelector('#sc-opts textarea').value === '{}'", 5000)));
+    // 基线:上面「开关失败」那次已经发过一个 PATCH,下面只断言「保存被拒时计数不变」
+    await ev("window.__scPatches = 0");
+    const setTa = (v) => ev(`(() => { const t=document.querySelector('#sc-opts textarea'); t.value=${JSON.stringify(v)}; t.dispatchEvent(new Event('input')); })()`);
+    const clickIn = (text) => ev(`(() => { const b=[...document.querySelectorAll('#sc-opts button')].find(b=>b.textContent===${JSON.stringify(text)}); if(!b) return false; b.click(); return true; })()`);
+    await setTa("{a");
+    await clickIn("保存");
+    const badShown = await waitFor("document.querySelector('#sc-opts .bad')?.textContent === '参数必须是 JSON 对象'", 5000);
+    check("参数:不是 JSON → 行内报错,不发请求", !!badShown && (await ev("window.__scPatches")) === 0, `patches=${await ev("window.__scPatches")}`);
+    // 错误已经在屏上了,数组那次靠「编辑器重画过」(换了节点)认出它也被拒了
+    await ev("window.__ta = document.querySelector('#sc-opts textarea')");
+    await setTa("[1]");
+    await clickIn("保存");
+    const badArr = await waitFor("document.querySelector('#sc-opts .bad')?.textContent === '参数必须是 JSON 对象' && !!document.querySelector('#sc-opts textarea') && document.querySelector('#sc-opts textarea') !== window.__ta", 5000);
+    check("参数:数组也不算对象", !!badArr && (await ev("window.__scPatches")) === 0, `patches=${await ev("window.__scPatches")}`);
+    check("参数:报错后草稿留着", (await ev("document.querySelector('#sc-opts textarea').value")) === "[1]");
+    // 合法保存要真发出去:先卸掉让 PATCH 失败的桩
+    await ev("window.fetch = window.__fetch");
+    await setTa('{"greeting": "你好"}');
+    await clickIn("保存");
+    const saved = await waitFor("!document.querySelector('#sc-opts')", 8000);
+    sd = await scripts();
+    const got = sd.scripts.find((s) => s.name === "glossary").options;
+    check("参数:合法 JSON → 保存,编辑器收起", !!saved && JSON.stringify(got) === JSON.stringify({ greeting: "你好" }), JSON.stringify(got));
+    check("参数落盘", JSON.parse(fs.readFileSync(path.join(cfgDir, "middleware.state.json"), "utf8")).glossary.options.greeting === "你好");
+    await clickBtn("glossary", "参数");
+    await waitFor("!!document.querySelector('#sc-opts textarea')", 5000);
+    check("再打开:编辑器里是保存过的参数", (await ev("document.querySelector('#sc-opts textarea').value")) === JSON.stringify({ greeting: "你好" }, null, 2));
+    await setTa("{}");
+    await clickIn("取消");
+    sd = await scripts();
+    check("取消:收起,参数不动", !(await ev("!!document.querySelector('#sc-opts')")) && sd.scripts.find((s) => s.name === "glossary").options.greeting === "你好" && (await ev("window.__scPatches")) === 0);
+    // 坏文件修好,点「重新加载」→ 已启用、错误行没了
+    fs.writeFileSync(path.join(scDir, "broken.middleware.js"), "export function onResponse(zh, ctx) { return zh }\n");
+    await clickBtn("broken", "重新加载");
+    const fixed = await waitFor("(() => { const r=document.querySelector('#sc-list .sc[data-name=\"broken\"]'); return !!r && [...r.querySelectorAll('.pill')].some(p=>p.textContent==='已启用'); })()", 8000);
+    br = await rowOf("broken");
+    check("修好后点「重新加载」→ 已启用,错误行没了", !!fixed && br.next === "" && br.pills.includes("译后") && (await ev("document.querySelector('#sc-errors').hidden")), JSON.stringify(br));
+    const shotSc = await send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(OUT, "scripts.png"), Buffer.from(shotSc.result.data, "base64"));
+
+    console.log("== 脚本请求(概览 + 记录) ==");
+    // 一个 curl 直接调接口的请求:不带 plugin、UA 是 curl → 归到「脚本」;原文里有 LLM,glossary 会改写它(记录里 scripts 有它)
+    const tr = JSON.parse(await post(`http://127.0.0.1:${GW}/translate`, { text: "The LLM finished the build without errors, and all three checks passed." }, { "user-agent": "curl/8.7.1" }));
+    check("curl 请求过了网关(脚本改写后照常译出)", typeof tr.zh === "string" && /[\u4e00-\u9fff]/.test(tr.zh), JSON.stringify(tr).slice(0, 120));
+    await click('.sidebar button.nav-s[data-view="overview"]');
+    await click("#refresh");
+    const scrShown = await waitFor("(() => { const c=document.querySelector('#ov-scripts'); return c && !c.hidden; })()", 10000);
+    const scLink = await ev("document.querySelector('#p-sc').textContent"), scrN = await ev("document.querySelector('#ov-scr-n').textContent"), scrLib = await ev("document.querySelector('#ov-scr-lib').textContent"), scrTitle = await ev("document.querySelector('#ov-scr-lib').title");
+    check("概览状态条:脚本 3(全启用,不说启用数)", /脚本 3/.test(scLink) && !/启用/.test(scLink), scLink);
+    check("概览:脚本请求卡 + 库的名字", !!scrShown && Number(scrN) >= 1 && /curl 1/.test(scrLib) && /curl 1/.test(scrTitle), `n=${scrN} lib=${scrLib}`);
+    await click("#p-sc button");
+    check("点状态条的「脚本」→ 去插件页", await ev("!document.querySelector('#view-plugins').hidden"));
+    await click('.sidebar button.nav-s[data-view="records"]');
+    await waitFor("document.querySelectorAll('#r-list .rec:not(.head)').length >= 1", 10000);
+    const optLabel = await ev("document.querySelector('#r-plugin option[value=scripts]')?.textContent");
+    check("记录筛选有「脚本」项,带请求数", /脚本/.test(optLabel) && /\d/.test(optLabel), optLabel);
+    await ev("(() => { const s=document.querySelector('#r-plugin'); s.value='scripts'; s.dispatchEvent(new Event('change')); })()");
+    // 「全部」列表里本来就有 curl 那一行,所以不能一见 .cl 就算筛完:要等副标题的条数变成筛选后的数、且每行都是脚本请求
+    const byClient = JSON.parse(await get(`http://127.0.0.1:${GW}/records?plugin=scripts&limit=1`)).total;
+    const filtered = await waitFor(`(() => { const rows=[...document.querySelectorAll('#r-list .rec:not(.head)')]; return rows.length >= 1 && rows.length <= ${byClient} && /${byClient} 条/.test(document.querySelector('#r-sub').textContent) && rows.every(r=>!!r.querySelector('.cl')) ? rows.map(r=>r.textContent).join('\\n') : ''; })()`, 10000);
+    check("记录行:「脚本」+ curl,状态后跟「经 glossary」", /脚本/.test(filtered) && /curl/.test(filtered) && /经 glossary/.test(filtered), filtered.slice(0, 160));
+    check("筛「脚本」后每行都是脚本请求", !!filtered);
+    await ev("(() => { const s=document.querySelector('#r-plugin'); s.value=''; s.dispatchEvent(new Event('change')); })()");
 
     console.log("== 记录页 ==");
     await click('.sidebar button.nav-s[data-view="records"]');

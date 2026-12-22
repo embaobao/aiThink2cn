@@ -1,0 +1,353 @@
+// tcn.app 的壳:菜单栏应用(不出 Dock 图标),把管理界面装进一个窗口,并当网关与页面注入 daemon 的父进程。
+// 构建见 scripts/build_app.py;终端里等价的起停是 start.sh。生命周期镜像 yetone/magpie(internal/gui/app.go):
+//   * 手动打开(Finder / open)→ 网关健康后出一次窗口;登录项启动 → 只出菜单栏图标,窗口留给第一次点击
+//   * 已有同 bundle id 的实例在跑 → 激活它、自己退出
+// 只用 AppKit + WKWebView:定时器跑在主 run loop 上,URLSession 的回调切回主队列。
+import AppKit
+import Darwin
+import ServiceManagement
+import WebKit
+
+let fm = FileManager.default
+let env = ProcessInfo.processInfo.environment
+
+// ---- 数据目录:TCN_CONFIG 的父目录;没设就是 ~/Library/Application Support/tcn ----
+func absoluteURL(_ path: String) -> URL {
+    let p = (path as NSString).expandingTildeInPath
+    return p.hasPrefix("/") ? URL(fileURLWithPath: p) : URL(fileURLWithPath: p, relativeTo: URL(fileURLWithPath: fm.currentDirectoryPath))
+}
+let config: URL = env["TCN_CONFIG"].map(absoluteURL)
+    ?? fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/tcn/config.json5")
+let home = config.deletingLastPathComponent()
+for dir in [home] + ["plugins", "data", "records", "logs"].map({ home.appendingPathComponent($0) }) {
+    try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+}
+
+// 与 start.sh 同一条规则:配置文件里第一个 `port: <数字>`,没有就 18080(配置是 JSON5,不解析)
+let port: Int = {
+    let text = (try? String(contentsOf: config, encoding: .utf8)) ?? ""
+    guard let r = text.range(of: #"\bport\s*:\s*(\d+)"#, options: .regularExpression) else { return 18080 }
+    return Int(text[r].filter(\.isNumber)) ?? 18080
+}()
+let gatewayURL = URL(string: "http://127.0.0.1:\(port)")!
+
+// 子进程日志与 app.log 都是追加写:O_APPEND 让连续两次启动写的日志首尾相接
+func appendHandle(_ url: URL) -> FileHandle? {
+    let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+    return fd < 0 ? nil : FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+}
+let appLog = home.appendingPathComponent("logs/app.log")
+func logEvent(_ event: String) {
+    let line = "\(ISO8601DateFormatter().string(from: Date())) \(event)"
+    print(line)
+    if let h = appendHandle(appLog), let data = (line + "\n").data(using: .utf8) { try? h.write(contentsOf: data) }
+}
+
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    let bundle = Bundle.main
+    lazy var gatewayBin = bundle.bundleURL.appendingPathComponent("Contents/MacOS/tcn-gateway")
+    lazy var daemonJS = bundle.resourceURL?.appendingPathComponent("orca-injector/daemon.js")
+    var gateway: Process?, daemon: Process?
+    var gatewayRunning = false, gatewayExit: Int32?, daemonRunning = false
+    var healthy = false, needsReload = true
+    var window: NSWindow?, web: WKWebView?
+    let trayOnly = Array(CommandLine.arguments.dropFirst()) == ["tray"]
+    var decideWindowOnLaunch = false
+    lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let menu = NSMenu()
+    var statusLine: NSMenuItem!, openItems: [NSMenuItem] = [], restartItem: NSMenuItem!, loginItem: NSMenuItem!
+    lazy var timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.tick() }
+
+    var statusText: String {
+        if !fm.isExecutableFile(atPath: gatewayBin.path) { return "未安装" }
+        if gatewayRunning { return healthy ? "运行中 · :\(port)" : "启动中…" }
+        if healthy { return "运行中 · 由别处启动" }
+        return gatewayExit.map { "已停止 · 网关退出(\($0))" } ?? "已停止"
+    }
+
+    // ---- 生命周期 ----
+
+    // 出不出窗口镜像 magpie:手动打开出窗口,登录项启动只出图标(internal/gui/app.go 的 showMain / plainOpenInTray)。
+    // magpie 的登录项是 launch agent 以 `tray` 参数拉起它的(internal/autostart/autostart_darwin.go),所以它看参数就行;
+    // 这里的登录项是 SMAppService.mainApp,拉起时不带参数、也不激活应用(实测 open 拉起的 LSUIElement 应用也不会被激活),
+    // 只能看环境:登录项开着,且本进程是登录后(Dock 进程启动后)2 分钟内由 launchd(ppid 1)拉起的,就当是登录项启动。
+    // 终端 / 检查脚本直接执行时 ppid 不是 1,一律按手动打开算。
+    var launchedAtLogin: Bool {
+        guard getppid() == 1, SMAppService.mainApp.status == .enabled,
+              let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first?.launchDate else { return false }
+        return Date().timeIntervalSince(dock) < 120
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundle.bundleIdentifier ?? "")
+            .filter { $0.processIdentifier != getpid() }
+        if let other = others.first {
+            logEvent("app.duplicate pid=\(other.processIdentifier)")
+            other.activate(options: [.activateIgnoringOtherApps])
+            exit(0)
+        }
+        buildMenus()
+        seedPlugins()
+        let loginLaunch = trayOnly || launchedAtLogin
+        logEvent("app.start login_launch=\(loginLaunch ? 1 : 0) port=\(port)")
+        decideWindowOnLaunch = !loginLaunch
+        startGateway()
+        startDaemon()
+        timer.fire()   // 先探一次,不等第一个 2 s
+        refresh()
+        if !fm.isExecutableFile(atPath: gatewayBin.path) {
+            logEvent("error gateway_missing")
+            alert("网关程序缺失:\(gatewayBin.path)\n请重新安装 tcn。")
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        terminateAll()
+        logEvent("app.stop")
+    }
+
+    // 已在运行的实例被激活(LaunchServices 的 reopen):把窗口拿出来
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showWindow()
+        return true
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    // ---- 子进程 ----
+
+    func seedPlugins() {
+        guard let src = bundle.resourceURL?.appendingPathComponent("plugins"),
+              let dirs = try? fm.contentsOfDirectory(at: src, includingPropertiesForKeys: nil) else { return }
+        for dir in dirs {
+            let dst = home.appendingPathComponent("plugins").appendingPathComponent(dir.lastPathComponent)
+            // 只补缺的:home 里已有清单(用户改过)就不动
+            guard !fm.fileExists(atPath: dst.appendingPathComponent("tcn-plugin.json5").path) else { continue }
+            try? fm.removeItem(at: dst)
+            do { try fm.copyItem(at: dir, to: dst) } catch { logEvent("error plugins_seed \(error)") }
+        }
+    }
+
+    func startGateway() {
+        guard fm.isExecutableFile(atPath: gatewayBin.path) else { return }
+        let p = Process()
+        p.executableURL = gatewayBin
+        p.currentDirectoryURL = home
+        var e = env
+        e["TCN_CONFIG"] = config.path
+        p.environment = e
+        p.standardOutput = appendHandle(home.appendingPathComponent("logs/gateway.log"))
+        p.standardError = p.standardOutput
+        p.terminationHandler = { [weak self] p in
+            guard let self else { return }
+            self.gatewayRunning = false   // 这里在后台队列上:主线程可能正阻塞在等待里,标志必须立刻落地
+            self.gatewayExit = p.terminationStatus
+            let how = p.terminationReason == .uncaughtSignal ? "signal=\(p.terminationStatus)" : "code=\(p.terminationStatus)"
+            DispatchQueue.main.async { logEvent("gateway.exit \(how)"); self.refresh() }
+        }
+        do {
+            try p.run()
+        } catch {
+            logEvent("error gateway_start \(error)")
+            alert("网关启动失败:\(error)")
+            return
+        }
+        gateway = p
+        gatewayRunning = true
+        gatewayExit = nil
+        healthy = false
+        needsReload = true
+        logEvent("gateway.start pid=\(p.processIdentifier)")
+    }
+
+    // daemon 要 node(Finder 拉起的应用不继承 shell 的 PATH),所以经登录 shell 起;exec 让 node 顶替 shell,pid 就是 node 的
+    func startDaemon() {
+        guard let js = daemonJS, fm.fileExists(atPath: js.path) else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: env["SHELL"] ?? "/bin/zsh")
+        p.arguments = ["-lc", "exec node \"\(js.path)\""]
+        p.currentDirectoryURL = js.deletingLastPathComponent()
+        var e = env
+        e["TCN_GATEWAY_URL"] = "http://127.0.0.1:\(port)"
+        p.environment = e
+        p.standardOutput = appendHandle(home.appendingPathComponent("logs/daemon.out.log"))
+        p.standardError = p.standardOutput
+        p.terminationHandler = { [weak self] p in
+            guard let self else { return }
+            self.daemonRunning = false
+            let how = p.terminationReason == .uncaughtSignal ? "signal=\(p.terminationStatus)" : "code=\(p.terminationStatus)"
+            DispatchQueue.main.async { logEvent("daemon.exit \(how)") }
+        }
+        do {
+            try p.run()
+        } catch {
+            logEvent("error daemon_start \(error)")
+            return
+        }
+        daemon = p
+        daemonRunning = true
+        logEvent("daemon.start pid=\(p.processIdentifier)")
+    }
+
+    // SIGTERM → 最多等 3 s → SIGKILL。running 闭包读的是 terminationHandler 落地的标志,不依赖主 run loop
+    func terminate(_ procs: [(Process, () -> Bool)]) {
+        let alive = procs.filter { $0.1() }
+        alive.forEach { $0.0.terminate() }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline && alive.contains(where: { $0.1() }) { Thread.sleep(forTimeInterval: 0.05) }
+        alive.filter { $0.1() }.forEach { kill($0.0.processIdentifier, SIGKILL) }
+    }
+    func terminateAll() {
+        var procs: [(Process, () -> Bool)] = []
+        if let p = gateway { procs.append((p, { self.gatewayRunning })) }
+        if let p = daemon { procs.append((p, { self.daemonRunning })) }
+        terminate(procs)
+    }
+
+    // ---- 健康探测与状态 ----
+
+    func tick() {
+        var req = URLRequest(url: gatewayURL.appendingPathComponent("healthz"))
+        req.timeoutInterval = 1
+        URLSession.shared.dataTask(with: req) { _, resp, _ in
+            DispatchQueue.main.async {
+                self.healthy = (resp as? HTTPURLResponse)?.statusCode == 200
+                self.refresh()
+            }
+        }.resume()
+    }
+
+    func refresh() {
+        statusLine.title = statusText
+        statusItem.button?.image = symbol(healthy ? "character.bubble" : "exclamationmark.bubble")
+        openItems.forEach { $0.isEnabled = healthy }
+        restartItem.title = gatewayRunning ? "重启网关" : "启动网关"
+        restartItem.isEnabled = gatewayRunning || !healthy
+        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        if healthy && needsReload {
+            needsReload = false
+            web?.load(URLRequest(url: gatewayURL.appendingPathComponent("ui")))
+        }
+        if healthy && decideWindowOnLaunch {
+            decideWindowOnLaunch = false
+            showWindow()
+        }
+    }
+
+    func symbol(_ name: String) -> NSImage? {
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: "tcn")
+        image?.isTemplate = true
+        return image
+    }
+
+    // ---- 菜单与窗口 ----
+
+    func buildMenus() {
+        menu.autoenablesItems = false
+        statusLine = menu.addItem(withTitle: "", action: nil, keyEquivalent: "")
+        statusLine.isEnabled = false
+        openItems = [menu.addItem(withTitle: "打开管理界面", action: #selector(openUI), keyEquivalent: "o")]
+        openItems[0].keyEquivalentModifierMask = [.command]
+        restartItem = menu.addItem(withTitle: "重启网关", action: #selector(restartGateway), keyEquivalent: "")
+        menu.addItem(withTitle: "打开日志", action: #selector(openLogs), keyEquivalent: "")
+        menu.addItem(withTitle: "打开数据目录", action: #selector(openHome), keyEquivalent: "")
+        menu.addItem(.separator())
+        loginItem = menu.addItem(withTitle: "登录时启动", action: #selector(toggleLoginItem), keyEquivalent: "")
+        menu.addItem(withTitle: "退出", action: #selector(quit), keyEquivalent: "q").keyEquivalentModifierMask = [.command]
+        statusItem.menu = menu
+
+        // 主菜单栏:窗口有焦点时 ⌘O / ⌘Q 也能用(菜单栏图标自己的快捷键只在它的菜单打开时生效)
+        let main = NSMenu()
+        let appMenu = NSMenu(title: "tcn")
+        appMenu.addItem(withTitle: "退出 tcn", action: #selector(quit), keyEquivalent: "q").keyEquivalentModifierMask = [.command]
+        main.addItem(withTitle: "tcn", action: nil, keyEquivalent: "").submenu = appMenu
+        let winMenu = NSMenu(title: "窗口")
+        openItems.append(winMenu.addItem(withTitle: "打开管理界面", action: #selector(openUI), keyEquivalent: "o"))
+        openItems.last?.keyEquivalentModifierMask = [.command]
+        main.addItem(withTitle: "窗口", action: nil, keyEquivalent: "").submenu = winMenu
+        NSApp.mainMenu = main
+    }
+
+    func makeWindow() {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        w.title = "tcn"
+        w.minSize = NSSize(width: 900, height: 560)
+        w.isReleasedWhenClosed = false
+        w.delegate = self
+        w.center()
+        let view = WKWebView(frame: w.contentView!.bounds)
+        view.autoresizingMask = [.width, .height]
+        w.contentView!.addSubview(view)
+        window = w
+        web = view
+        view.load(URLRequest(url: gatewayURL.appendingPathComponent("ui")))
+    }
+
+    func showWindow() {
+        logEvent("window.show")
+        if window == nil { makeWindow() }
+        window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    // 关窗只是藏起来:菜单栏图标与两个子进程继续跑
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        sender.orderOut(nil)
+        return false
+    }
+
+    func alert(_ text: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = text
+        a.runModal()
+    }
+
+    // ---- 菜单动作 ----
+
+    @objc func openUI() { if healthy { showWindow() } }
+
+    @objc func restartGateway() {
+        if gatewayRunning {
+            terminate([(gateway!, { self.gatewayRunning })])
+        } else if healthy { return }
+        startGateway()
+        timer.fire()
+    }
+
+    @objc func openLogs() { NSWorkspace.shared.activateFileViewerSelecting([home.appendingPathComponent("logs")]) }
+    @objc func openHome() { NSWorkspace.shared.open(home) }
+
+    @objc func toggleLoginItem() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+                logEvent("login_item.disabled")
+            } else {
+                try service.register()
+                logEvent("login_item.enabled")
+            }
+        } catch {
+            logEvent("error login_item \(error)")
+            alert("设置登录项失败:\(error)")
+        }
+        if service.status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+            alert("需要在「系统设置 › 通用 › 登录项与扩展」里允许 tcn,登录时才会自动启动。")
+        }
+        refresh()
+    }
+
+    @objc func quit() { NSApp.terminate(nil) }
+}
+
+// 终端 / 检查脚本用 SIGTERM 结束我们:默认动作会直接杀掉进程、子进程成孤儿,所以转成正常退出
+let app = App()
+signal(SIGTERM, SIG_IGN)
+let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+term.setEventHandler { app.quit() }
+term.resume()
+NSApplication.shared.delegate = app
+NSApplication.shared.run()

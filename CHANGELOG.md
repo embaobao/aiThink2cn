@@ -8,6 +8,9 @@
 
 ### 新增
 
+- **网关脚本**:配置目录下 `middleware/<name>.middleware.js` 一个文件一个脚本(ES 模块,导出 `onRequest` 译前改写原文 / 跳过,`onResponse` 译后改写译文;同步或 async),在 QuickJS 沙箱里跑(无文件 / 网络 / 进程,一次调用 ≤ 2 秒、≤ 64 MB),**出错照原样翻译**;文件改动 1 秒内生效。管理 API `GET /scripts`、`PATCH /scripts/{name}`(启停 / 参数)、`POST /scripts/{name}/reload`;管理界面「插件」页下半多一个「脚本」区(开关 / 参数 / 重新加载 / 出错原因 / 「怎么写脚本」说明)。设计对照 yetone/magpie 的 gateway middleware。
+- **脚本请求归类**:没归到任何已登记适配器的请求(curl、Python、各 SDK 直接调 HTTP 接口)在记录里按 `User-Agent` 认出的库记为 `client`,`GET /records?plugin=scripts` 筛选、`by_client` 计数,概览页有「脚本请求」卡,记录页有「脚本」筛选项。
+- **macOS 应用 `tcn.app`**(`python3 scripts/build_app.py` → `dist/tcn.app` + `dist/tcn-<版本>-macos-<架构>.dmg`):菜单栏应用,不出 Dock 图标,窗口里是管理界面;网关与页面注入 daemon 由它带着跑,数据在 `~/Library/Application Support/tcn/`;菜单里可开「登录时启动」(`SMAppService`)。手动打开出窗口,登录项启动只出图标,与 magpie 一致。`checks/tcn-app.py` 是它的检查(只在 macOS 上跑)。
 - 出厂插件的七份清单随仓库自带(`plugins/<name>/tcn-plugin.json5`:omp、codex、claude、hermes、dsh、orca、workbuddy),网关默认就读这个目录,所以管理界面插件页一开始就是七条线路,不再需要手工放进清单;在插件页关掉某个插件,网关拒绝它的翻译请求(403 `plugin disabled`),重新打开即恢复。
 - Rust 网关 `tcn-gateway`(`cargo build --release -p tcn-gateway` → `target/release/tcn-gateway`):翻译核心(遮罩 / 守卫 / 策略 / SQLite 缓存 / 引擎链:自有模型 → 回退模型 → 免登录公共翻译)+ 配置下发(`GET /config` 带 `policy` / `display` / `links` / `inject` 四个插件契约块;`version` 是配置内容哈希,响应带 ETag,`If-None-Match` 命中回 304)。
 - 管理界面 `http://127.0.0.1:18080/ui`,编译进二进制,五个视图:概览(overview)/ 试译(translate)/ 记录(records)/ 插件(plugins)/ 设置(settings);设置页的控件按配置项注册表生成,改动即保存。外壳与动效移植自 yetone/magpie(见 `NOTICE`)。

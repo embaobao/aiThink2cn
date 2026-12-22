@@ -49,6 +49,8 @@ flowchart LR
 - `packages/omp-bilingual/index.ts` — omp 插件(单文件 TS;`package.json` 的 `pi.extensions` 是 omp 认的入口字段);链接 provider 表 `LINK_PROVIDERS` 在这里,新增一种跳转 = 往表里加一项 + 在 `links.providers` 里列出。
 - `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本(Orca + WorkBuddy)。daemon 把网关下发的配置经 `window.__BSCFG__`(含 `host`)塞进页面,心跳时带 ETag 问网关「配置变了没」,变了就重注入;`inject.js` 改了保存后自动重注入。WorkBuddy 的选择器只对照应用包里的类名验证过,未在真实运行的 WorkBuddy 上核实。
 - `scripts/install.py` — 安装向导(默认 dry-run,`--yes` 才写用户目录,`--uninstall` 卸载;改已有文件前备份 `.bsc-bak`;只增不删)。
+- `apps/tcn-app/main.swift` + `scripts/build_app.py` — macOS 菜单栏应用 `tcn.app`(Swift/AppKit 单文件壳:状态栏项、WKWebView 窗口装 `/ui`、网关与 daemon 作为子进程、`SMAppService` 登录项);`build_app.py` 组装 `dist/tcn.app` + DMG,数据目录 `~/Library/Application Support/tcn/`(`TCN_CONFIG` 指向别处时是它的父目录)。**生命周期镜像 magpie**:手动打开出窗口、登录项启动只出图标。`checks/tcn-app.py` 是它的检查(只在 macOS 跑,CI 上 SKIP)。
+- `crates/tcn-gateway/src/scripts.rs` — 网关脚本:配置目录 `middleware/*.middleware.js` 一个文件一个脚本,QuickJS(`rquickjs`,**不要开 `macro` feature,本机编不过**)沙箱,译前 / 译后钩子,**fail open**,1 秒热加载;`client_of` 把 `User-Agent` 归到 HTTP 库(「脚本请求」)。限制必须在进 `ctx.with` 之前设(运行时锁在里面被持有,再调 `rt.set_*` 会死锁);一次钩子调用前后都要清中断标志(看门狗晚一步拉起的标志会污染下一次调用)。
 - `checks/` — 可重复自检(见 Testing);`checks/lib.sh` 是端到端检查共用的网关起停。
 - `docs/` — `core-architecture.md`(协议与模块划分)、`architecture-runtime.md`、`quality-verification.md`、`ui-spec-magpie.md`。
 - 运行产物(gitignore):`config.json5`、`records/`(记录 JSONL)、`data/`(缓存库 `translate-cache.db`)、`logs/`(daemon 日志)、`target/`、`.work/`。

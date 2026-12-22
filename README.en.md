@@ -91,6 +91,8 @@ Invalid request → 400, too long → 413, overloaded → 429 (with `Retry-After
 
 ## Quick start
 
+**macOS users need no toolchain**: download `tcn-<version>-macos-<arch>.dmg` from [Releases](https://github.com/embaobao/aiThink2cn/releases), drag `tcn.app` into Applications and open it — a menu bar icon appears, the gateway and page-injection daemon run in the background, and "Open management UI" is <http://127.0.0.1:18080/ui>; data lives in `~/Library/Application Support/tcn/`. "Launch at login" is a menu toggle. Build it yourself with `python3 scripts/build_app.py`.
+
 Requirements:
 
 - **Rust toolchain (stable)** to build the gateway; the workspace uses edition 2024.
@@ -204,6 +206,8 @@ aiThink2cn/
 ├── packages/                   # the six adapter directories (see the table above)
 ├── checks/                     # offline and end-to-end checks
 ├── scripts/install.py          # install wizard
+├── scripts/build_app.py        # builds the macOS app tcn.app + DMG
+├── apps/tcn-app/               # the tcn.app shell (main.swift) and icon generator (gen_icon.swift)
 └── docs/                       # architecture, runtime architecture, UI spec
 ```
 

@@ -91,6 +91,8 @@ flowchart LR
 
 ## 快速开始
 
+**macOS 用户可以不装工具链**:在 [Releases](https://github.com/embaobao/aiThink2cn/releases) 下载 `tcn-<版本>-macos-<架构>.dmg`,把 `tcn.app` 拖进「应用程序」双击即可——菜单栏多一个图标,网关和页面注入 daemon 都在后台跑,点「打开管理界面」就是 <http://127.0.0.1:18080/ui>,数据在 `~/Library/Application Support/tcn/`。登录自启在菜单里勾。自己打包:`python3 scripts/build_app.py`。
+
 环境要求:
 
 - **Rust 工具链(stable)**:构建网关;workspace 是 edition 2024。
@@ -204,6 +206,8 @@ aiThink2cn/
 ├── packages/                   # 六个适配器目录(见上表)
 ├── checks/                     # 离线自检与端到端检查
 ├── scripts/install.py          # 安装向导
+├── scripts/build_app.py        # 打 macOS 应用 tcn.app + DMG
+├── apps/tcn-app/               # tcn.app 的壳(main.swift)与图标生成(gen_icon.swift)
 └── docs/                       # 架构、运行架构、界面规格
 ```
 
