@@ -91,6 +91,7 @@ const server = http.createServer((req, res) => {
   }
   res.writeHead(404).end();
 });
+server.keepAliveTimeout = 60_000; // 同 orca-mockcdp.js:默认 5s 与 daemon 心跳同周期,Node 18 上心跳会撞上正被关闭的连接
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // Chrome 及其更新器的进程(按路径精确匹配,不碰 Orca / Figma 等其他应用的 crashpad)

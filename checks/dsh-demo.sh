@@ -34,6 +34,12 @@ BSC_FAKE_UPSTREAM_PORT=$FAKE BSC_REQUESTS_LOG="$OUT/requests.log" python3 "$ROOT
 for _ in $(seq 1 30); do curl -sf -m 1 "http://127.0.0.1:$FAKE/v1/models" >/dev/null && break; sleep 0.2; done
 check "假模型上游就绪" 'curl -sf -m 2 "http://127.0.0.1:'"$FAKE"'/v1/models" | grep -q mock'
 
+# 用户自己的 dsh profile:本检查全程只写隔离的 DSH_HOME。装没装过本插件不是这里的事 —— 装过的人(也就是真实用户)
+# 跑这条检查时,旧断言「profile 里没有 bsc-dsh-bilingual」恒失败。比的是本次运行前后这两个文件一字不差。
+USER_PROFILE="$HOME/.dsh/profiles/web"
+profile_sum() { { cat "$USER_PROFILE/package.json" "$USER_PROFILE/cordis.patch.yml" 2>/dev/null || true; } | shasum; }
+USER_PROFILE_BEFORE="$(profile_sum)"
+
 # --- 3. 隔离的 dsh:出厂 web profile + 本地插件(link) + 假模型路由 ---
 # profile 骨架照 dsh 自己生成的形态:cordis.yml 是空列表(树由 patch 组合),patch 层放默认模型与插件。
 # welcomeNoticeVersion 对上就不再弹「预览版说明」;agent-default-model 预选假模型 —— 两者都省掉 UI 里的手工点击。
@@ -105,7 +111,7 @@ URL=$(grep -o 'http://[^ ]*' "$OUT/dsh.log" | head -1)
 DSH_PORT=$(echo "$URL" | sed 's|.*:||; s|/.*||')
 check "隔离 dsh 启动(带访问令牌)" '[ -n "$URL" ] && echo "$URL" | grep -q token='
 check "插件激活(启动日志无 did not activate)" '! grep -q "did not activate" "$OUT/dsh.log"'
-check "没有碰用户的 ~/.dsh" '! grep -rq "bsc-dsh-bilingual" "$HOME/.dsh/profiles/web/package.json" 2>/dev/null'
+check "没有碰用户的 ~/.dsh" '[ "$(profile_sum)" = "$USER_PROFILE_BEFORE" ]'
 [ -z "$URL" ] && { log "dsh 未启动,见 $OUT/dsh.log"; exit 1; }
 
 # --- 4. 真实浏览器(headless Chrome + CDP;整组退出,不留进程) ---

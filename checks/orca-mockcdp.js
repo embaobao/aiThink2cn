@@ -58,6 +58,10 @@ const gw = http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "application/json", ETag: etag });
   res.end(JSON.stringify({ policy: { min_chars: 6 }, display: gwState.display, links: { enabled: true, providers: ["path"] }, inject: gwState.inject, version: gwState.version }));
 });
+// 空闲连接超时必须比 daemon 的心跳周期(5s)长。Node 默认也是 5s:每次心跳都在复用一个服务端正要关闭的连接上,
+// 慢的一方读到 ECONNRESET,Node 18 的 fetch 不重试,落成一条 "config fetch failed" —— 步骤 5d 的「没有假警告」
+// 断言随机器负载时红时绿(CI 的 node 18 作业红过一次)。真实网关(axum)没有这个 5s 关闭。
+gw.keepAliveTimeout = 60_000;
 
 const server = http.createServer((req, res) => {
   if (req.url !== "/json") return res.writeHead(404).end();

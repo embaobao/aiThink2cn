@@ -92,13 +92,19 @@ AGENT="$OUT/agent-this-run.log"  # 只看本次运行新增的日志行:沙箱 h
 AGENT_FULL="$HOME_DIR/logs/agent.log"
 AGENT_START=$(( $(wc -l <"$AGENT_FULL" 2>/dev/null || echo 0) + 1 ))
 tmux new-session -d -s "$SESSION" -x 120 -y 48 -c "$OUT" "HERMES_HOME='$HOME_DIR' BSC_GATEWAY_URL='http://127.0.0.1:$KPORT' TERM=xterm-256color '$HERMES' chat 2>'$OUT/tui.err'; sleep 900"
-sleep 10
+# 等输入框真的上屏(欢迎横幅出现)再敲键,不数秒数:机器负载高时(loadavg 40+)固定 10 s 不够,键敲在还没就绪的
+# TUI 上,提示词留在输入框里没发出去,后面六条断言一起红
+for _ in $(seq 1 120); do
+	tmux capture-pane -p -t "$SESSION" 2>/dev/null | grep -q 'Welcome to Hermes Agent' && break
+	sleep 1
+done
 # 全新 home 首次启动会弹遥测选择(默认 No thanks 已选中)与提示;回车关掉,再发提示词
 tmux send-keys -t "$SESSION" Enter; sleep 2
 tmux send-keys -t "$SESSION" Enter; sleep 2
 tmux send-keys -t "$SESSION" -l "say hi"; sleep 0.5; tmux send-keys -t "$SESSION" Enter; sleep 1.5; tmux send-keys -t "$SESSION" Enter
 slice() { tail -n +"$AGENT_START" "$AGENT_FULL" 2>/dev/null || true; }
-for _ in $(seq 1 40); do
+# 等的是「卡片已入队」这个确定的状态:正常几秒就到,上限放宽给高负载的机器
+for _ in $(seq 1 120); do
 	sleep 1
 	slice | grep -q 'bilingual.card.posted\|bilingual.card.skipped' && break
 done
