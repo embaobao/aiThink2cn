@@ -6,7 +6,8 @@
 //! - 译不出 → 200 `{ zh: null, miss }`        插件不显示、不重试(引擎链全试过了)
 //! - 请求不合法 → 400;超长 → 413;过载 → 429 + Retry-After
 //!
-//! 管理端点(`/config`、`/plugins`、`/records`、`/status`)给管理界面用。
+//! 管理端点(`/config`、`/plugins`、`/scripts`、`/records`、`/status`)给管理界面用。
+//! 没归到任何插件的请求(`curl` / SDK 直调)按 `User-Agent` 记成客户端库,`?plugin=scripts` 查它们。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -35,6 +36,7 @@ use crate::records::{
 };
 use crate::registry::{self, Entry, Kind};
 use crate::router::{Router as Pipeline, Store, Verdict};
+use crate::scripts::{Limits, Scripts};
 use crate::semver::Version;
 
 /// 协议版本。**只在破坏性变更时**升:删字段、改语义。加字段、加端点不升。
@@ -51,6 +53,14 @@ pub struct AppOptions {
     pub cache_path: Option<PathBuf>,
     /// 没给 → PATCH 改了引擎配置也不重建(只用旧引擎)。
     pub engine_factory: Option<EngineFactory>,
+    /// 中间件脚本注册表。没给 = 没有脚本功能。
+    pub scripts: Option<Arc<Scripts>>,
+}
+
+impl Default for Scripts {
+    fn default() -> Self {
+        Self::new(None, Limits::default())
+    }
 }
 
 /// 配置 → 引擎链。配置热重载时用它重建引擎,改了 `translator.*` 才真的生效。
@@ -67,6 +77,7 @@ pub struct AppState {
     pub records_unavailable: Option<String>,
     pub cache_path: Option<PathBuf>,
     pub engine_factory: Option<EngineFactory>,
+    pub scripts: Arc<Scripts>,
     started_at: Instant,
 }
 
@@ -112,8 +123,13 @@ pub fn app_with_options(
     opts: AppOptions,
 ) -> Router {
     let queue_max = cfg.scheduler.queue_max.max(0) as usize;
+    let scripts = opts.scripts.unwrap_or_default();
+    let r = scripts.refresh();
+    scripts.log_refresh(&r);
     let state = AppState {
-        pipeline: Arc::new(RwLock::new(Arc::new(Pipeline::new(cfg, engine, store)))),
+        pipeline: Arc::new(RwLock::new(Arc::new(
+            Pipeline::new(cfg, engine, store).with_scripts(scripts.clone()),
+        ))),
         waiters: Arc::new(Waiters {
             n: AtomicUsize::new(0),
             max: AtomicUsize::new(queue_max),
@@ -124,6 +140,7 @@ pub fn app_with_options(
         records_unavailable: opts.records_unavailable,
         cache_path: opts.cache_path,
         engine_factory: opts.engine_factory,
+        scripts,
         started_at: Instant::now(),
     };
     // 路由先装进一个内层 Router。axum 的 MethodRouter 会替多方法路由(如 /config 的
@@ -141,6 +158,9 @@ pub fn app_with_options(
         .route("/config", get(config_get).patch(config_patch))
         .route("/plugins", get(plugins_get))
         .route("/plugins/{name}", patch(plugins_patch))
+        .route("/scripts", get(scripts_get))
+        .route("/scripts/{name}", patch(scripts_patch))
+        .route("/scripts/{name}/reload", post(scripts_reload))
         .route("/records", get(records_get))
         .route("/records/search", get(records_search))
         .route("/translate", post(translate))
@@ -351,8 +371,17 @@ fn now_ts() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// 请求归到的客户端库:没归到任何插件的请求才归(curl / Python / SDK 直调 HTTP API)。
+fn client_of(plugin: &str, headers: &HeaderMap) -> Option<String> {
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    plugin.is_empty().then(|| crate::scripts::client_of(ua))
+}
+
 /// 每次翻译(成功 / 跳过 / 失败)写一条记录。写失败只记日志。
 /// `translate_code`:这次请求路由层用的遮罩模式,决定记录里缓存键的算法(见 `router::text_cache_key`)。
+/// `text` 是适配器发来的原文(`src_head` 用它);缓存键按脚本改写后真正译的文本算(`v.text_used`)。
 fn record_translation(
     state: &AppState,
     plugin: &str,
@@ -360,10 +389,12 @@ fn record_translation(
     text: &str,
     v: &Verdict,
     translate_code: bool,
+    client: Option<String>,
 ) {
     let Some(recorder) = &state.records else {
         return;
     };
+    let translated = v.text_used.as_deref().unwrap_or(text);
     let engine = v.engine.clone().unwrap_or_else(|| {
         if v.cached {
             "cache".into()
@@ -378,7 +409,7 @@ fn record_translation(
         engine,
         ms: v.ms,
         cached: v.cached,
-        chars: text.chars().count(),
+        chars: translated.chars().count(),
         quality: Quality {
             placeholders_ok: true,
             refusal: false,
@@ -401,7 +432,7 @@ fn record_translation(
         cache_key: v
             .zh
             .as_ref()
-            .map(|_| crate::router::text_cache_key(translate_code, text)),
+            .map(|_| crate::router::text_cache_key(translate_code, translated)),
         outcome: if let Some(r) = &v.skip {
             Outcome::Skip(r.as_str().to_owned())
         } else if let Some(m) = &v.miss {
@@ -410,6 +441,8 @@ fn record_translation(
             Outcome::Ok
         },
         src_head: None,
+        scripts: v.scripts.clone(),
+        client,
     };
     let outcome = record.outcome.clone();
     record.src_head = wants_head(&outcome).then(|| head_of(text).to_owned());
@@ -470,6 +503,7 @@ fn too_many() -> Response {
 
 async fn translate(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<TranslateBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Ok(Json(body)) = body else {
@@ -477,7 +511,7 @@ async fn translate(
     };
     if body.text.trim().is_empty() {
         return bad("text is required");
-    }
+    };
     let (_permit, pipeline) = match admit(&state).await {
         Ok(p) => p,
         Err(r) => return r,
@@ -491,9 +525,18 @@ async fn translate(
         Ok(p) => p,
         Err(r) => return r,
     };
-    let v = pipeline.translate(&body.text).await;
+    let client = client_of(&plugin, &headers);
+    let v = pipeline.translate(&body.text, &rid, &plugin).await;
     let translate_code = pipeline.cfg.display.translate_code;
-    record_translation(&state, &plugin, &rid, &body.text, &v, translate_code);
+    record_translation(
+        &state,
+        &plugin,
+        &rid,
+        &body.text,
+        &v,
+        translate_code,
+        client,
+    );
     if v.skip.as_ref() == Some(&crate::policy::SkipReason::TooLong) {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -506,6 +549,7 @@ async fn translate(
 
 async fn translate_batch(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: Result<Json<BatchBody>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
     let Ok(Json(body)) = body else {
@@ -530,11 +574,13 @@ async fn translate_batch(
     };
     let pipeline = state.pipeline.read().await.clone();
     // 并发处理,保持顺序
+    let client = client_of(&plugin, &headers);
     let mut handles = Vec::with_capacity(texts.len());
-    for text in texts {
+    for (text, rid) in texts.into_iter().zip(rids.iter().cloned()) {
         let p = pipeline.clone();
+        let plugin = plugin.clone();
         handles.push(tokio::spawn(async move {
-            let v = p.translate(&text).await;
+            let v = p.translate(&text, &rid, &plugin).await;
             (v, text)
         }));
     }
@@ -544,7 +590,15 @@ async fn translate_batch(
             .await
             .unwrap_or_else(|_| (Verdict::internal_error(), String::new()));
         let translate_code = pipeline.cfg.display.translate_code;
-        record_translation(&state, &plugin, &rid, &text, &v, translate_code);
+        record_translation(
+            &state,
+            &plugin,
+            &rid,
+            &text,
+            &v,
+            translate_code,
+            client.clone(),
+        );
         items.push(verdict_json(&v, &rid));
     }
     Json(json!({ "items": items })).into_response()
@@ -1073,7 +1127,10 @@ async fn config_patch(
             (true, Some(factory)) => factory(&new_cfg),
             _ => old.engine.clone(),
         };
-        let pipeline = Arc::new(Pipeline::new(new_cfg.clone(), engine, old.store.clone()));
+        let pipeline = Arc::new(
+            Pipeline::new(new_cfg.clone(), engine, old.store.clone())
+                .with_scripts(old.scripts.clone()),
+        );
         *state.pipeline.write().await = pipeline;
     }
     match config_payload(&new_cfg) {
@@ -1203,6 +1260,94 @@ async fn plugins_patch(
     }
 }
 
+// ===== 管理端点:/scripts =====
+
+/// 中间件脚本列表。每次先重扫一遍(轮询器之外再多一次机会:文件刚改、界面就来刷新)。
+async fn scripts_get(State(state): State<AppState>) -> Response {
+    let r = state.scripts.refresh();
+    state.scripts.log_refresh(&r);
+    Json(json!({
+        "dir": state.scripts.dir().map(|d| d.display().to_string()),
+        "limits": {
+            "timeout_ms": state.scripts.limits().timeout_ms,
+            "memory_mb": state.scripts.limits().memory_mb,
+        },
+        "scripts": state.scripts.entries(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct ScriptPatchBody {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    options: Option<Map<String, Value>>,
+}
+
+fn script_json(state: &AppState, name: &str) -> Option<Value> {
+    serde_json::to_value(
+        state
+            .scripts
+            .entries()
+            .into_iter()
+            .find(|e| e.name == name)?,
+    )
+    .ok()
+}
+
+/// 改了启停 / 选项后:状态落盘 → 重扫(重新打开的脚本在这里载入)→ 日志。
+fn scripts_after_change(state: &AppState) {
+    let r = state.scripts.refresh();
+    state.scripts.log_refresh(&r);
+}
+
+async fn scripts_patch(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+    body: Result<Json<ScriptPatchBody>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(body)) = body else {
+        return bad("invalid JSON body");
+    };
+    if body.enabled.is_none() && body.options.is_none() {
+        return bad("expected \"enabled\" or \"options\"");
+    }
+    match state.scripts.set_state(&name, body.enabled, body.options) {
+        Ok(()) => {}
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": format!("unknown script {name:?}") })),
+            )
+                .into_response();
+        }
+    }
+    scripts_after_change(&state);
+    match script_json(&state, &name) {
+        Some(v) => Json(json!({ "script": v })).into_response(),
+        None => not_found().await.into_response(),
+    }
+}
+
+async fn scripts_reload(
+    State(state): State<AppState>,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    if state.scripts.reload(&name).is_err() {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("unknown script {name:?}") })),
+        )
+            .into_response();
+    }
+    tracing::info!(target: "script", event = "script.reloaded", name = %name, "script reloaded");
+    match script_json(&state, &name) {
+        Some(v) => Json(json!({ "script": v })).into_response(),
+        None => not_found().await.into_response(),
+    }
+}
+
 // ===== 管理端点:/records =====
 
 #[derive(Deserialize, Default)]
@@ -1230,6 +1375,18 @@ fn parse_limit(raw: Option<&str>, default: usize, max: usize) -> Result<usize, S
     }
 }
 
+/// 记录转 JSON。`client` / `scripts` 老记录没有,补上契约里的空值(`null` / `[]`),界面不用判字段在不在。
+fn record_json(r: &Record) -> Value {
+    let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
+    if v.get("client").is_none() {
+        v["client"] = Value::Null;
+    }
+    if v.get("scripts").is_none() {
+        v["scripts"] = json!([]);
+    }
+    v
+}
+
 fn records_unavailable_reason(state: &AppState) -> String {
     state
         .records_unavailable
@@ -1243,6 +1400,7 @@ async fn records_get(State(state): State<AppState>, Query(q): Query<RecordsQuery
             "records": [],
             "total": 0,
             "by_plugin": {},
+            "by_client": [],
             "unavailable": records_unavailable_reason(&state),
         }))
         .into_response();
@@ -1251,7 +1409,9 @@ async fn records_get(State(state): State<AppState>, Query(q): Query<RecordsQuery
         Ok(n) => n,
         Err(e) => return bad(e),
     };
+    // `plugin=scripts` 选的是没归到任何插件、按客户端库记的请求
     let plugin = q.plugin.as_deref().filter(|p| !p.is_empty());
+    let scripts_only = plugin == Some("scripts");
     let by_plugin = match recorder.by_plugin() {
         Ok(m) => m,
         Err(e) => {
@@ -1259,29 +1419,45 @@ async fn records_get(State(state): State<AppState>, Query(q): Query<RecordsQuery
                 "records": [],
                 "total": 0,
                 "by_plugin": {},
+                "by_client": [],
                 "unavailable": format!("read records: {e}"),
             }))
             .into_response();
         }
     };
-    let total: u64 = match plugin {
-        Some(p) => by_plugin.get(p).copied().unwrap_or(0),
-        None => by_plugin.values().sum(),
+    let by_client: Vec<Value> = recorder
+        .by_client()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(name, requests)| json!({ "name": name, "requests": requests }))
+        .collect();
+    let total: u64 = if scripts_only {
+        by_client
+            .iter()
+            .map(|c| c["requests"].as_u64().unwrap_or(0))
+            .sum()
+    } else {
+        match plugin {
+            Some(p) => by_plugin.get(p).copied().unwrap_or(0),
+            None => by_plugin.values().sum(),
+        }
+    };
+    let matches = |r: &Record| match plugin {
+        Some("scripts") => r.client.is_some(),
+        Some(p) => r.plugin == p,
+        None => true,
     };
     let records: Vec<Record> = if total == 0 || limit == 0 {
         Vec::new()
     } else {
         match recorder.search("", usize::MAX) {
-            Ok(all) => all
-                .into_iter()
-                .filter(|r| plugin.is_none_or(|p| r.plugin == p))
-                .take(limit)
-                .collect(),
+            Ok(all) => all.into_iter().filter(|r| matches(r)).take(limit).collect(),
             Err(e) => {
                 return Json(json!({
                     "records": [],
                     "total": 0,
                     "by_plugin": {},
+                    "by_client": [],
                     "unavailable": format!("read records: {e}"),
                 }))
                 .into_response();
@@ -1294,7 +1470,7 @@ async fn records_get(State(state): State<AppState>, Query(q): Query<RecordsQuery
         records
             .into_iter()
             .map(|r| {
-                let mut v = serde_json::to_value(&r).unwrap_or(Value::Null);
+                let mut v = record_json(&r);
                 let text = r
                     .cache_key
                     .as_deref()
@@ -1309,12 +1485,10 @@ async fn records_get(State(state): State<AppState>, Query(q): Query<RecordsQuery
             })
             .collect()
     } else {
-        records
-            .into_iter()
-            .map(|r| serde_json::to_value(r).unwrap_or(Value::Null))
-            .collect()
+        records.iter().map(record_json).collect()
     };
-    Json(json!({ "records": rows, "total": total, "by_plugin": by_plugin })).into_response()
+    Json(json!({ "records": rows, "total": total, "by_plugin": by_plugin, "by_client": by_client }))
+        .into_response()
 }
 
 async fn records_search(State(state): State<AppState>, Query(q): Query<SearchQuery>) -> Response {
@@ -1355,7 +1529,7 @@ async fn records_search(State(state): State<AppState>, Query(q): Query<SearchQue
                 })
                 .take(limit)
                 .map(|r| {
-                    let mut v = serde_json::to_value(&r).unwrap_or(Value::Null);
+                    let mut v = record_json(&r);
                     if let Some((src, zh)) = r
                         .cache_key
                         .as_deref()
@@ -1392,6 +1566,12 @@ async fn status(State(state): State<AppState>) -> Response {
         Some(r) => {
             let s = r.stats(100).unwrap_or_default();
             let total = s.total;
+            // 「脚本」类:同一个最近 100 条窗口里按客户端库记的请求
+            let recent: Vec<Record> = r.recent(100).unwrap_or_default();
+            let script_requests: Vec<Value> = crate::records::by_client_of(&recent)
+                .into_iter()
+                .map(|(name, requests)| json!({ "name": name, "requests": requests }))
+                .collect();
             let last = r.recent(1).ok().and_then(|v| v.into_iter().next()).map(|rec| {
                 let (src, zh) = rec.cache_key.as_deref().and_then(|k| state.pipeline.try_read().ok().and_then(|p| p.store.text(k))).map(|(s, z)| (json!(s), json!(z))).unwrap_or((Value::Null, Value::Null));
                 // 译出来的:原文和译文从缓存库取。跳过 / 失败的:只有记录里那一小段原文。
@@ -1410,15 +1590,22 @@ async fn status(State(state): State<AppState>) -> Response {
                     "hit_rate": s.hit_rate(),
                     "p50_ms": if s.translated_fresh > 0 { json!(s.p50_ms) } else { Value::Null },
                     "p95_ms": if s.translated_fresh > 0 { json!(s.p95_ms) } else { Value::Null },
+                    "script_requests": {
+                        "requests": script_requests.iter().map(|c| c["requests"].as_u64().unwrap_or(0)).sum::<u64>(),
+                        "libraries": script_requests,
+                    },
                 }),
                 last,
             )
         }
         None => (
-            json!({ "total": 0, "translated": 0, "skipped": 0, "missed": 0, "cached": 0, "hit_rate": 0.0, "p50_ms": Value::Null, "p95_ms": Value::Null }),
+            json!({ "total": 0, "translated": 0, "skipped": 0, "missed": 0, "cached": 0, "hit_rate": 0.0, "p50_ms": Value::Null, "p95_ms": Value::Null,
+                    "script_requests": { "requests": 0, "libraries": [] } }),
             Value::Null,
         ),
     };
+
+    let script_entries = state.scripts.entries();
 
     let (plugins_dir, plugin_counts) = match &state.plugins_dir {
         Some(dir) => match PluginRegistry::scan(dir) {
@@ -1478,6 +1665,11 @@ async fn status(State(state): State<AppState>) -> Response {
         },
         "config": { "version": version, "path": config_path },
         "plugins": plugins,
+        "scripts": {
+            "total": script_entries.len(),
+            "enabled": script_entries.iter().filter(|e| e.enabled).count(),
+            "errors": script_entries.iter().filter(|e| e.error.is_some()).count(),
+        },
         "cache": { "entries": cache_entries },
         "records": { "count": records_count, "available": state.records.is_some() },
     }))

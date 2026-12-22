@@ -29,6 +29,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 fancy-regex = "0.21"
 json5 = "0.4"
+rquickjs = { version = "0.15", default-features = false, features = ["loader", "futures", "parallel"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

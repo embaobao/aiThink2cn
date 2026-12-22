@@ -140,7 +140,14 @@ impl Running {
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Timeout) => panic!("timed out waiting for readiness line"),
                 Err(RecvTimeoutError::Disconnected) => {
-                    panic!("gateway exited before readiness line")
+                    let mut c = self.child.take();
+                    let _ = c.as_mut().map(|c| c.kill());
+                    let e = self
+                        .stderr_handle
+                        .take()
+                        .map(|h| h.join().unwrap().join("\n"))
+                        .unwrap_or_default();
+                    panic!("gateway exited before readiness line; stderr: {e}")
                 }
             }
         }

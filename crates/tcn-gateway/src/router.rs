@@ -1,7 +1,7 @@
 //! 路由流水线:每段原文走这里。任何一步拦下就返回「没译」+ 原因。
 //!
 //! ```text
-//! 鉴权(插件名) → 策略 → 限长 → 去重(single-flight) → 缓存 → 背压 → 引擎链 → 记录
+//! 限长 → 脚本译前 → 策略 → 缓存 → 去重(single-flight) → 背压 → 引擎链 → 脚本译后 → 记录
 //! ```
 //!
 //! 设计约束:
@@ -21,10 +21,11 @@ use crate::cache::Cache;
 use crate::config::Config;
 use crate::manifest::name_is_valid;
 use crate::policy::{SkipReason, should_translate};
+use crate::scripts::{ResponseMeta, Scripts};
 
 /// 路由层查 / 写缓存用的键。`translate_code` 开 / 关是两条遮罩流水线(围栏按行 vs 整块),译文不能互相
 /// 命中,所以开关进键;记录层(http.rs)用同一个函数,界面才能拿记录里的键取到原文 / 译文。
-pub(crate) fn text_cache_key(translate_code: bool, text: &str) -> String {
+pub fn text_cache_key(translate_code: bool, text: &str) -> String {
     crate::cache::cache_key_for_mode(
         crate::cache::PIPELINE_VERSION,
         translate_code,
@@ -197,6 +198,12 @@ pub struct Verdict {
     pub engine: Option<String>,
     pub attempts: Vec<Attempt>,
     pub ms: u64,
+    /// 脚本译前改写后真正送进策略 / 缓存 / 引擎的文本。没改写为 None。记录层用它算缓存键。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_used: Option<String>,
+    /// 改写过原文 / 译文,或跳过了这一段的脚本名(名字序)。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<String>,
 }
 
 static RID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -217,9 +224,11 @@ impl Verdict {
             engine: None,
             attempts: vec![],
             ms: 0,
+            text_used: None,
+            scripts: vec![],
         }
     }
-    fn skip(reason: SkipReason) -> Self {
+    fn skip(reason: SkipReason, scripts: Vec<String>) -> Self {
         Self {
             zh: None,
             cached: false,
@@ -228,6 +237,8 @@ impl Verdict {
             engine: None,
             attempts: vec![],
             ms: 0,
+            text_used: None,
+            scripts,
         }
     }
     fn miss(outcome: &Outcome) -> Self {
@@ -244,6 +255,8 @@ impl Verdict {
             engine: None,
             attempts: outcome.attempts.clone(),
             ms: outcome.ms,
+            text_used: None,
+            scripts: vec![],
         }
     }
 }
@@ -253,6 +266,8 @@ pub struct Router {
     pub cfg: Arc<Config>,
     pub engine: Arc<dyn Engine>,
     pub store: Arc<Store>,
+    /// 中间件脚本。没有目录时链是空的,流水线和以前一样。
+    pub scripts: Arc<Scripts>,
     concurrency: Arc<Semaphore>,
 }
 
@@ -263,24 +278,52 @@ impl Router {
             cfg,
             engine,
             store,
+            scripts: Arc::new(Scripts::new(None, Default::default())),
             concurrency: Arc::new(Semaphore::new(n)),
         }
     }
 
-    /// 翻一段。这里是全部路由规则的落点。
-    pub async fn translate(&self, text: &str) -> Verdict {
-        // ③ 限长 —— 在策略之前:超长的东西不该再浪费 CPU 去数单词
-        if text.chars().count() > self.cfg.policy.max_chars {
-            return Verdict::skip(SkipReason::TooLong);
+    pub fn with_scripts(mut self, scripts: Arc<Scripts>) -> Self {
+        self.scripts = scripts;
+        self
+    }
+
+    /// 翻一段。这里是全部路由规则的落点。`rid` / `plugin` 给脚本的 `ctx`。
+    pub async fn translate(&self, text: &str, rid: &str, plugin: &str) -> Verdict {
+        let max_chars = self.cfg.policy.max_chars;
+        // ① 限长 —— 在脚本之前:超长的东西不该再跑脚本
+        if text.chars().count() > max_chars {
+            return Verdict::skip(SkipReason::TooLong, vec![]);
         }
-        // ② 策略
-        if let Some(reason) = should_translate(text, &self.cfg.policy) {
-            return Verdict::skip(reason);
+        // ② 脚本译前:改写后的文本才是策略 / 缓存 / 引擎看到的
+        let (mut cur, mut scripts, skipped) = self.scripts.on_request(text, rid, plugin).await;
+        if skipped {
+            return Verdict::skip(SkipReason::Script, scripts);
         }
-        let key = text_cache_key(self.cfg.display.translate_code, text);
-        // ⑤ 缓存
-        if let Some(zh) = self.store.cache_get(&key) {
-            return Verdict {
+        // 改写把文本撑过了上限:这次改写作废,记到改写它的脚本头上(原文在 ① 已经过了限长)
+        if cur.chars().count() > max_chars {
+            if let Some(name) = scripts.last() {
+                self.scripts.fail(
+                    name,
+                    "onRequest",
+                    format!("rewrite exceeds policy.max_chars ({max_chars}); discarded"),
+                );
+            }
+            cur = text.to_owned();
+            scripts.clear();
+        }
+        let text_used = (cur != text).then_some(cur.clone());
+        // ③ 策略
+        if let Some(reason) = should_translate(&cur, &self.cfg.policy) {
+            let mut v = Verdict::skip(reason, vec![]);
+            v.scripts = std::mem::take(&mut scripts);
+            v.text_used = text_used;
+            return v;
+        }
+        let key = text_cache_key(self.cfg.display.translate_code, &cur);
+        // ④ 缓存
+        let mut v = if let Some(zh) = self.store.cache_get(&key) {
+            Verdict {
                 zh: Some(zh),
                 cached: true,
                 skip: None,
@@ -288,14 +331,33 @@ impl Router {
                 engine: None,
                 attempts: vec![],
                 ms: 0,
-            };
-        }
-        // ④ 去重 + ⑥ 背压
-        if self.cfg.scheduler.single_flight {
-            self.single_flight(&key, text).await
+                text_used: None,
+                scripts: vec![],
+            }
+        // ⑤ 去重 + ⑥ 背压
+        } else if self.cfg.scheduler.single_flight {
+            self.single_flight(&key, &cur).await
         } else {
-            self.run_engine(&key, text).await
+            self.run_engine(&key, &cur).await
+        };
+        // ⑦ 脚本译后:缓存命中、single-flight 的跟随者也都各跑一遍(每个请求一次)
+        if let Some(zh) = v.zh.take() {
+            let meta = ResponseMeta {
+                cached: v.cached,
+                engine: v.engine.clone(),
+                ms: v.ms,
+            };
+            let (zh, touched) = self.scripts.on_response(&zh, rid, plugin, &meta).await;
+            v.zh = Some(zh);
+            for n in touched {
+                if !scripts.contains(&n) {
+                    scripts.push(n);
+                }
+            }
         }
+        v.text_used = text_used;
+        v.scripts = scripts;
+        v
     }
 
     /// 相同 key 的在途请求共享一次引擎调用。
@@ -352,6 +414,8 @@ impl Router {
                     engine: outcome.engine.clone(),
                     attempts: outcome.attempts.clone(),
                     ms: outcome.ms,
+                    text_used: None,
+                    scripts: vec![],
                 }
             }
             _ => Verdict::miss(&outcome),

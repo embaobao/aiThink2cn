@@ -15,6 +15,7 @@ pub mod policy;
 pub mod records;
 pub mod registry;
 pub mod router;
+pub mod scripts;
 pub mod semver;
 
 pub use cache::{Cache, PIPELINE_VERSION, cache_key, cache_key_for_mode, cache_key_for_version};

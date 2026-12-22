@@ -19,6 +19,8 @@ fn rec(rid: &str, plugin: &str, engine: &str) -> Record {
         cache_key: None,
         outcome: tcn_gateway::records::Outcome::Ok,
         src_head: None,
+        scripts: vec![],
+        client: None,
         ts: 1734500000.123,
         rid: rid.to_string(),
         plugin: plugin.to_string(),

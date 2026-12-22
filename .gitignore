@@ -11,6 +11,9 @@ __pycache__/
 # 用户 / CI 编出来的和验证过的是同一份
 target/
 
+# scripts/build_app.py 的产物:tcn.app 与 DMG(几十 MB,由源码随时重建)
+dist/
+
 # checks/omp-demo/agent/ 是给 omp 用的隔离配置目录:只提交 3 个夹具,其余都是运行时状态(会话库、缓存、模型库)
 checks/omp-demo/agent/*
 !checks/omp-demo/agent/models.yml
@@ -22,6 +25,10 @@ config.json5
 
 # plugins/ 里跟踪的是出厂插件的七份清单(plugins/<name>/tcn-plugin.json5);网关写下的启停状态是运行时产物
 /plugins/plugins.state.json
+
+# 网关脚本是用户数据:配置目录下的 middleware/ 目录(开发时配置在仓库根,它就在根)和网关写的启停 / 参数状态
+middleware/
+middleware.state.json
 
 # 用户目录配置的改动前副本(backup/<类别>-<时间>-<对象>/):只跟踪索引和清单,副本本身可能带着宿主配置里的凭据
 backup/**

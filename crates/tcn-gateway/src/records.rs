@@ -35,6 +35,12 @@ pub struct Record {
     /// 译出来的条目为 None —— 原文在缓存库。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub src_head: Option<String>,
+    /// 改写过这一段原文 / 译文,或跳过了它的中间件脚本名。老记录没有这个字段。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<String>,
+    /// 请求的客户端库(`curl` / `python-httpx` …),只有没归到任何插件的请求才有;适配器来的为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 /// `src_head` 的上限(字符数)。
@@ -94,6 +100,19 @@ pub enum Outcome {
     Skip(String),
     /// 译不出来(引擎全败)。带原因。
     Miss(String),
+}
+
+/// 一批记录按客户端库计数,请求数降序、同名按名字(`/status` 概览的「脚本」类用)。
+pub fn by_client_of(recs: &[Record]) -> Vec<(String, u64)> {
+    let mut counts: HashMap<&str, u64> = HashMap::new();
+    for r in recs {
+        if let Some(c) = &r.client {
+            *counts.entry(c.as_str()).or_insert(0) += 1;
+        }
+    }
+    let mut v: Vec<(String, u64)> = counts.into_iter().map(|(k, n)| (k.to_owned(), n)).collect();
+    v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    v
 }
 
 /// 零成本的自动质量信号(不调用模型打分)。
@@ -311,6 +330,16 @@ impl Recorder {
                 .min(ms.len() - 1)]
         };
         Ok(s)
+    }
+
+    /// 没归到插件的请求按客户端库(`User-Agent`)计数,请求数降序、同名按名字。
+    pub fn by_client(&self) -> io::Result<Vec<(String, u64)>> {
+        let mut all = Vec::new();
+        self.read_newest_first(|rec| {
+            all.push(rec);
+            true
+        })?;
+        Ok(by_client_of(&all))
     }
 
     pub fn by_plugin(&self) -> io::Result<HashMap<String, u64>> {

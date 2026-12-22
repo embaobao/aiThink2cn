@@ -60,7 +60,10 @@ flowchart TB
 | `/status` | GET | 概览：网关版本 / 协议 / 运行时长 / 地址、配置版本与路径、插件计数、缓存与记录条数、最近 100 条的统计 |
 | `/plugins` | GET | 注册表：每个插件的状态 + `doctor` 汇总 |
 | `/plugins/{name}` | PATCH | 启停 `{ "enabled": bool }`，落盘 `plugins.state.json`；不认识的插件 → 404；关掉后该插件的 `/translate`、`/translate/batch` 一律 403 `{ "error": "plugin disabled" }` |
-| `/records` | GET | `plugin` 按插件过滤；`limit` 默认 50、上限 500；`with_text=1` 每条附上原文 / 译文（从缓存库取） |
+| `/scripts` | GET | 网关脚本列表（§4.3）：每个脚本的启停 / 钩子 / 参数 / 最近一次错误，加目录与限额 |
+| `/scripts/{name}` | PATCH | `{ "enabled"?: bool, "options"?: object }`，立即生效并落盘 `middleware.state.json`；不认识 → 404；参数不是对象 → 400 |
+| `/scripts/{name}/reload` | POST | 立刻重读脚本文件（文件改动本来 1 秒内自动生效） |
+| `/records` | GET | `plugin` 按插件过滤（`plugin=scripts` = curl / SDK 直接调接口的请求，§4.3）；`limit` 默认 50、上限 500；`with_text=1` 每条附上原文 / 译文（从缓存库取）；`by_client` 按客户端库计数 |
 | `/records/search` | GET | `q`（必填，空 → 400）在 rid / 插件 / 引擎以及缓存库的原文 / 译文里检索；`limit` 默认 20、上限 500 |
 | `/records/text/{key}` | GET | 按缓存键取 `{ src, zh }`；不在缓存 → 404 |
 | `/ui`、`/ui/`、`/ui.css`、`/ui.js`、`/ui.nav.js` | GET | 管理界面（编进二进制，`Cache-Control: no-store`） |
@@ -252,9 +255,29 @@ HTTP 层 admit   并发许可 max_concurrency → 满了排队(队列上限 queu
 
 **崩溃隔离是白捡的**：插件不在核心进程里。核心自己不崩靠 §3.3 的防线。
 
-### 4.3 进程内第三方代码
+### 4.3 网关脚本（进程内第三方代码）
 
-不支持。没有任何第三方代码跑在核心进程里（翻译引擎、后处理器都是核心自己的模块），所以没有沙箱这一层。要不要支持见 §8。
+**脚本**是唯一跑在网关进程里的第三方代码：配置目录下 `middleware/<name>.middleware.js`（或 `.mjs`）一个文件一个脚本，ES 模块，导出一或两个钩子：
+
+```js
+export function onRequest(text, ctx) {   // 译前：原文进策略 / 缓存 / 引擎之前；返回字符串 = 改写原文
+  return text.replace(/\bLLM\b/g, "大模型")
+}
+export function onResponse(zh, ctx) {    // 译后：拿到译文之后（缓存命中也经过）；返回字符串 = 改写译文
+  return zh.replace("大语言模型", "大模型")
+}
+// ctx = { name, rid, plugin, options, state, log(...msgs), skip(reason) }
+// 译后还能读到 ctx.cached / ctx.engine / ctx.ms
+```
+
+- 顺序：启用的脚本按名字序依次过；每个脚本每次请求一个 `ctx.state`，两个钩子共享。`ctx.options` 是管理界面「参数」里存的 JSON 对象。`ctx.skip(reason)`（只在译前有效）：这一段不译，响应 `{ "zh": null, "skip": "script" }`。
+- 译前改写后的文本才是策略、缓存、去重和引擎看到的（缓存键随之）；改写后超过 `policy.max_chars` 的改写被丢弃并记为脚本错误。译后改写原样返回，不守卫、不进缓存。
+- 沙箱：QuickJS（`rquickjs`），没有文件、网络、进程、定时器，不能 `import`；模块顶层代码只在加载时跑一次。每个脚本一次钩子调用 ≤ 2 秒、堆 ≤ 64 MB、栈 1 MB——同步死循环、async 死循环、内存超限都会被掐断。
+- **fail open**：钩子抛错、超时、被掐断、脚本正忙，这一段照原样翻译；错误记进网关日志（`script.error`，字段 `name` / `hook` / `error` / `ms`）和脚本的最近一次错误，管理界面显示。加载失败的脚本列出来、永不运行。
+- 热加载：文件新增 / 改动 / 删除最迟 1 秒被下一次请求看到；启停与参数写在 `middleware.state.json`（网关写，不入库）。
+- 记录：经过的脚本名进 `scripts`，译前改写后的文本算 `cache_key`，`src_head` 仍是适配器发来的原文。
+
+**「脚本请求」是另一回事**：没归到任何已登记适配器的请求（curl、Python、各 SDK 直接调 HTTP 接口）在记录里归为脚本客户端，`client` 是从 `User-Agent` 认出的库名（`curl` / `python-httpx` / `node` …，认不出 `other`，没头 `unknown`）。`GET /records?plugin=scripts` 按它筛，`by_client` 按库计数，`GET /status` 的 `overview.script_requests` 给概览页。
 
 ## 5. 记录分析
 
@@ -267,13 +290,15 @@ HTTP 层 admit   并发许可 max_concurrency → 满了排队(队列上限 queu
   "engine": "free", "ms": 2450, "cached": false, "chars": 63,
   "quality": { "placeholders_ok": true, "refusal": false, "changed": true },
   "attempts": [ { "engine": "openai", "ms": 4001, "result": "timeout" }, { "engine": "free", "ms": 2450, "result": "ok" } ],
-  "cache_key": "<sha256>", "outcome": { "kind": "ok" } }
+  "cache_key": "<sha256>", "outcome": { "kind": "ok" },
+  "client": null, "scripts": ["glossary"] }
 ```
 
 - **原文只进缓存库**（`src` 列），不进记录——记录文件会长期保留、轮转、被复制去排查。记录靠 `cache_key` 指回缓存库取「原文 → 译文」。
 - 跳过 / 失败的条目没有缓存键，记 `outcome` 的原因和原文前 ≤ 120 个字符（`src_head`）。
 - `quality` 是**自动信号**，零成本：`changed`（译文不等于原文）；`placeholders_ok` / `refusal` 在记录里恒为 `true` / `false`——守卫不过的候选到不了记录。不调用模型打分。
 - `attempts` 记每一档的结果——「谁译的、试了几次、前面为什么失败」一目了然。
+- `client`：脚本请求认出的 HTTP 库，普通适配器为 `null`；`scripts`：改写过这一段或跳过了它的网关脚本名，没经过为 `[]`。两个字段是后加的，老记录没有，读到时按空值补。
 
 ### 5.2 查什么
 
@@ -353,7 +378,7 @@ crates/tcn-gateway/ui/   管理界面(index.html、ui.css、ui.js、nav.js),编�
 |---|---|
 | `/translate/async` + `/events`（SSE） | 没做。钩子类插件用 `/translate/batch` 同步等。**待定**：值不值得做 |
 | `hint.kind` 优先级（`ui` > `body` > `reasoning`） | 没做。请求体没有 `hint`，调度没有优先级。**待定**：要不要 |
-| 进程内第三方代码（WASM 引擎插件） | 没做，也没有需求。**待定**：不要的话 §4.3 就到此为止 |
+| 引擎插件（WASM） | 没做，也没有需求。进程内第三方代码现在只有 §4.3 的网关脚本（JS） |
 | 配置文件监听热重载 | 没做。网关只在启动时和 `PATCH /config` 时重新加载配置，手工改 `config.json5` 后要重启。**待定**：要不要做 |
 | `scheduler.max_inflight_per_plugin` / `scheduler.debounce_ms` | 配置键与注册表条目都在，设置页上能改，调度不读。**待定**：实现，还是删掉 |
 | 插件启动时自己核对 `/healthz` 的 `protocol` / `version` | 没做。版本核对只在网关侧（`GET /plugins`） |

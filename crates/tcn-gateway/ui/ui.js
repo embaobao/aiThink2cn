@@ -1,5 +1,5 @@
 /* tcn 管理界面:数据 + 渲染。无构建、无依赖。
-   所有数据来自网关:/status /plugins /records /config /translate。
+   所有数据来自网关:/status /plugins /scripts /records /config /translate。
    设置页的控件按 /config 里的 registry 自动长出来:加一个配置项不用改这里。 */
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -24,7 +24,7 @@ async function api(path, opts) {
   return body;
 }
 
-const state = { status: null, plugins: null, records: null, config: null, registry: null, last: null, view: "overview" };
+const state = { status: null, plugins: null, scripts: null, records: null, config: null, registry: null, last: null, view: "overview" };
 
 // ── 工具 ──────────────────────────────────────────
 const fmtInt = (n) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
@@ -100,7 +100,13 @@ async function loadStatus() {
   badge("b-overview", s.records.count);
   const problems = g.incompatible + g.invalid;
   if (problems) { $("#dot").className = "dot degraded"; }
-  $("#p-sub").textContent = `${g.ready} ready · ${g.incompatible} incompatible · ${g.invalid} invalid · ${g.disabled} disabled`;
+  $("#p-sub").textContent = `${g.ready} ready · ${g.incompatible} incompatible · ${g.invalid} invalid · ${g.disabled} disabled ·`;
+  // 脚本挨着插件数:启用数不等于总数时说一句,有错标红;点一下去插件页(脚本在那一页下半)
+  const sc = s.scripts || {};
+  const scLink = el("button", { type: "button", class: "sc-link mono", title: "脚本:译前 / 译后改写原文和译文", onclick: () => nav("plugins") }, `脚本 ${sc.total ?? 0}`);
+  if (sc.enabled != null && sc.enabled !== sc.total) scLink.append(`（${sc.enabled} 启用）`);
+  if (sc.errors) scLink.append(el("b", { class: "err", text: ` ${sc.errors} 个出错` }));
+  $("#p-sc").replaceChildren(scLink);
   $("#v-addr").textContent = s.gateway.addr || "";
   // 三个数:来自最近 100 条的统计
   const ov = s.overview || {};
@@ -121,6 +127,16 @@ async function loadStatus() {
   spark($("#s-total"), recs.map((r) => 1), { hi: 12 });
   spark($("#s-hit"), recs.map((r) => (r.cached ? 2 : 1)), { hi: 12 });
   spark($("#s-p50"), recs.filter((r) => r.ms > 0).map((r) => r.ms), { hi: 4 });
+  // 脚本请求:curl / SDK 直接调接口的那些,来自同一个最近窗口;列前三个库,多的并成 +N,全名单放在 title 里
+  const sr = ov.script_requests || {}, libs = sr.libraries || [];
+  $("#ov-scripts").hidden = !(sr.requests > 0);
+  if (sr.requests > 0) {
+    $("#ov-scr-n").textContent = String(sr.requests);
+    const line = libs.slice(0, 3).map((l) => `${l.name} ${l.requests}`);
+    if (libs.length > 3) line.splice(2, 1, `+${libs.length - 2}`);
+    $("#ov-scr-lib").textContent = line.join(" · ");
+    $("#ov-scr-lib").title = libs.map((l) => `${l.name} ${l.requests}`).join(" · ");
+  }
   // 读数卡:最近一条
   renderLast(s.last);
 }
@@ -140,7 +156,7 @@ function renderLast(rec) {
     zh.className = "zh empty";
   }
   $("#g-meta").replaceChildren(
-    el("span", {}, "plugin ", el("b", { text: rec.plugin })),
+    el("span", {}, "plugin ", el("b", { text: rec.plugin || (rec.client ? `脚本 · ${rec.client}` : "—") })),
     el("span", {}, "engine ", el("b", { text: rec.engine || "—" })),
     el("span", {}, el("b", { text: String(rec.ms ?? "—") }), " ms"),
     rec.rid ? el("span", {}, "rid ", el("b", { text: rec.rid })) : null,
@@ -189,8 +205,9 @@ async function loadPlugins() {
   renderPluginList(state.plugins);
   const sel = $("#r-plugin");
   const cur = sel.value;
-  sel.replaceChildren(el("option", { value: "" }, "全部插件"), ...state.plugins.plugins.map((p) => el("option", { value: p.name }, p.name)));
+  sel.replaceChildren(el("option", { value: "" }, "全部插件"), ...state.plugins.plugins.map((p) => el("option", { value: p.name }, p.name)), el("option", { value: "scripts" }, clientCount ? `脚本 ${clientCount}` : "脚本"));
   sel.value = cur;
+  await loadScripts();
 }
 
 function renderPluginList(p) {
@@ -222,18 +239,142 @@ function renderPluginList(p) {
   box.append(card);
 }
 
+// ── 脚本(插件页下半):<配置目录>/middleware/*.middleware.js ──
+// 译前 onRequest 改写原文或跳过这一段,译后 onResponse 改写译文;脚本出错不拦翻译(fail open),错误显示在行上。
+// 行上的请求在飞时整行控件禁用(scBusy);失败时提示一句,行按网关里的原状态重画,开关就退回去了。
+const HOOK = { onRequest: "译前", onResponse: "译后", load: "加载" };
+const scBusy = new Set();   // 请求在飞的脚本名
+let scEditing = null;       // { name, text, error }:正在编辑参数的脚本,重画时留着草稿
+let clientCount = 0;        // 记录筛选里「脚本」的请求数,来自 /records 的 by_client
+const SC_JSON = { method: "PATCH", headers: { "content-type": "application/json" } };
+// 没导出钩子(加载失败的谈不上导出了什么,不算)
+const scNoHooks = (s) => !(s.error && s.error.hook === "load") && !(s.hooks || []).length;
+
+async function loadScripts() {
+  try { state.scripts = await api("/scripts"); } catch { return; }
+  renderScripts();
+}
+
+function renderScripts() {
+  const d = state.scripts, list = d.scripts || [], errs = list.filter((s) => s.error).length;
+  $("#sc-count").textContent = String(list.length);
+  $("#sc-errors").hidden = !errs;
+  $("#sc-errors").textContent = `${errs} 个出错`;
+  $("#sc-help-dir").textContent = d.dir || "…";
+  const box = $("#sc-list");
+  box.replaceChildren();
+  if (!list.length) {
+    box.append(el("div", { class: "empty" }, el("b", { text: "还没有脚本。" }),
+      d.dir ? ["把 ", el("code", { class: "mono", text: "*.middleware.js" }), " 放进 ", el("code", { class: "mono", text: d.dir }), ",保存后 1 秒内生效。"] : "网关没有配置脚本目录。"));
+    return;
+  }
+  const card = el("div", { class: "lines" });
+  for (const s of list) {
+    card.append(scRow(s));
+    // 行下的两行字:错误(加载 / 译前 / 译后 · 信息)、没导出钩子的提醒
+    if (s.error) card.append(el("div", { class: "sc-why sc-err", text: `${HOOK[s.error.hook] || s.error.hook} · ${s.error.message}` }));
+    if (scNoHooks(s)) card.append(el("div", { class: "sc-why why", text: "导出 onRequest 或 onResponse 才会生效" }));
+    if (scEditing && scEditing.name === s.name) card.append(scEditor(s));
+  }
+  box.append(card);
+  // 重画后光标回编辑器,但不要把页面滚走:focusing a fresh textarea scrolls it into view,把上面的脚本行推出视口
+  if (scEditing) { const t = $("#sc-opts textarea"); if (t) { t.focus({ preventScroll: true }); t.setSelectionRange(t.value.length, t.value.length); } }
+}
+
+const pill = (text, cls = "") => el("span", { class: `pill ${cls}`, text });
+
+function scRow(s) {
+  const busy = scBusy.has(s.name), hooks = s.hooks || [];
+  const inp = el("input", { type: "checkbox", role: "switch", "aria-label": `启用 ${s.name}`, disabled: busy || null });
+  inp.checked = !!s.enabled;
+  inp.addEventListener("change", () => scSend(s, `/scripts/${encodeURIComponent(s.name)}`, { ...SC_JSON, body: JSON.stringify({ enabled: inp.checked }) }, null, "改不了"));
+  const btn = (text, fn) => {
+    const b = el("button", { type: "button", class: "text", text, disabled: busy || null });
+    b.addEventListener("click", fn);
+    return b;
+  };
+  return el("div", { class: "pl sc", "data-name": s.name },
+    el("span", { class: "n mono" }, s.name, el("div", { class: "m", text: s.file.split("/").pop() })),
+    el("span", { class: "hooks" }, hooks.length ? hooks.map((h) => pill(HOOK[h] || h)) : scNoHooks(s) ? pill("无钩子", "warn") : null),
+    !s.enabled ? pill("已停用") : s.error ? pill("出错", "err") : pill("已启用", "ok"),
+    btn("参数", () => { scEditing = { name: s.name, text: JSON.stringify(s.options || {}, null, 2), error: "" }; renderScripts(); }),
+    btn("重新加载", () => scSend(s, `/scripts/${encodeURIComponent(s.name)}/reload`, { method: "POST" }, null, "重新加载不了")),
+    el("label", { class: "tgl", title: s.enabled ? "停用" : "启用" }, inp, el("i")),
+  );
+}
+
+// 一个脚本行上的请求:在飞时整行禁用;失败 → 提示(fail 是「改不了」这类半句),行按原状态重画
+async function scSend(s, path, opts, after, fail) {
+  scBusy.add(s.name); renderScripts();
+  let err = null;
+  try { await api(path, opts); } catch (e) { err = e; }
+  scBusy.delete(s.name);
+  if (err) toast(`${fail}：${err.message}`, true);
+  else if (after) after();
+  await loadScripts();
+}
+
+// 参数编辑器:行下一块,JSON 对象;解析不了或不是对象就在编辑器里说,不发请求
+function scEditor(s) {
+  const busy = scBusy.has(s.name);
+  const ta = el("textarea", { "aria-label": `${s.name} 的参数`, spellcheck: "false", disabled: busy || null });
+  ta.value = scEditing.text;
+  ta.addEventListener("input", () => { scEditing.text = ta.value; });
+  ta.addEventListener("keydown", (e) => { if (e.key === "Escape") { scEditing = null; renderScripts(); } });
+  const btn = (text, cls, fn) => {
+    const b = el("button", { type: "button", class: cls, text, disabled: busy || null });
+    b.addEventListener("click", fn);
+    return b;
+  };
+  const save = () => {
+    let v;
+    // 草稿跟着 textarea 的 input 事件走,这里再读一次节点值:程序赋值 + dispatch 的检查路径也要能存下最新文字
+    const draft = $("#sc-opts textarea")?.value ?? scEditing.text;
+    scEditing.text = draft;
+    try { v = JSON.parse(draft); } catch { v = null; }
+    if (!v || typeof v !== "object" || Array.isArray(v)) { scEditing.error = "参数必须是 JSON 对象"; renderScripts(); return; }
+    scSend(s, `/scripts/${encodeURIComponent(s.name)}`, { ...SC_JSON, body: JSON.stringify({ options: v }) }, () => { scEditing = null; }, "保存不了");
+  };
+  return el("div", { class: "sc-opts", id: "sc-opts" },
+    ta,
+    el("div", { class: "bad", role: "alert", text: scEditing.error }),
+    el("div", { class: "bar" }, el("span", { text: "脚本里用 ctx.options 读到它。保存后立即生效。" }),
+      btn("取消", "text", () => { scEditing = null; renderScripts(); }),
+      btn("保存", "text primary", save)),
+  );
+}
+
+$("#sc-help-btn").addEventListener("click", () => {
+  const open = $("#sc-help").hidden;
+  $("#sc-help").hidden = !open;
+  $("#sc-help-btn").setAttribute("aria-expanded", String(open));
+});
+
+// 轻提示:和「网关不在」那条横幅同一副样子,固定在底部,2.4 秒后收起;横幅在时就站到它上面
+let toastTimer;
+function toast(msg, err) {
+  const t = $("#toast");
+  t.textContent = msg;
+  t.className = `down toast${err ? " err" : ""}`;
+  t.style.bottom = $("#down").hidden ? "" : "66px";
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2400);
+}
+
 // ── 记录 ──────────────────────────────────────────
 function recRow(r) {
   const kind = r.outcome ? r.outcome.kind : r.zh ? "ok" : "skip";
   const reason = r.outcome && r.outcome.reason;
+  // 脚本请求(curl / SDK 直接调接口):插件那一格写「脚本」+ 库的名字;经过的脚本跟在状态后面
   return el("div", { class: "rec" + (kind === "miss" ? " f" : "") },
     el("span", { text: hms(r.ts) }),
-    el("span", { text: r.plugin }),
+    r.client ? el("span", { class: "cl", title: "脚本请求" }, pill("脚本"), el("i", { text: r.client })) : el("span", { text: r.plugin }),
     el("span", { class: "e", text: r.engine || "—" }),
     el("span", { class: "r", text: String(r.ms ?? "—") }),
     el("span", { class: "src", text: r.src || (r.src_head ? r.src_head + "…" : "—") }),
     el("span", { class: "zh", text: r.zh || (kind === "skip" ? `— 不需要译（${reason || ""}）` : kind === "miss" ? `— 没译出来（${reason || ""}）` : "—") }),
-    el("span", { class: kind === "miss" ? "miss" : kind === "skip" ? "skip" : "", text: kind }),
+    el("span", { class: `st${kind === "miss" ? " miss" : kind === "skip" ? " skip" : ""}` }, kind, ...(r.scripts || []).map((n) => el("span", { class: "chip mono", text: `经 ${n}` }))),
   );
 }
 
@@ -252,6 +393,12 @@ async function loadRecords() {
       : await api(`/records?plugin=${encodeURIComponent(plugin)}&limit=${limit}&with_text=1`);
     const list = data.hits || data.records || [];
     if (data.unavailable) { box.replaceChildren(el("div", { class: "empty" }, el("b", { text: "记录不可用" }), data.unavailable)); return; }
+    // 「脚本」那一项的请求数:by_client 是全量统计,不随筛选变
+    if (Array.isArray(data.by_client)) {
+      clientCount = data.by_client.reduce((n, c) => n + (c.requests || 0), 0);
+      const o = $("#r-plugin option[value=scripts]");
+      if (o) o.textContent = clientCount ? `脚本 ${clientCount}` : "脚本";
+    }
     box.replaceChildren();
     if (!list.length) { box.append(el("div", { class: "empty" }, el("b", { text: q ? "没有匹配" : "还没有记录" }), q ? "换个关键词试试。" : "翻译一句之后这里会出现。")); return; }
     box.append(recHead(), ...list.map((r) => recRow(r)));
@@ -401,6 +548,8 @@ function flash(msg, err) {
 async function refreshAll(full) {
   await loadStatus();
   if (full) { await loadPlugins(); if (state.view === "records") await loadRecords(); }
+  // 插件页每 5 秒看一眼脚本目录,新放进去的文件自己出现;正在编辑参数或有请求在飞时不重画
+  else if (state.view === "plugins" && !scEditing && !scBusy.size) await loadScripts();
 }
 
 // 启动:先拉状态和配置,再试译一句

@@ -9,6 +9,8 @@
 </head>
 <body class="side-nav">
 <div class="down" id="down" hidden>网关没有响应。界面显示的是最后一次拿到的数据；<code>tcn-gateway</code> 起来后会自动恢复。</div>
+<!-- 轻提示:行上操作失败时说一句,2.4 秒后收起(ui.js toast) -->
+<div class="down toast" id="toast" role="status" hidden></div>
 
 <!-- 侧栏:品牌行 / 导航列表 / 脚上的「设置」和网关那一行;选中形状 .nav-top-hl 由 nav.js 弹簧着移动 -->
 <aside class="sidebar" id="side">
@@ -69,9 +71,10 @@
         <div class="num"><div class="k">缓存命中</div><div class="v" id="n-hit">—</div><div class="spark" id="s-hit"></div></div>
         <div class="num"><div class="k">P50 耗时</div><div class="v" id="n-p50">—</div><div class="spark" id="s-p50"></div></div>
       </div>
+      <div class="num scr" id="ov-scripts" hidden><div class="k">脚本请求</div><div class="v" id="ov-scr-n">0</div><div class="lib" id="ov-scr-lib"></div></div>
     </div>
     <div>
-      <h1>插件 <span class="mono" id="p-sub"></span></h1>
+      <h1>插件 <span class="mono" id="p-sub"></span><span id="p-sc"></span></h1>
       <div class="lines" id="p-lines"></div>
       <div class="core" id="p-core"></div>
     </div>
@@ -82,6 +85,27 @@
 <main class="view" id="view-plugins" hidden>
   <h1>插件 <span class="mono" id="pl-sub"></span></h1>
   <div id="pl-list"></div>
+  <h1 class="sec">脚本 <span class="pill" id="sc-count">0</span><span class="pill warn" id="sc-errors" hidden></span><span class="sp"></span><button type="button" class="text" id="sc-help-btn" aria-expanded="false" aria-controls="sc-help">怎么写脚本</button></h1>
+  <div class="help" id="sc-help" hidden>
+    <b>脚本怎么写</b>
+    <p>一个脚本是一个 ES 模块文件（<code class="mono" id="sc-help-dir">…</code>/name.middleware.js），导出一个或两个钩子，同步或 async 都行。译前钩子可以改写原文或跳过这一段；译后钩子可以改写译文。</p>
+<pre><code>// name.middleware.js
+export function onRequest(text, ctx) {        // 译前：进策略 / 缓存 / 引擎之前
+  return text.replace(/\bLLM\b/g, "大模型")    // 返回字符串 = 改写原文；返回别的 = 不改
+}
+export function onResponse(zh, ctx) {         // 译后：拿到译文之后（缓存命中也会经过）
+  return zh.replace("大语言模型", "大模型")
+}
+// ctx = { name, rid, plugin, options, state, log(...msgs), skip(reason) }
+// 译后还能读到 ctx.cached / ctx.engine / ctx.ms</code></pre>
+    <ul>
+      <li><code>ctx.options</code> 是这里「参数」里保存的 JSON 对象</li>
+      <li><code>ctx.state</code> 在同一次请求的两个钩子之间共享</li>
+      <li><code>ctx.skip(reason)</code> 只在译前有效：这一段不译。</li>
+    </ul>
+    <p>每次钩子调用最多 2 秒、64 MB 内存；没有文件、网络、进程。脚本出错、超时或被掐断时，这一段照原样翻译，错误显示在脚本行上。</p>
+  </div>
+  <div id="sc-list"></div>
 </main>
 
 <!-- 翻译:试译 + 引擎链 -->

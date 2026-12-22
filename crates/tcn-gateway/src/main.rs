@@ -9,6 +9,7 @@ use tcn_gateway::http::{AppOptions, app_with_options, resolve_relative_paths};
 use tcn_gateway::records::Recorder;
 use tcn_gateway::registry;
 use tcn_gateway::router::{Engine, Store};
+use tcn_gateway::scripts::{DIR_NAME, Limits, Scripts};
 
 fn config_path() -> PathBuf {
     std::env::var_os("TCN_CONFIG")
@@ -173,6 +174,15 @@ fn write_defaults_cli(path: &Path) -> ExitCode {
 // ===== 服务启动 =====
 
 async fn serve() -> ExitCode {
+    // 日志(JSON 行,stderr):脚本钩子的 ctx.log / script.error 和既有的 tracing::warn! 都靠它落盘;
+    // 不装 subscriber 的话 tracing 的所有宏都是空操作。级别默认 info,RUST_LOG 可覆盖。
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .json()
+        .with_writer(std::io::stderr)
+        .try_init();
     let path = config_path();
     let mut cfg = match config::load(&path) {
         Ok(cfg) => cfg,
@@ -230,6 +240,38 @@ async fn serve() -> ExitCode {
             base.join("plugins")
         });
 
+    // 中间件脚本目录:配置文件所在目录下的 middleware/。建不出来就没有脚本功能(不影响翻译)。
+    let config_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let scripts_dir = config_dir.join(DIR_NAME);
+    let scripts_dir = match std::fs::create_dir_all(&scripts_dir) {
+        Ok(()) => Some(scripts_dir),
+        Err(e) => {
+            eprintln!(
+                "tcn-gateway warning: scripts disabled, cannot create {}: {e}",
+                scripts_dir.display()
+            );
+            None
+        }
+    };
+    let scripts = Arc::new(Scripts::new(scripts_dir, Limits::default()));
+    // 热重载:文件改动最迟一秒后被下一次请求看到
+    {
+        let scripts = scripts.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(1));
+            tick.tick().await; // 第一个 tick 立刻到,跳过(启动时 app_with_options 已扫过)
+            loop {
+                tick.tick().await;
+                let r = scripts.refresh();
+                scripts.log_refresh(&r);
+            }
+        });
+    }
+
     let cfg = Arc::new(cfg);
     let engine: Arc<dyn Engine> = Arc::new(tcn_gateway::engine::engines_for(&cfg));
     let opts = AppOptions {
@@ -242,6 +284,7 @@ async fn serve() -> ExitCode {
         engine_factory: Some(Arc::new(|c: &Config| {
             Arc::new(tcn_gateway::engine::engines_for(c)) as Arc<dyn Engine>
         })),
+        scripts: Some(scripts),
     };
     let app = app_with_options(cfg.clone(), engine, store, opts);
 

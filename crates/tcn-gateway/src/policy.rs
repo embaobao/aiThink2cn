@@ -64,6 +64,8 @@ pub enum SkipReason {
     NoLatinWords,
     /// 超过单段上限。路由层回 413,不是 200+skip
     TooLong,
+    /// 中间件脚本的 `ctx.skip`:这段不译(脚本自己处理)
+    Script,
 }
 
 impl SkipReason {
@@ -73,6 +75,7 @@ impl SkipReason {
             SkipReason::TooLong => "too_long",
             SkipReason::AlreadyZh => "already_zh",
             SkipReason::NoLatinWords => "no_latin_words",
+            SkipReason::Script => "script",
         }
     }
 }

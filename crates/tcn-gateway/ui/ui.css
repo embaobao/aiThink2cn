@@ -329,3 +329,46 @@ section.group { display: none; } section.group.on { display: block; }
 /* ── 横幅:网关不在(提示条:白底、内描边、圆角 10px) ── */
 .down { position: fixed; left: 50%; bottom: 18px; z-index: 20; transform: translateX(-50%); max-width: calc(100vw - 32px); padding: 8px 12px; border-radius: 10px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); color: var(--fg-2); font-size: 12.5px; line-height: 1.45; animation: fade-in .2s var(--ease-out); }
 .down code { color: var(--fg); }
+
+/* ── 脚本(插件页下半):胶囊、参数编辑器、帮助块(plugins.css .pm-chip / .pm-opts) ── */
+.pill { display: inline-flex; align-items: center; height: 17px; padding: 0 6px; border-radius: 5px; font-size: 10.5px; font-weight: 500; white-space: nowrap; background: var(--pill); color: var(--fg-2); }
+.pill.ok { background: var(--green-soft); color: var(--green); }
+.pill.warn { background: var(--amber-soft); color: var(--amber); }
+.pill.err { background: var(--red-soft); color: var(--red); }
+h1.sec { margin-top: 6px; }
+h1.sec .sp { flex: 1; }
+/* 概览状态条里的「脚本 N」:和旁边的读数一样是 muted,点得动 */
+.sc-link { font-size: 11.5px; color: var(--muted); padding: 1px 5px; border-radius: 5px; white-space: nowrap; }
+.sc-link:hover { color: var(--fg); background: var(--pill); }
+.sc-link .err { color: var(--red); font-weight: 500; }
+.sc .hooks { display: inline-flex; gap: 4px; flex: none; }
+.sc .tgl { margin-left: 8px; }
+/* 行下的两行字:错误(等宽、红)与「没导出钩子」的提醒;可以选中复制 */
+.lines > .sc-why { padding: 0 14px 9px 14px; white-space: normal; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.lines > .sc-err { font: 11.5px/1.45 var(--code); color: var(--red); }
+.sc-opts { display: flex; flex-direction: column; gap: 6px; padding: 4px 14px 12px 14px; background: var(--card-2); }
+.sc-opts textarea { width: 100%; min-height: 76px; resize: vertical; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--fg); font: 12px/1.5 var(--code); tab-size: 2; outline: none; }
+.sc-opts textarea:focus { border-color: var(--accent); }
+.sc-opts .bad { font-size: 11.5px; color: var(--red); }
+.sc-opts .bad:empty { display: none; }
+.sc-opts .bar { display: flex; align-items: center; gap: 2px; }
+.sc-opts .bar > span { flex: 1; min-width: 0; font-size: 11.5px; color: var(--muted); }
+:is(.sc, .sc-opts) button:disabled { opacity: .45; pointer-events: none; }
+.sc .tgl input:disabled + i { opacity: .45; }
+.help { padding: 12px 16px 13px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; font-size: 12.5px; line-height: 1.55; color: var(--fg-2); }
+.help b { display: block; margin-bottom: 4px; font-weight: 500; color: var(--fg); }
+.help p { margin: 4px 0; }
+.help ul { margin: 6px 0; padding-left: 18px; }
+.help pre { margin: 8px 0; padding: 10px 12px; overflow-x: auto; border: 1px solid var(--line-2); border-radius: 8px; background: var(--card-2); font: 11.5px/1.55 var(--code); color: var(--fg); }
+/* 概览的「脚本请求」:读数卡的小号,一行库的名字 */
+.num.scr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 10px 16px 11px; }
+.num.scr .v { margin: 0; font-size: 18px; }
+.num.scr .lib { flex-basis: 100%; font: 11.5px var(--code); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 记录行:脚本请求的那一格(「脚本」+ 库的名字),状态格后面跟经过的脚本 */
+.rec .cl { display: flex; align-items: center; gap: 5px; }
+.rec .cl > i { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.rec .st { display: flex; align-items: center; gap: 6px; }
+.rec .chip { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 轻提示:网关不在的那条横幅同一副样子;出错时描边红 */
+.toast { z-index: 21; }
+.toast.err { box-shadow: inset 0 0 0 1px var(--red); color: var(--red); }
