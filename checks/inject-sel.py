@@ -244,7 +244,9 @@ def main() -> int:
 		n_cut = MARKERS["reinject-without-host"]
 		outer = [t for t in TEXTS if t.startswith("ASSISTANT ")]
 
-		check("inject.hosts 路由:两页各按自己的宿主注入,日志带 host", daemon_said(rf"target \S+ {BASE}/orca\.html host=orca") and daemon_said(rf"target \S+ {BASE}/wb\.html host=workbuddy") and daemon_said(r"injected \S+ -> \S+ host=orca") and daemon_said(r"injected \S+ -> \S+ host=workbuddy"), "daemon log:\n" + "\n".join(DAEMON_LOG[-25:]))
+		# 注入有两条路:target 一出现就注入;页面还没提交导航时 inject.js 读 localStorage 会抛 SecurityError,
+		# 由 5s 后的心跳补注入(日志带 (reinject))。两条路都算路由正确,不能只认第一条
+		check("inject.hosts 路由:两页各按自己的宿主注入,日志带 host", daemon_said(rf"target \S+ {BASE}/orca\.html host=orca") and daemon_said(rf"target \S+ {BASE}/wb\.html host=workbuddy") and daemon_said(r"injected \S+ (?:\(reinject\) )?-> \S+ host=orca") and daemon_said(r"injected \S+ (?:\(reinject\) )?-> \S+ host=workbuddy"), "daemon log:\n" + "\n".join(DAEMON_LOG[-25:]))
 		check("Orca 表:只翻 Orca 锚点段", count("ORCA-P") == 1 and not has("WB-IN-ORCA"), f"sent: {sent}")
 		check("WorkBuddy target:大写 / 小写两个片段各命中一个消息容器", count("ASSISTANT") == 1 and count("ASSISTANT2") == 1, f"sent: {sent}")
 		check("外层优先:嵌套的 assistantMessageContent 不单独送译,文本并进外层", not has("NESTED") and len(outer) == 1 and "NESTED " in outer[0], f"ASSISTANT requests: {outer}")
