@@ -39,9 +39,9 @@ const fmtUp = (s) => {
 };
 const ago = (ts) => {
   const d = Date.now() / 1000 - ts;
-  if (d < 60) return `${Math.max(0, Math.round(d))}s`;
-  if (d < 3600) return `${Math.round(d / 60)}m`;
-  return `${(d / 3600).toFixed(1)}h`;
+  if (d < 60) return `${Math.max(0, Math.round(d))} 秒`;
+  if (d < 3600) return `${Math.round(d / 60)} 分钟`;
+  return `${(d / 3600).toFixed(1)} 小时`;
 };
 const hms = (ts) => new Date(ts * 1000).toTimeString().slice(0, 8);
 // 按指针路径取值:/policy/min_chars → config.policy.min_chars
@@ -130,7 +130,7 @@ function renderLast(rec) {
   if (!rec) { live.textContent = "idle"; live.className = "live mono"; return; }
   const kind = rec.outcome ? rec.outcome.kind : rec.zh ? "ok" : "skip";
   const reason = rec.outcome && rec.outcome.reason;
-  live.textContent = `${ago(rec.ts)} ago`;
+  live.textContent = `${ago(rec.ts)}前`;
   live.className = kind === "ok" ? "live mono" : "live mono bad";
   $("#g-src").textContent = rec.src || "—";
   const zh = $("#g-zh");
@@ -154,7 +154,8 @@ function renderPlugins(p) {
   const box = $("#p-lines");
   box.replaceChildren();
   if (!p.plugins.length) {
-    box.append(el("div", { class: "empty" }, el("b", { text: "还没有插件" }), "装第一个：", el("code", { class: "mono", text: "tcn plugin add <name>" })));
+    // 没有 `tcn plugin add` 这类命令:插件 = 插件目录下一个带清单的适配器目录(plugins.rs)
+    box.append(el("div", { class: "empty" }, el("b", { text: "还没有插件" }), "接入方式:在插件目录里放一个带 ", el("code", { class: "mono", text: "tcn-plugin.json5" }), " 的适配器目录;目录默认是配置文件旁的 ", el("code", { class: "mono", text: "plugins/" }), ",可用 ", el("code", { class: "mono", text: "TCN_PLUGINS" }), " 改"));
     $("#p-core").replaceChildren(el("b", { text: "核心" }), document.createTextNode("还没有插件接入"));
     return;
   }
