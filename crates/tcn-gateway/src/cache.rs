@@ -2,8 +2,9 @@
 //!
 //! 两半:`cache_key`(纯函数,决定「什么算同一条」)和 `Cache`(SQLite 读写)。
 //!
-//! **缓存键是跨实现的协议。** Python 版的网关还在被七个插件用着,它的 `translate-cache.db` 里存着
-//! 用户的译文。Rust 版算出的键必须和它逐字节相同,这份缓存才能继续用 —— 见 tests/cache_key.rs。
+//! **缓存键是跨版本的协议。** 0.1.0(Python 版网关)的 `translate-cache.db` 里存着用户的译文;
+//! 现在算出的键必须和当时逐字节相同,这份缓存才能继续用 —— 见 tests/cache_key.rs。
+//! 库文件本身也沿用:旧库缺 `src` 列时打开即补上(见 `add_src_column_if_missing`)。
 
 use std::path::Path;
 
@@ -17,18 +18,30 @@ use sha2::{Digest, Sha256};
 ///
 /// 历史版本:
 /// - 3: 缓存开始存原文(供检索)
-/// - 4: `translate_code` 时围栏按行遮罩(只译注释行)
+/// - 4: 与 0.1.0(Python 版网关)逐字节相同的版本
+///
+/// `display.translate_code` 开 / 关是两条遮罩流水线(围栏按行 vs 整块),但**按行遮罩模式进的是缓存键,
+/// 不是版本号**:关着(默认)时流水线与 0.1.0 完全相同,升版本只会让用户全部重译;开着时由
+/// [`cache_key_for_mode`] 在版本串上加 `c`(v4c)隔开。
 pub const PIPELINE_VERSION: u32 = 4;
 
 /// 当前管线版本下的缓存键:sha256(版本 \0 模型 \0 原文.strip())的小写十六进制。
+/// 整块遮罩(`display.translate_code` 关),与 0.1.0 逐字节相同。
 pub fn cache_key(model: &str, text: &str) -> String {
-    cache_key_for_version(PIPELINE_VERSION, model, text)
+    cache_key_for_mode(PIPELINE_VERSION, false, model, text)
 }
 
 /// 同上,但显式指定版本 —— 给测试验证「版本号确实进了键」用。
 pub fn cache_key_for_version(version: u32, model: &str, text: &str) -> String {
+    cache_key_for_mode(version, false, model, text)
+}
+
+/// 同上,再带上遮罩模式:`translate_code` 开时版本串加后缀 `c`(v4 → v4c),同一句话开 / 关两种模式的译文
+/// 互不命中;关着时不加,键与 0.1.0 相同。
+pub fn cache_key_for_mode(version: u32, translate_code: bool, model: &str, text: &str) -> String {
+    let mode = if translate_code { "c" } else { "" };
     let mut h = Sha256::new();
-    h.update(format!("v{version}\x00{model}\x00{}", text.trim()).as_bytes());
+    h.update(format!("v{version}{mode}\x00{model}\x00{}", text.trim()).as_bytes());
     let digest = h.finalize();
     // 小写十六进制,和 Python 的 hexdigest() 一致
     let mut out = String::with_capacity(64);
@@ -39,8 +52,7 @@ pub fn cache_key_for_version(version: u32, model: &str, text: &str) -> String {
     out
 }
 
-/// SQLite 缓存。表结构和 Python 版完全相同(`cache(key, model, zh, created, src)`),
-/// 所以两边可以共用同一个库文件。
+/// SQLite 缓存。表结构 `cache(key, model, zh, created, src)`;0.1.0 的库只有前四列,打开时自动补上 `src`。
 pub struct Cache {
     conn: Connection,
     ttl_days: f64,
@@ -52,7 +64,7 @@ impl Cache {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -64,7 +76,25 @@ impl Cache {
                  src     TEXT
              );",
         )?;
+        Self::add_src_column_if_missing(&mut conn)?;
         Ok(Self { conn, ttl_days })
+    }
+
+    /// 0.1.0 的库没有 `src` 列(原文是后来为检索加的)。缺了它,每次写入都报「no column」并被路由层
+    /// 静默吞掉,缓存永远落不了盘 —— 所以打开时补上;旧行的 `src` 留空,读取时当「没有原文」处理。
+    fn add_src_column_if_missing(conn: &mut Connection) -> rusqlite::Result<()> {
+        // 两个网关实例同时打开同一个旧库时,「查列 → 补列」必须是原子的,否则后到者会报 duplicate column
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut stmt = tx.prepare("PRAGMA table_info(cache)")?;
+        let has_src = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == "src");
+        drop(stmt);
+        if !has_src {
+            tx.execute("ALTER TABLE cache ADD COLUMN src TEXT", [])?;
+        }
+        tx.commit()
     }
 
     fn now() -> f64 {
@@ -148,7 +178,11 @@ impl Cache {
         )?;
         let cutoff = Self::now() - self.ttl_days * 86_400.0;
         let rows = stmt.query_map(rusqlite::params![pat, cutoff, limit as i64], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            // 0.1.0 迁移过来的旧行没有原文(src 为 NULL):读成空串,下面按「没有原文」跳过
+            Ok((
+                r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                r.get::<_, String>(1)?,
+            ))
         })?;
         let mut out = vec![];
         for row in rows {

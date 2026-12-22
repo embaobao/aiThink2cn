@@ -143,7 +143,10 @@ async fn send(
     for (k, v) in headers {
         b = b.header(*k, *v);
     }
-    let res = app().oneshot(b.body(axum::body::Body::empty()).unwrap()).await.unwrap();
+    let res = app()
+        .oneshot(b.body(axum::body::Body::empty()).unwrap())
+        .await
+        .unwrap();
     let status = res.status();
     let hm = res.headers().clone();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
@@ -160,7 +163,8 @@ async fn cross_origin_get_config_is_readable_by_the_browser() {
     let (status, hm, body) = send("GET", "/config", &[("Origin", ORIGIN)]).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        hm.get("access-control-allow-origin").and_then(|v| v.to_str().ok()),
+        hm.get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
         Some("*"),
         "{hm:?}"
     );
@@ -184,7 +188,10 @@ async fn preflight_for_every_plugin_endpoint_is_204() {
             &[
                 ("Origin", ORIGIN),
                 ("Access-Control-Request-Method", "POST"),
-                ("Access-Control-Request-Headers", "content-type, if-none-match"),
+                (
+                    "Access-Control-Request-Headers",
+                    "content-type, if-none-match",
+                ),
             ],
         )
         .await;
@@ -192,7 +199,8 @@ async fn preflight_for_every_plugin_endpoint_is_204() {
         // (单方法路由被 405 后由 CorsLayer 改成 204,多方法路由自己应答 200)。
         assert!(status.is_success(), "preflight {path}: {status} {hm:?}");
         assert_eq!(
-            hm.get("access-control-allow-origin").and_then(|v| v.to_str().ok()),
+            hm.get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
             Some("*"),
             "preflight {path}: {hm:?}"
         );
@@ -201,7 +209,10 @@ async fn preflight_for_every_plugin_endpoint_is_204() {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
-        assert!(methods.contains("post") && methods.contains("get"), "{path}: {methods:?}");
+        assert!(
+            methods.contains("post") && methods.contains("get"),
+            "{path}: {methods:?}"
+        );
         let allowed = hm
             .get("access-control-allow-headers")
             .and_then(|v| v.to_str().ok())
@@ -240,7 +251,8 @@ async fn cross_origin_translate_responses_carry_cors_headers() {
         let hm = res.headers().clone();
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(
-            hm.get("access-control-allow-origin").and_then(|v| v.to_str().ok()),
+            hm.get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
             Some("*"),
             "{path}: {hm:?}"
         );

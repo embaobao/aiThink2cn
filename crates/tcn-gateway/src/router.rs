@@ -17,11 +17,21 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
-use crate::cache::{Cache, cache_key};
+use crate::cache::Cache;
 use crate::config::Config;
 use crate::manifest::name_is_valid;
-use crate::policy::Policy;
 use crate::policy::{SkipReason, should_translate};
+
+/// 路由层查 / 写缓存用的键。`translate_code` 开 / 关是两条遮罩流水线(围栏按行 vs 整块),译文不能互相
+/// 命中,所以开关进键;记录层(http.rs)用同一个函数,界面才能拿记录里的键取到原文 / 译文。
+pub(crate) fn text_cache_key(translate_code: bool, text: &str) -> String {
+    crate::cache::cache_key_for_mode(
+        crate::cache::PIPELINE_VERSION,
+        translate_code,
+        "v1",
+        text.trim(),
+    )
+}
 
 /// 一次引擎尝试的记录。「谁译的、多久、结果」。
 #[derive(Debug, Clone, Serialize)]
@@ -62,16 +72,25 @@ pub struct Outcome {
 /// 要做成 trait object(`Arc<dyn Engine>`),所以 future 得手动装箱 —— 原生 `async fn` 在 trait 里
 /// 返回的 `impl Future` 不是 dyn 兼容的。
 pub trait Engine: Send + Sync + 'static {
-    fn translate(&self, src: &str) -> Pin<Box<dyn Future<Output = Outcome> + Send + '_>>;
+    /// `translate_code` = `display.translate_code`:围栏代码块按行遮罩(译注释)还是整块遮罩。
+    fn translate(
+        &self,
+        src: &str,
+        translate_code: bool,
+    ) -> Pin<Box<dyn Future<Output = Outcome> + Send + '_>>;
 }
 
 impl Engine for crate::engine::Engines {
-    fn translate(&self, src: &str) -> Pin<Box<dyn Future<Output = Outcome> + Send + '_>> {
+    fn translate(
+        &self,
+        src: &str,
+        translate_code: bool,
+    ) -> Pin<Box<dyn Future<Output = Outcome> + Send + '_>> {
         // 拷一份原文:future 只借 `&self` 一个生命周期。一段文本的拷贝可以忽略。
         let src = src.to_owned();
         Box::pin(async move {
             // 引擎链自己不预筛 —— 策略在路由层已经过了
-            let out = crate::engine::Engines::translate(self, &src, &Policy::default()).await;
+            let out = crate::engine::Engines::translate(self, &src, translate_code).await;
             let engine = out
                 .zh
                 .as_ref()
@@ -258,7 +277,7 @@ impl Router {
         if let Some(reason) = should_translate(text, &self.cfg.policy) {
             return Verdict::skip(reason);
         }
-        let key = cache_key("v1", text.trim());
+        let key = text_cache_key(self.cfg.display.translate_code, text);
         // ⑤ 缓存
         if let Some(zh) = self.store.cache_get(&key) {
             return Verdict {
@@ -318,7 +337,10 @@ impl Router {
 
     async fn run_engine(&self, key: &str, text: &str) -> Verdict {
         // 并发许可由 HTTP 层持有(admit),这里直接进引擎
-        let outcome = self.engine.translate(text).await;
+        let outcome = self
+            .engine
+            .translate(text, self.cfg.display.translate_code)
+            .await;
         match outcome.zh.as_deref() {
             Some(zh) if !zh.trim().is_empty() => {
                 self.store.cache_put(key, "v1", zh, text);

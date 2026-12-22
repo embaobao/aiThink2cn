@@ -8,7 +8,6 @@ use serde_json::json;
 use tcn_gateway::engine::free::Free;
 use tcn_gateway::engine::openai::OpenAi;
 use tcn_gateway::engine::{AttemptResult, Engines};
-use tcn_gateway::policy::Policy;
 use wiremock::matchers::{body_string, header, header_regex, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -72,7 +71,7 @@ async fn first_tier_success_short_circuits_remaining_tiers() {
         free: None,
     };
 
-    let out = engines.translate(SRC_PLAIN, &Policy::default()).await;
+    let out = engines.translate(SRC_PLAIN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some(OK_PLAIN));
     assert_eq!(out.attempts.len(), 1, "第一档成功就不再试后面");
@@ -103,7 +102,7 @@ async fn timeout_in_first_tier_falls_back_to_second() {
         free: None,
     };
 
-    let out = engines.translate(SRC_PLAIN, &Policy::default()).await;
+    let out = engines.translate(SRC_PLAIN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some("回退档译文已完成。"));
     assert_eq!(out.attempts.len(), 2);
@@ -125,7 +124,7 @@ async fn garbage_without_han_is_rejected_and_falls_back() {
         free: None,
     };
 
-    let out = engines.translate(SRC_PLAIN, &Policy::default()).await;
+    let out = engines.translate(SRC_PLAIN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some(OK_PLAIN));
     assert_eq!(out.attempts.len(), 2);
@@ -148,7 +147,7 @@ async fn dropped_placeholder_is_rejected_as_placeholder_left_and_falls_back() {
         free: None,
     };
 
-    let out = engines.translate(SRC_TOKEN, &Policy::default()).await;
+    let out = engines.translate(SRC_TOKEN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some(OK_TOKEN));
     assert_eq!(out.attempts.len(), 2);
@@ -168,7 +167,7 @@ async fn refusal_prefix_is_stripped_before_unmask_and_guard() {
         free: None,
     };
 
-    let out = engines.translate(SRC_TOKEN, &Policy::default()).await;
+    let out = engines.translate(SRC_TOKEN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some(OK_TOKEN));
     assert_eq!(out.attempts.len(), 1);
@@ -187,7 +186,7 @@ async fn all_engines_failing_returns_none_and_records_every_attempt() {
         free: Some(free_edges(&free_server, 500)),
     };
 
-    let out = engines.translate(SRC_PLAIN, &Policy::default()).await;
+    let out = engines.translate(SRC_PLAIN, false).await;
 
     assert_eq!(out.zh, None);
     assert_eq!(out.attempts.len(), 3, "三档都试过,attempts 记满");
@@ -211,7 +210,7 @@ async fn unconfigured_tier_is_skipped_without_attempt() {
         free: None,
     };
 
-    let out = engines.translate(SRC_PLAIN, &Policy::default()).await;
+    let out = engines.translate(SRC_PLAIN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some(OK_PLAIN));
     assert_eq!(out.attempts.len(), 1, "未配置档不记 attempt");
@@ -226,7 +225,7 @@ async fn no_configured_engines_returns_none_with_no_attempts() {
         free: None,
     };
 
-    let out = engines.translate(SRC_PLAIN, &Policy::default()).await;
+    let out = engines.translate(SRC_PLAIN, false).await;
 
     assert_eq!(out.zh, None);
     assert!(out.attempts.is_empty());
@@ -264,7 +263,7 @@ async fn openai_request_matches_chat_completions_contract() {
         free: None,
     };
 
-    let out = engines.translate(SRC_TOKEN, &Policy::default()).await;
+    let out = engines.translate(SRC_TOKEN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some(OK_TOKEN));
     server.verify().await;
@@ -291,7 +290,7 @@ async fn free_edge_request_matches_reference_format() {
         free: Some(free_edges(&server, 500)),
     };
 
-    let out = engines.translate(SRC_TOKEN, &Policy::default()).await;
+    let out = engines.translate(SRC_TOKEN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some(OK_TOKEN));
     assert_eq!(out.attempts.len(), 1);
@@ -339,7 +338,7 @@ async fn free_falls_back_to_google_gtx_with_reference_format() {
         free: Some(free_edges(&server, 500)),
     };
 
-    let out = engines.translate(SRC_TOKEN, &Policy::default()).await;
+    let out = engines.translate(SRC_TOKEN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some(OK_TOKEN));
     assert_eq!(out.attempts.len(), 1);
@@ -374,10 +373,8 @@ async fn free_channel_stickiness_prefers_last_success() {
         fallback: None,
         free: Some(free_edges(&server, 500)),
     };
-    let policy = Policy::default();
-
-    let first = engines.translate(SRC_TOKEN, &policy).await;
-    let second = engines.translate(SRC_TOKEN, &policy).await;
+    let first = engines.translate(SRC_TOKEN, false).await;
+    let second = engines.translate(SRC_TOKEN, false).await;
 
     assert_eq!(first.zh.as_deref(), Some(OK_TOKEN));
     assert_eq!(second.zh.as_deref(), Some(OK_TOKEN));
@@ -402,7 +399,7 @@ async fn free_is_used_when_both_model_tiers_fail() {
         free: Some(free_edges(&free_server, 500)),
     };
 
-    let out = engines.translate(SRC_PLAIN, &Policy::default()).await;
+    let out = engines.translate(SRC_PLAIN, false).await;
 
     assert_eq!(out.zh.as_deref(), Some(OK_PLAIN));
     assert_eq!(out.attempts.len(), 3);
@@ -448,4 +445,76 @@ fn engines_for_config_with_nothing_configed_is_empty() {
     cfg.translator.free = false;
     let e = tcn_gateway::engine::engines_for(&cfg);
     assert!(e.openai.is_none() && e.fallback.is_none() && e.free.is_none());
+}
+
+// ---------- display.translate_code:围栏代码块按行遮罩 ----------
+
+const SRC_FENCE: &str = "```bash\n# Verify the build before you commit anything.\nbsc-proxy --selfcheck   # keep_me_intact\n```";
+/// 开关开:开 / 关围栏行与代码行各一个占位符;注释行只遮住 `#` 前缀,自然语言留给模型。
+const FENCE_PER_LINE_MASKED: &str =
+    "{{0}}\n{{1}} Verify the build before you commit anything.\n{{2}}\n{{3}}";
+const OK_FENCE_MASKED: &str = "{{0}}\n{{1}} 提交前请先验证构建。\n{{2}}\n{{3}}";
+const OK_FENCE: &str =
+    "```bash\n# 提交前请先验证构建。\nbsc-proxy --selfcheck   # keep_me_intact\n```";
+
+/// 假模型档:只接受「遮罩后的原文正好是 `masked`」的请求,回 `reply`。
+async fn chat_server_for_masked(masked: &str, reply: &str) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .and(wiremock::matchers::body_json(json!({
+            "model": "test-model",
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": format!("<source_text>\n{masked}\n</source_text>")},
+            ],
+            "stream": false,
+            "temperature": 0
+        })))
+        .respond_with(chat_reply(reply))
+        .expect(1)
+        .mount(&server)
+        .await;
+    server
+}
+
+fn only_openai(server: &MockServer) -> Engines {
+    Engines {
+        openai: Some(openai(&server.uri(), 500)),
+        fallback: None,
+        free: None,
+    }
+}
+
+#[tokio::test]
+async fn translate_code_on_masks_the_fence_per_line_and_translates_only_the_comment() {
+    let server = chat_server_for_masked(FENCE_PER_LINE_MASKED, OK_FENCE_MASKED).await;
+
+    let out = only_openai(&server).translate(SRC_FENCE, true).await;
+
+    assert_eq!(
+        out.zh.as_deref(),
+        Some(OK_FENCE),
+        "注释行译了;围栏与命令行(含行尾注释)逐字不变"
+    );
+    assert_eq!(out.attempts.len(), 1);
+    assert_eq!(out.attempts[0].engine, "openai");
+    assert_eq!(out.attempts[0].result, AttemptResult::Ok);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn translate_code_off_masks_the_whole_fence_as_one_placeholder() {
+    // 开关关 = 改动前的行为:整块一个占位符,通道只看到 {{0}};还原后与原文相同、没有汉字 → 守卫拒绝
+    let server = chat_server_for_masked("{{0}}", "{{0}}").await;
+
+    let out = only_openai(&server).translate(SRC_FENCE, false).await;
+
+    assert_eq!(out.zh, None, "整块遮罩译不出任何东西,也不返回原文");
+    assert_eq!(out.attempts.len(), 1);
+    assert_eq!(
+        out.attempts[0].result,
+        AttemptResult::Rejected("no_han".to_string())
+    );
+    server.verify().await;
 }

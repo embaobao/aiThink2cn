@@ -10,7 +10,6 @@ async fn real_free_channel_translates() {
         return;
     }
     let text = "The build finished without errors, and all three checks passed.";
-    let policy = tcn_gateway::config::defaults().policy;
     let engines = tcn_gateway::engine::Engines {
         openai: None,
         fallback: None,
@@ -18,7 +17,7 @@ async fn real_free_channel_translates() {
             10,
         ))),
     };
-    let out = engines.translate(text, &policy).await;
+    let out = engines.translate(text, false).await;
     for a in &out.attempts {
         eprintln!("  attempt: {} {:?} {}ms", a.engine, a.result, a.ms);
     }

@@ -17,6 +17,6 @@ pub mod registry;
 pub mod router;
 pub mod semver;
 
-pub use cache::{Cache, PIPELINE_VERSION, cache_key, cache_key_for_version};
+pub use cache::{Cache, PIPELINE_VERSION, cache_key, cache_key_for_mode, cache_key_for_version};
 pub use mask::{mask, should_skip, unmask};
 pub use policy::{Policy, SkipReason, should_translate};

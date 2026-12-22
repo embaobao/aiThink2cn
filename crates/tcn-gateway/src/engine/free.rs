@@ -1,6 +1,6 @@
 //! 免登录公共翻译:微软 Edge 与 Google GTX 两个通道,上次成功的通道优先。
 //!
-//! 请求格式逐字段对照 Python 参照 `free.py` 的 `_edge` / `_google_gtx`:
+//! 请求格式逐字段对照 WhiteBr1ck/agy-powertools 上游 `lib/translator.mjs` 的 `_edge` / `_google_gtx`:
 //! URL query、headers、body 编码、响应解析与 HTML 实体还原。不调用真实网络由测试的假上游承接。
 
 use std::sync::{LazyLock, Mutex, MutexGuard};

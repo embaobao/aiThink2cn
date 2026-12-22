@@ -1,6 +1,6 @@
 //! OpenAI 兼容模型档(自有模型与回退模型共用同一协议)。
 //!
-//! 请求格式逐字段对照 Python 参照 `translator.py` 的 `_request` / `wrap_source`。
+//! 请求格式逐字段对照 WhiteBr1ck/agy-powertools 上游 `lib/translator.mjs` 的模型档请求与 `wrap_source`。
 
 use std::sync::LazyLock;
 use std::time::Duration;

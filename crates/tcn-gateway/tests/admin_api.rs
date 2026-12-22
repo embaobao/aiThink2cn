@@ -100,6 +100,7 @@ impl Engine for FakeEngine {
     fn translate(
         &self,
         src: &str,
+        _translate_code: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Outcome> + Send + '_>> {
         let src = src.to_owned();
         Box::pin(async move { always_zh(&src) })
@@ -1213,9 +1214,18 @@ async fn config_carries_the_plugin_facing_display_and_links_blocks() {
         "translate_code",
         "translate_thinking",
         "max_chars",
+        "dsh_form",
     ] {
         assert!(!display[key].is_null(), "display.{key} missing: {display}");
     }
+    assert!(
+        matches!(
+            display["dsh_form"].as_str(),
+            Some("card" | "button" | "both" | "off")
+        ),
+        "display.dsh_form must be one of the four plugin-known values, got {}",
+        display["dsh_form"]
+    );
     assert!(
         matches!(
             display["mode"].as_str(),
@@ -1349,11 +1359,8 @@ async fn translate_body(app: &Router, body: Value) -> (StatusCode, Value) {
 async fn translate_without_plugin_is_accepted() {
     // omp / dsh 的页面脚本就是这样发的:{text, rid}
     let app = setup("plugin-opt").app;
-    let (status, body) = translate_body(
-        &app,
-        json!({ "text": SENTENCE, "rid": "omp-text-3" }),
-    )
-    .await;
+    let (status, body) =
+        translate_body(&app, json!({ "text": SENTENCE, "rid": "omp-text-3" })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["zh"].is_string(), "{body}");
 }
@@ -1374,7 +1381,11 @@ async fn plugin_is_inferred_from_the_rid_prefix() {
     let n = recs["records"].as_array().map(Vec::len).unwrap_or(0);
     assert_eq!(n, 1, "{recs}");
     let (_, _, other) = get(&s.app, "/records?plugin=omp").await;
-    assert_eq!(other["records"].as_array().map(Vec::len).unwrap_or(0), 0, "{other}");
+    assert_eq!(
+        other["records"].as_array().map(Vec::len).unwrap_or(0),
+        0,
+        "{other}"
+    );
 }
 
 #[tokio::test]
@@ -1412,7 +1423,11 @@ async fn explicit_plugin_wins_over_the_rid_prefix() {
     .await;
     assert_eq!(status, StatusCode::OK);
     let (_, _, recs) = get(&s.app, "/records?plugin=codex").await;
-    assert_eq!(recs["records"].as_array().map(Vec::len).unwrap_or(0), 1, "{recs}");
+    assert_eq!(
+        recs["records"].as_array().map(Vec::len).unwrap_or(0),
+        1,
+        "{recs}"
+    );
 }
 
 #[tokio::test]
@@ -1470,4 +1485,90 @@ async fn batch_without_plugin_is_accepted_and_keeps_rids() {
     let results = body["items"].as_array().expect("results");
     assert_eq!(results.len(), 2, "{body}");
     assert_eq!(results[0]["rid"], json!("codex-56ae4beb.1"), "{body}");
+}
+
+// ---------- display.dsh_form:dsh 插件从 GET /config 的 display 段读它 ----------
+
+#[tokio::test]
+async fn patch_rejects_invalid_dsh_form_and_leaves_the_file_alone() {
+    let s = setup("patch-dsh-form-bad");
+    let before = fs::read_to_string(&s.config_path).expect("read config");
+    let (status, body) = patch(
+        &s.app,
+        "/config",
+        json!({ "set": { "display.dsh_form": "wat" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let msg = body["error"].as_str().expect("error");
+    assert!(msg.contains("display.dsh_form"), "指出哪个键: {msg}");
+    assert!(
+        msg.contains("card | button | both | off"),
+        "列出合法值: {msg}"
+    );
+    assert_eq!(
+        fs::read_to_string(&s.config_path).expect("read config"),
+        before
+    );
+}
+
+#[tokio::test]
+async fn dsh_form_reaches_the_plugin_facing_display_block_and_roundtrips_through_patch() {
+    let s = setup("patch-dsh-form");
+    // 配置文件里没写这个键:插件读到的是默认值
+    let (_, _, body) = get(&s.app, "/config").await;
+    assert_eq!(body["display"]["dsh_form"], "card", "{}", body["display"]);
+    for v in ["button", "both", "off", "card"] {
+        let (status, body) = patch(
+            &s.app,
+            "/config",
+            json!({ "set": { "display.dsh_form": v } }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{v}: {body}");
+        let (_, _, fresh) = get(&s.app, "/config").await;
+        assert_eq!(fresh["display"]["dsh_form"], v, "插件读的段");
+        assert_eq!(fresh["config"]["display"]["dsh_form"], v, "界面读的段");
+    }
+    let text = fs::read_to_string(&s.config_path).expect("read config");
+    assert!(
+        text.contains("dsh_form: \"card\""),
+        "写回了配置文件: {text}"
+    );
+}
+
+// ---------- translate_code 开时,记录里的缓存键要跟上路由层的模式键 ----------
+
+#[tokio::test]
+async fn records_of_translate_code_requests_find_their_text_in_the_cache() {
+    // 路由层按模式写缓存(v4c 键);记录里存的键若还是整块模式的键,记录页就取不到原文 / 译文
+    let dir = tmp("with-text-code");
+    let cache = tcn_gateway::Cache::open(&dir.join("c.db"), 30.0).expect("cache");
+    let store = tcn_gateway::router::Store::persistent(cache);
+    let rec = tcn_gateway::records::Recorder::open(&dir.join("rec"), 1 << 20, 2).expect("recorder");
+    let mut cfg = tcn_gateway::config::Config::default();
+    cfg.display.translate_code = true;
+    let engine: Arc<dyn Engine> = Arc::new(FakeEngine);
+    let opts = tcn_gateway::http::AppOptions {
+        records: Some(Arc::new(rec)),
+        ..Default::default()
+    };
+    let app = tcn_gateway::http::app_with_options(Arc::new(cfg), engine, store, opts);
+
+    let src = "```bash\n# Verify the build before you commit anything.\n```";
+    let (_, _, _) = request(
+        &app,
+        Method::POST,
+        "/translate",
+        Some(json!({ "plugin": "omp", "text": src })),
+        &[],
+    )
+    .await;
+
+    let (status, _, body) = get(&app, "/records?with_text=1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ok = &body["records"][0];
+    assert_eq!(ok["outcome"]["kind"], "ok", "{body}");
+    assert_eq!(ok["src"], src, "原文按记录里的键从缓存库取: {ok}");
+    assert_eq!(ok["zh"], "译文。", "译文也从缓存: {ok}");
 }

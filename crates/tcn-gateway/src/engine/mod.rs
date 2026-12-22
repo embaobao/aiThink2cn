@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 
 use crate::guard::{guard, strip_refusal};
 use crate::mask::{mask, unmask};
-use crate::policy::Policy;
 
 pub mod free;
 pub mod openai;
@@ -78,8 +77,15 @@ impl Backend<'_> {
 }
 
 /// 一档的完整流水线。成功返回还原后的译文;失败返回要记进 `attempts` 的结果。
-async fn try_tier(src: &str, backend: &Backend<'_>) -> Result<String, AttemptResult> {
-    let (masked, tokens) = mask(src, false);
+///
+/// `translate_code` = `display.translate_code`:开了围栏代码块按行遮罩,注释行的自然语言送去翻译;
+/// 关了整块遮罩。
+async fn try_tier(
+    src: &str,
+    backend: &Backend<'_>,
+    translate_code: bool,
+) -> Result<String, AttemptResult> {
+    let (masked, tokens) = mask(src, translate_code);
     let reply = backend.request(&masked).await?;
 
     let stripped = strip_refusal(&reply.text);
@@ -102,8 +108,9 @@ async fn try_tier(src: &str, backend: &Backend<'_>) -> Result<String, AttemptRes
 impl Engines {
     /// 按 自有模型 → 回退模型 → 免登录 逐档降级。
     ///
-    /// `policy` 目前不参与引擎内部判定:策略预筛在路由层,超时由各引擎配置给。
-    pub async fn translate(&self, src: &str, _policy: &Policy) -> Outcome {
+    /// `translate_code` = `display.translate_code`(路由层从 `Arc<Config>` 取了传进来):开了围栏代码块
+    /// 按行遮罩,只译注释行;关了整块遮罩。策略预筛在路由层,这里不重复判;超时由各引擎配置给。
+    pub async fn translate(&self, src: &str, translate_code: bool) -> Outcome {
         let tiers: [(&str, Option<Backend<'_>>); 3] = [
             (
                 "openai",
@@ -126,7 +133,7 @@ impl Engines {
         for (name, backend) in tiers {
             let Some(backend) = backend else { continue };
             let started = Instant::now();
-            let result = try_tier(src, &backend).await;
+            let result = try_tier(src, &backend, translate_code).await;
             let ms = started.elapsed().as_millis() as u64;
             match result {
                 Ok(zh) => {

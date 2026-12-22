@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tcn_gateway::config::{Config, ConfigError, Mode, Style, defaults, load, validate};
+use tcn_gateway::config::{Config, ConfigError, DshForm, Mode, Style, defaults, load, validate};
 
 fn tmp_path(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("tcn-config-test-{}-{}", std::process::id(), tag));
@@ -208,4 +208,54 @@ fn enum_values_roundtrip_through_their_names() {
     let rendered = serde_json::to_value(&cfg).expect("serialize");
     assert_eq!(rendered["display"]["mode"], "zh_only");
     assert_eq!(rendered["display"]["style"], "inline");
+}
+
+#[test]
+fn dsh_form_defaults_to_card_when_the_key_is_absent() {
+    let path = write_cfg("dsh-form-default", r#"{ display: { style: "inline" } }"#);
+    let cfg = load(&path).expect("缺 dsh_form 不是错误");
+    assert_eq!(cfg.display.dsh_form, DshForm::Card);
+    assert_eq!(defaults().display.dsh_form, DshForm::Card);
+    assert!(validate(&cfg).is_empty(), "{:?}", validate(&cfg));
+}
+
+#[test]
+fn dsh_form_roundtrips_through_all_four_values() {
+    for (name, want) in [
+        ("card", DshForm::Card),
+        ("button", DshForm::Button),
+        ("both", DshForm::Both),
+        ("off", DshForm::Off),
+    ] {
+        let path = write_cfg(
+            &format!("dsh-form-{name}"),
+            &format!(r#"{{ display: {{ dsh_form: "{name}" }} }}"#),
+        );
+        let cfg = load(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(cfg.display.dsh_form, want, "{name}");
+        assert!(validate(&cfg).is_empty(), "{name}: {:?}", validate(&cfg));
+        let rendered = serde_json::to_value(&cfg).expect("serialize");
+        assert_eq!(rendered["display"]["dsh_form"], name, "下发给插件的名字");
+    }
+}
+
+#[test]
+fn invalid_dsh_form_is_reported_by_validate_and_load_falls_back_to_default() {
+    let path = write_cfg(
+        "dsh-form-bad",
+        r#"{ display: { dsh_form: "wat", translate_code: true } }"#,
+    );
+    let cfg = load(&path).expect("坏枚举不能让 load 失败");
+    assert_eq!(cfg.display.dsh_form, DshForm::Card, "退回默认");
+    assert!(cfg.display.translate_code, "其它合法值照常生效");
+
+    let raw: Config =
+        json5::from_str(&fs::read_to_string(&path).expect("read")).expect("可解析为 Config");
+    let problems = validate(&raw);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("display.dsh_form") && p.contains("card | button | both | off")),
+        "要指出键和合法值: {problems:?}"
+    );
 }

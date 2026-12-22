@@ -226,3 +226,31 @@ fn defaults_roundtrip_through_registry() {
         serde_json::to_value(&back).unwrap()
     );
 }
+
+#[test]
+fn dsh_form_is_a_display_choice_right_after_max_chars() {
+    let es = entries();
+    let keys: Vec<&str> = es.iter().map(|e| e.key.as_str()).collect();
+    let i = keys
+        .iter()
+        .position(|k| *k == "display.dsh_form")
+        .expect("注册表里有 display.dsh_form");
+    assert_eq!(
+        keys[i - 1],
+        "display.max_chars",
+        "挨着 /display/max_chars: {keys:?}"
+    );
+    let e = &es[i];
+    assert_eq!(e.pointer, "/display/dsh_form");
+    assert_eq!(e.group, "display");
+    let Kind::Choice(opts) = &e.kind else {
+        panic!("dsh_form 是字符串枚举,不是 {:?}", e.kind)
+    };
+    let values: Vec<&str> = opts.iter().map(|o| o.value.as_str()).collect();
+    assert_eq!(values, ["card", "button", "both", "off"]);
+    assert!(
+        e.help.contains("dsh"),
+        "help 要说明只对 dsh 生效: {}",
+        e.help
+    );
+}

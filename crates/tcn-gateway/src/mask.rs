@@ -1,6 +1,7 @@
 //! 遮罩层:把 Markdown 结构 / 代码 / 路径 / URL / 技术标识符替换成 {{n}} 占位符。
 //!
-//! 逐行移植自 packages/translator-core/src/bsc_translator/free.py 的 `_mask` / `mask` /
+//! 逐行移植自 0.1.0(Python 版网关)的遮罩实现,它又移植自 WhiteBr1ck/agy-powertools 的 `lib/translator.mjs`;
+//! 与上游逐条对照的证据是 tests/mask_golden.rs 与 tests/fixtures/mask-golden.jsonl。本文件移植的 `_mask` / `mask` /
 //! `unmask` / `should_skip` / `_is_target_language`。Python `re` 的 look-around 与反向引用
 //! 用 fancy-regex 承载;Python `re.ASCII` 语义通过显式 ASCII 字符类与边界 look-around 还原。
 
@@ -455,12 +456,14 @@ fn is_target_language(unmasked_prose: &str, target: &str) -> bool {
     }
 }
 
-pub fn should_skip(text: &str, target: &str) -> bool {
+/// `translate_code` = `display.translate_code`:开了围栏按行遮罩,注释行的字母算「可译文字」——
+/// 否则只含注释行的代码块会被当成纯代码直接跳过。
+pub fn should_skip(text: &str, target: &str, translate_code: bool) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return true;
     }
-    let (masked, tokens, technical) = mask_core(trimmed, false);
+    let (masked, tokens, technical) = mask_core(trimmed, translate_code);
     let unmasked_prose = PLACEHOLDER_PLAIN_RE.replace_all(&masked, " ");
     if !ANY_LETTER_RE.is_match(unmasked_prose.as_ref()).unwrap() {
         return true;

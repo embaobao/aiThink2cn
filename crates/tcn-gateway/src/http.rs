@@ -124,6 +124,7 @@ pub fn app_with_options(
         .route("/ui/", get(ui_html))
         .route("/ui.css", get(ui_css))
         .route("/ui.js", get(ui_js))
+        .route("/ui.nav.js", get(ui_nav_js))
         .route("/status", get(status))
         .route("/config", get(config_get).patch(config_patch))
         .route("/plugins", get(plugins_get))
@@ -181,7 +182,9 @@ pub fn app() -> Router {
     )
 }
 
-/// 相对路径的 `cache_path` / `records.dir` 相对配置文件所在目录解析。
+/// 相对路径的 `cache_path` / `records.dir` / `inject.log.dir` 相对配置文件所在目录解析。
+/// `inject.log.dir` 原样经 `/config` 下发给页面注入 daemon,而 daemon 不知道配置文件在哪、只知道自己的工作目录 ——
+/// 所以这一项一律变成绝对路径(配置文件本身是相对路径时,按网关的当前目录补全)。
 pub fn resolve_relative_paths(cfg: &mut Config, config_path: &Path) {
     let base = config_path
         .parent()
@@ -189,6 +192,17 @@ pub fn resolve_relative_paths(cfg: &mut Config, config_path: &Path) {
         .unwrap_or_else(|| Path::new("."));
     cfg.translator.cache_path = resolve_against(base, &cfg.translator.cache_path);
     cfg.records.dir = resolve_against(base, &cfg.records.dir);
+    let base_abs = match (base.is_absolute(), std::env::current_dir()) {
+        (true, _) | (_, Err(_)) => base.to_path_buf(),
+        (false, Ok(cwd)) => {
+            if base == Path::new(".") {
+                cwd
+            } else {
+                cwd.join(base)
+            }
+        }
+    };
+    cfg.inject.log.dir = resolve_against(&base_abs, &cfg.inject.log.dir);
 }
 
 fn resolve_against(base: &Path, value: &str) -> String {
@@ -204,6 +218,7 @@ fn resolve_against(base: &Path, value: &str) -> String {
 const UI_HTML: &str = include_str!("../ui/index.html");
 const UI_CSS: &str = include_str!("../ui/ui.css");
 const UI_JS: &str = include_str!("../ui/ui.js");
+const UI_NAV_JS: &str = include_str!("../ui/nav.js");
 
 fn no_store(
     body: &'static str,
@@ -226,6 +241,9 @@ async fn ui_css() -> ([(header::HeaderName, &'static str); 2], &'static str) {
 }
 async fn ui_js() -> ([(header::HeaderName, &'static str); 2], &'static str) {
     no_store(UI_JS, "text/javascript; charset=utf-8")
+}
+async fn ui_nav_js() -> ([(header::HeaderName, &'static str); 2], &'static str) {
+    no_store(UI_NAV_JS, "text/javascript; charset=utf-8")
 }
 
 /// 按缓存键取「原文 → 译文」。记录页和读数卡靠它;记录本身不存内容。
@@ -322,7 +340,15 @@ fn now_ts() -> f64 {
 }
 
 /// 每次翻译(成功 / 跳过 / 失败)写一条记录。写失败只记日志。
-fn record_translation(state: &AppState, plugin: &str, rid: &str, text: &str, v: &Verdict) {
+/// `translate_code`:这次请求路由层用的遮罩模式,决定记录里缓存键的算法(见 `router::text_cache_key`)。
+fn record_translation(
+    state: &AppState,
+    plugin: &str,
+    rid: &str,
+    text: &str,
+    v: &Verdict,
+    translate_code: bool,
+) {
     let Some(recorder) = &state.records else {
         return;
     };
@@ -363,7 +389,7 @@ fn record_translation(state: &AppState, plugin: &str, rid: &str, text: &str, v: 
         cache_key: v
             .zh
             .as_ref()
-            .map(|_| crate::cache::cache_key("v1", text.trim())),
+            .map(|_| crate::router::text_cache_key(translate_code, text)),
         outcome: if let Some(r) = &v.skip {
             Outcome::Skip(r.as_str().to_owned())
         } else if let Some(m) = &v.miss {
@@ -454,7 +480,8 @@ async fn translate(
         Err(e) => return bad(e),
     };
     let v = pipeline.translate(&body.text).await;
-    record_translation(&state, &plugin, &rid, &body.text, &v);
+    let translate_code = pipeline.cfg.display.translate_code;
+    record_translation(&state, &plugin, &rid, &body.text, &v, translate_code);
     if v.skip.as_ref() == Some(&crate::policy::SkipReason::TooLong) {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -504,7 +531,8 @@ async fn translate_batch(
         let (v, text) = h
             .await
             .unwrap_or_else(|_| (Verdict::internal_error(), String::new()));
-        record_translation(&state, &plugin, &rid, &text, &v);
+        let translate_code = pipeline.cfg.display.translate_code;
+        record_translation(&state, &plugin, &rid, &text, &v, translate_code);
         items.push(verdict_json(&v, &rid));
     }
     Json(json!({ "items": items })).into_response()

@@ -1,7 +1,7 @@
 //! 遮罩层的黄金测试:21 个 mask 样例 + 37 个 skip 样例,期望值来自上游 agy-powertools 实测。
 //!
-//! 这组 fixture 是「移植没走样」的唯一证据:Python 版对照上游 58/58(见 checks/free-port.py),
-//! Rust 版必须逐字节一致。改遮罩逻辑前先看这里红在哪一行。
+//! 这组 fixture 是「移植没走样」的唯一证据:期望值来自 WhiteBr1ck/agy-powertools 上游的遮罩实现
+//! (0.1.0 的 Python 版对照上游 58/58 后固定下来),Rust 版必须逐字节一致。改遮罩逻辑前先看这里红在哪一行。
 
 use std::fs;
 
@@ -72,7 +72,8 @@ fn should_skip_matches_upstream_golden() {
         let text = row["text"].as_str().expect("text");
         let target = row["target"].as_str().unwrap_or("zh-CN");
         let want = row["skip"].as_bool().expect("skip");
-        let got = tcn_gateway::should_skip(text, target);
+        // 黄金样例来自上游的整块遮罩模式(translate_code 关)
+        let got = tcn_gateway::should_skip(text, target, false);
         if got != want {
             mismatches.push(format!(
                 "  #{} text={text:?} target={target} want={want} got={got}",
@@ -130,4 +131,44 @@ fn unmask_tolerates_mt_mangling() {
     let (restored, intact) = tcn_gateway::unmask(&mangled, &tokens);
     assert!(intact, "被机翻加工过的占位符仍应视为完整");
     assert_eq!(restored, text);
+}
+
+#[test]
+fn translate_code_on_masks_the_fence_line_by_line() {
+    let src = "```bash\n# Verify the build before you commit anything.\nbsc-proxy --selfcheck   # keep_me_intact\n```";
+    let (masked, tokens) = tcn_gateway::mask(src, true);
+    assert_eq!(
+        masked, "{{0}}\n{{1}} Verify the build before you commit anything.\n{{2}}\n{{3}}",
+        "开 / 关围栏行、代码行各一个占位符;注释行只遮住 # 前缀"
+    );
+    assert_eq!(
+        tokens,
+        vec![
+            (0, "```bash".to_string()),
+            (1, "#".to_string()),
+            (2, "bsc-proxy --selfcheck   # keep_me_intact".to_string()),
+            (3, "```".to_string()),
+        ]
+    );
+    let (restored, intact) = tcn_gateway::unmask(&masked, &tokens);
+    assert_eq!(
+        (restored.as_str(), intact),
+        (src, true),
+        "按行遮罩也能逐字还原"
+    );
+}
+
+#[test]
+fn should_skip_follows_the_translate_code_switch_for_fenced_comments() {
+    // 只含注释行的代码块:整块遮罩时注释一起被「保护」掉,一个字母都不剩 → 当成纯代码跳过;
+    // 按行遮罩时注释行的字母留着 → 不跳过
+    let src = "```bash\n# Verify the build before you commit anything.\n```";
+    assert!(
+        tcn_gateway::should_skip(src, "zh-CN", false),
+        "translate_code=false:纯代码"
+    );
+    assert!(
+        !tcn_gateway::should_skip(src, "zh-CN", true),
+        "translate_code=true:注释可译"
+    );
 }

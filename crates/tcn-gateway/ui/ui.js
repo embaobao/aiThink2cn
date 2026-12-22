@@ -47,17 +47,21 @@ const hms = (ts) => new Date(ts * 1000).toTimeString().slice(0, 8);
 // 按指针路径取值:/policy/min_chars → config.policy.min_chars
 const at = (obj, pointer) => pointer.split("/").slice(1).reduce((o, k) => (o == null ? undefined : o[k]), obj);
 
-// ── 侧栏 ──────────────────────────────────────────
+// ── 导航(选中形状、侧栏拖宽、布局换位在 nav.js) ────
 function nav(view) {
   state.view = view;
-  $$(".rail a").forEach((a) => a.classList.toggle("on", a.dataset.view === view));
-  $$(".view").forEach((v) => v.classList.toggle("on", v.id === `view-${view}`));
+  $$(".view").forEach((v) => { v.hidden = v.id !== `view-${view}`; });
+  navMark(view);
   if (view === "records") loadRecords();
   if (view === "settings") loadConfig();
   if (view === "plugins") loadPlugins();
 }
-$$(".rail a").forEach((a) => a.addEventListener("click", () => nav(a.dataset.view)));
-$("#refresh").addEventListener("click", () => refreshAll(true));
+$$("[data-view]").forEach((b) => b.addEventListener("click", () => nav(b.dataset.view)));
+$("#refresh").addEventListener("click", async () => {
+  const b = $("#refresh");
+  b.classList.add("spin");
+  try { await refreshAll(true); } finally { b.classList.remove("spin"); }
+});
 
 function badge(id, n, warn) {
   const b = $("#" + id);
@@ -151,16 +155,27 @@ function renderPlugins(p) {
   box.replaceChildren();
   if (!p.plugins.length) {
     box.append(el("div", { class: "empty" }, el("b", { text: "还没有插件" }), "装第一个：", el("code", { class: "mono", text: "tcn plugin add <name>" })));
+    $("#p-core").replaceChildren(el("b", { text: "核心" }), document.createTextNode("还没有插件接入"));
+    return;
   }
-  for (const pl of p.plugins) {
+  // 汇线图:每个插件一格,两个一排;每格右缘伸出一条线,汇到中间的竖干,竖干进核心节点。
+  // 七个内置插件 = 最多四排。格子固定宽度,连线用 CSS 画,不加 SVG。
+  const row = (a, b) => {
+    const r = el("div", { class: "pl-row" }, a);
+    r.append(b || el("div", { class: "pl-slot empty-slot" }));
+    return r;
+  };
+  const cell = (pl) => {
     const st = pl.state === "ready" ? "st" : pl.state === "disabled" ? "st off" : pl.state === "invalid" ? "st none" : "st bad";
-    box.append(el("div", { class: `pl ${pl.state === "ready" ? "" : pl.state === "disabled" ? "off" : "bad"}` },
+    return el("div", { class: `pl-slot ${pl.state}` },
       el("span", { class: st }),
       el("span", { class: "n", text: pl.name }),
       el("span", { class: "m", text: `${pl.host} · ${pl.version}` }),
-    ));
-    if (pl.problem) box.append(el("div", { class: "why", text: pl.problem }));
-  }
+      pl.problem ? el("span", { class: "why", text: pl.problem }) : null,
+    );
+  };
+  const cells = p.plugins.map(cell);
+  for (let i = 0; i < cells.length; i += 2) box.append(row(cells[i], cells[i + 1]));
   const d = p.doctor;
   $("#p-core").replaceChildren(el("b", { text: "核心" }), document.createTextNode(`${d.ready} ready · ${d.incompatible} incompatible · ${d.invalid} invalid · ${d.disabled} disabled`));
 }

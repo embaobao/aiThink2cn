@@ -68,6 +68,7 @@ impl Engine for FakeEngine {
     fn translate(
         &self,
         src: &str,
+        _translate_code: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Outcome> + Send + '_>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let delay = self.delay_ms;
@@ -496,4 +497,139 @@ fn scheduler_defaults_are_sane() {
     assert!(s.max_concurrency >= 2, "至少能并发两段");
     assert!(s.single_flight, "去重默认开");
     assert!(s.queue_max > 0, "默认允许排队");
+}
+
+// ---------- display.translate_code:配置 → 引擎 → 缓存键 ----------
+
+const SRC_FENCE: &str = "```bash\n# Verify the build before you commit anything.\nbsc-proxy --selfcheck   # keep_me_intact\n```";
+const SRC_FENCE_COMMENT_ONLY: &str = "```bash\n# Verify the build before you commit anything.\n```";
+
+#[tokio::test]
+async fn comment_only_fence_is_not_skipped_by_the_policy_when_translate_code_is_on() {
+    // 只含注释行的代码块:按原文字数 / 词数过得了策略预筛,不能被当成纯代码拦在引擎外面
+    let e = FakeEngine::new(always_zh);
+    let app = test_app(e.clone(), |c| c.display.translate_code = true);
+    let (status, body) = post(
+        app,
+        "/translate",
+        json!({ "plugin": "omp", "text": SRC_FENCE_COMMENT_ONLY, "rid": "r1" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["skip"], Value::Null, "策略预筛没有跳过它: {body}");
+    assert_eq!(body["zh"], "译文。");
+    assert_eq!(e.calls(), 1, "送到了引擎");
+}
+
+#[tokio::test]
+async fn translate_code_config_decides_how_fences_are_masked_on_the_wire() {
+    use std::time::Duration;
+    use tcn_gateway::engine::Engines;
+    use tcn_gateway::engine::openai::OpenAi;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    // (开关, 送到上游的遮罩文本, 上游的回复, 插件拿到的译文)
+    let cases: [(bool, &str, &str, Option<&str>); 2] = [
+        (
+            true,
+            "{{0}}\n{{1}} Verify the build before you commit anything.\n{{2}}\n{{3}}",
+            "{{0}}\n{{1}} 提交前请先验证构建。\n{{2}}\n{{3}}",
+            Some("```bash\n# 提交前请先验证构建。\nbsc-proxy --selfcheck   # keep_me_intact\n```"),
+        ),
+        (false, "{{0}}", "{{0}}", None),
+    ];
+    for (translate_code, masked, reply, want_zh) in cases {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "choices": [{"message": {"role": "assistant", "content": reply}}]
+            })))
+            .mount(&server)
+            .await;
+        let engine: Arc<dyn Engine> = Arc::new(Engines {
+            openai: Some(OpenAi {
+                base_url: server.uri(),
+                model: "test-model".to_string(),
+                api_key: String::new(),
+                timeout: Duration::from_millis(500),
+            }),
+            fallback: None,
+            free: None,
+        });
+        let mut cfg = Config::default();
+        cfg.translator.free = false;
+        cfg.display.translate_code = translate_code;
+        let app = app_with(
+            Arc::new(cfg),
+            engine,
+            tcn_gateway::router::Store::ephemeral(),
+        );
+
+        let (status, body) = post(
+            app,
+            "/translate",
+            json!({ "plugin": "omp", "text": SRC_FENCE, "rid": "r1" }),
+        )
+        .await;
+
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "translate_code={translate_code}: {body}"
+        );
+        assert_eq!(body["skip"], Value::Null, "策略预筛不拦代码块: {body}");
+        assert_eq!(
+            body["zh"],
+            want_zh.map_or(Value::Null, |z| json!(z)),
+            "translate_code={translate_code}: 插件拿到的译文"
+        );
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests.len(),
+            1,
+            "translate_code={translate_code}: 只配了一档模型"
+        );
+        let sent: Value = serde_json::from_slice(&requests[0].body).expect("JSON body");
+        assert_eq!(
+            sent["messages"][1]["content"],
+            format!("<source_text>\n{masked}\n</source_text>"),
+            "translate_code={translate_code}: 送到上游的遮罩文本"
+        );
+    }
+}
+
+#[tokio::test]
+async fn translate_code_modes_do_not_share_cache_entries() {
+    // 开 / 关是两条流水线(按行遮罩 vs 整块遮罩):同一段文本的译文不能互相命中,同一模式第二次才命中
+    let dir = std::env::temp_dir().join(format!(
+        "tcn-router-test-{}-{}",
+        std::process::id(),
+        tcn_gateway::router::next_rid()
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let cache = tcn_gateway::Cache::open(&dir.join("cache.db"), 30.0).expect("open cache");
+    let store = tcn_gateway::router::Store::persistent(cache);
+    let e = FakeEngine::new(always_zh);
+    let build = |translate_code: bool| {
+        let mut cfg = Config::default();
+        cfg.translator.free = false;
+        cfg.display.translate_code = translate_code;
+        let engine: Arc<dyn Engine> = e.clone();
+        app_with(Arc::new(cfg), engine, store.clone())
+    };
+    let body = json!({ "plugin": "omp", "text": SRC_FENCE_COMMENT_ONLY });
+
+    let (_, on_first) = post(build(true), "/translate", body.clone()).await;
+    let (_, off) = post(build(false), "/translate", body.clone()).await;
+    let (_, on_again) = post(build(true), "/translate", body).await;
+
+    assert_eq!(on_first["cached"], false, "{on_first}");
+    assert_eq!(
+        off["cached"], false,
+        "关着时不能命中开着时写入的条目: {off}"
+    );
+    assert_eq!(on_again["cached"], true, "同一模式第二次命中: {on_again}");
+    assert_eq!(e.calls(), 2, "开 / 关各译一次");
 }

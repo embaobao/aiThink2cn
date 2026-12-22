@@ -153,6 +153,18 @@ pub fn entries() -> Vec<Entry> {
                 step: 100.0,
             },
         ),
+        Entry::new(
+            "/display/dsh_form",
+            "display",
+            "dsh 译文形态",
+            "只对 dsh 插件生效(它只能追加、不能内联):card = 回合尾部一块译文卡,button = 每条回复一个「译」按钮,both = 都要,off = 关闭。",
+            Choice(vec![
+                c("card", "卡片"),
+                c("button", "按钮"),
+                c("both", "都要"),
+                c("off", "关闭"),
+            ]),
+        ),
         // ── 快速跳转 ──────────────────────────────────────────
         Entry::new(
             "/links/enabled",

@@ -8,7 +8,7 @@
 //! - 语法错误 → `Err`,错误信息带行号(用户得知道去哪一行改)。
 //! - 负数 / 零 / 超范围 → 不阻止加载,由 [`validate`] 集中报告。
 //!
-//! 热重载由上层接(监听文件变化 → 重新 `load` → 失败保留上一份)。
+//! 配置只在启动时读取,之后只在管理界面 / `PATCH /config` 改动时重新加载;网关不监听配置文件的变化。
 
 use std::fmt;
 use std::path::Path;
@@ -140,6 +140,32 @@ impl Style {
     }
 }
 
+/// dsh 插件(DeepSeek Harness)的译文形态。它只能追加、不能内联。只对 dsh 生效。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DshForm {
+    /// 回合尾部一块译文卡。
+    Card,
+    /// 每条回复一个「译」按钮。
+    Button,
+    Both,
+    Off,
+    /// 配置文件里写了不认识的值。`load` 会把它退回默认;`validate` 会报错。
+    Invalid,
+}
+
+impl DshForm {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "card" => DshForm::Card,
+            "button" => DshForm::Button,
+            "both" => DshForm::Both,
+            "off" => DshForm::Off,
+            _ => DshForm::Invalid,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Display {
     pub mode: Mode,
@@ -147,6 +173,7 @@ pub struct Display {
     pub translate_code: bool,
     pub translate_thinking: bool,
     pub max_chars: i64,
+    pub dsh_form: DshForm,
 }
 
 /// 快速跳转:页面注入类插件(Orca / WorkBuddy)在译文卡片上提供哪些跳转。
@@ -183,7 +210,7 @@ pub struct Host {
 /// daemon 的日志:JSON 行,按大小轮转。
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DaemonLog {
-    /// 日志目录(相对路径相对配置文件所在目录)。
+    /// 日志目录(相对路径相对配置文件所在目录;经 `/config` 下发时已解析成绝对路径)。
     pub dir: String,
     /// `debug` / `info` / `warning` / `error`。
     pub level: String,
@@ -252,6 +279,7 @@ pub fn defaults() -> Config {
             translate_code: false,
             translate_thinking: true,
             max_chars: 2000,
+            dsh_form: DshForm::Card,
         },
         policy: Policy::default(),
         links: Links {
@@ -378,6 +406,7 @@ struct RawDisplay {
     translate_code: Option<bool>,
     translate_thinking: Option<bool>,
     max_chars: Option<i64>,
+    dsh_form: Option<String>,
 }
 
 /// Policy 在 policy.rs 里字段没有全量 `serde(default)`,这里用 Option 补全。
@@ -464,6 +493,12 @@ impl RawConfig {
                     .translate_thinking
                     .unwrap_or(d.display.translate_thinking),
                 max_chars: self.display.max_chars.unwrap_or(d.display.max_chars),
+                dsh_form: self
+                    .display
+                    .dsh_form
+                    .as_deref()
+                    .map(DshForm::parse)
+                    .unwrap_or(d.display.dsh_form),
             },
             policy: Policy {
                 min_chars: self.policy.min_chars.unwrap_or(d.policy.min_chars),
@@ -612,6 +647,9 @@ fn sanitize(cfg: &mut Config) {
     if cfg.display.style == Style::Invalid {
         cfg.display.style = d.display.style;
     }
+    if cfg.display.dsh_form == DshForm::Invalid {
+        cfg.display.dsh_form = d.display.dsh_form;
+    }
 }
 
 /// 校验所有字段,返回全部问题(不短路)。空 Vec = 合法。
@@ -633,6 +671,11 @@ pub fn validate(cfg: &Config) -> Vec<String> {
     }
     if cfg.display.style == Style::Invalid {
         errs.push("display.style: invalid value (expected card | inline | compact)".to_string());
+    }
+    if cfg.display.dsh_form == DshForm::Invalid {
+        errs.push(
+            "display.dsh_form: invalid value (expected card | button | both | off)".to_string(),
+        );
     }
     if !(1..=100_000).contains(&cfg.display.max_chars) {
         errs.push(format!(

@@ -31,6 +31,51 @@ fn put_then_get_roundtrip() {
 }
 
 #[test]
+fn legacy_schema_without_src_column_is_migrated_on_open() {
+    // 0.1.0(Python 版网关)留下的库只有 key / model / zh / created 四列。打开时必须自动补上 src:
+    // 否则每次写入都报「no column」并被路由层静默吞掉,缓存永远落不了盘
+    let db = tmp_db("legacy");
+    let text = "A legacy entry written by the old gateway version.";
+    let k = cache_key("free", text);
+    {
+        let conn = rusqlite::Connection::open(&db).expect("open raw");
+        conn.execute_batch(
+            "CREATE TABLE cache (
+                key     TEXT PRIMARY KEY,
+                model   TEXT NOT NULL,
+                zh      TEXT NOT NULL,
+                created REAL NOT NULL
+            );",
+        )
+        .expect("legacy schema");
+        conn.execute(
+            "INSERT INTO cache (key, model, zh, created) VALUES (?1, 'free', '旧条目的译文。', strftime('%s', 'now'))",
+            [&k],
+        )
+        .expect("legacy row");
+    }
+
+    let c = Cache::open(&db, 30.0).expect("open legacy db");
+    assert_eq!(
+        c.get(&k).expect("get legacy row").as_deref(),
+        Some("旧条目的译文。"),
+        "旧行照常命中"
+    );
+    c.put(&k, "free", "迁移后写入的译文。", text)
+        .expect("put after migration");
+    assert_eq!(
+        c.get(&k).expect("get after put").as_deref(),
+        Some("迁移后写入的译文。"),
+        "补上 src 之后写入落盘"
+    );
+    assert_eq!(
+        c.get_both(&k).expect("both").map(|(src, _)| src),
+        Some(text.to_string()),
+        "新写入的条目带原文"
+    );
+}
+
+#[test]
 fn same_text_same_key_hits_across_instances() {
     // 关掉重开(模拟网关重启)仍然命中 —— 缓存是持久的,不是内存里的
     let db = tmp_db("reopen");

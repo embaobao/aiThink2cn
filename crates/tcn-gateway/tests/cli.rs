@@ -483,3 +483,72 @@ fn write_defaults_includes_comment_lines_from_registry() {
         "expected at least 20 comment lines, got {comments}:\n{text}"
     );
 }
+
+// ===== display.dsh_form =====
+
+#[test]
+fn check_rejects_invalid_dsh_form_and_names_the_values() {
+    let dir = TempDir::new();
+    let cfg = dir.join("bad-dsh-form.json5");
+    fs::write(
+        &cfg,
+        r#"{
+  display: { dsh_form: "wat" },
+  translator: { base_url: "", free: false, cache_path: "cache/cache.db" },
+  records: { dir: "records" }
+}
+"#,
+    )
+    .expect("write config");
+    let out = run_cli(&["--check"], &cfg);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "must exit 1 on invalid dsh_form"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("display.dsh_form"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("card | button | both | off"),
+        "must list the valid values: {stderr}"
+    );
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("config ok"));
+}
+
+#[test]
+fn check_accepts_every_documented_dsh_form() {
+    for v in ["card", "button", "both", "off"] {
+        let dir = TempDir::new();
+        let cfg = dir.join("dsh-form.json5");
+        fs::write(
+            &cfg,
+            format!(
+                "{{ display: {{ dsh_form: \"{v}\" }}, translator: {{ base_url: \"\", free: false, cache_path: \"cache/cache.db\" }}, records: {{ dir: \"records\" }} }}\n"
+            ),
+        )
+        .expect("write config");
+        let out = run_cli(&["--check"], &cfg);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{v}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stdout).contains("config ok"),
+            "{v}"
+        );
+    }
+}
+
+#[test]
+fn inject_log_dir_is_served_as_an_absolute_path() {
+    // 页面注入 daemon 不知道配置文件在哪,只认自己的工作目录:/config 下发的 inject.log.dir 必须是绝对路径,
+    // 配置文件本身写成相对路径(默认的 ./config.json5)时也要按网关的当前目录补全
+    use tcn_gateway::config::Config;
+    use tcn_gateway::http::resolve_relative_paths;
+    let mut cfg = Config::default();
+    resolve_relative_paths(&mut cfg, Path::new("config.json5"));
+    let cwd = std::env::current_dir().expect("cwd");
+    assert_eq!(cfg.inject.log.dir, cwd.join("logs").to_string_lossy());
+}

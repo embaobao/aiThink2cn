@@ -187,10 +187,16 @@ async fn serve() -> ExitCode {
         Path::new(&cfg.translator.cache_path),
         cfg.translator.cache_ttl_days,
     ) {
-        Ok(cache) => (
-            Store::persistent(cache),
-            Some(PathBuf::from(&cfg.translator.cache_path)),
-        ),
+        Ok(cache) => {
+            // 过期条目只在读时被忽略,不会自己消失:启动时清一遍,库才不会无限长
+            if let Err(e) = cache.prune() {
+                eprintln!("tcn-gateway warning: cache prune failed: {e}");
+            }
+            (
+                Store::persistent(cache),
+                Some(PathBuf::from(&cfg.translator.cache_path)),
+            )
+        }
         Err(e) => {
             eprintln!("tcn-gateway warning: cache disabled: {e}");
             (Store::ephemeral(), None)
@@ -247,11 +253,14 @@ async fn serve() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // 信号处理器要在 ready 行之前注册好:测试(和运维脚本)读到 ready 行就发 SIGTERM,
+    // 等第一次 poll 才注册的话,机器一忙就有信号落空、进程被默认动作直接杀掉的窗口
+    let shutdown = shutdown_signal();
     println!("tcn-gateway listening on http://{addr}");
     let _ = std::io::stdout().flush();
 
     match axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown)
         .await
     {
         Ok(()) => {
@@ -265,23 +274,44 @@ async fn serve() -> ExitCode {
     }
 }
 
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
+/// Ctrl+C(SIGINT)或 SIGTERM。两个处理器在调用这个函数时就注册(不是等第一次 poll)。
+fn shutdown_signal() -> impl Future<Output = ()> + Send {
     #[cfg(unix)]
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(_) => std::future::pending::<()>().await,
-        }
+    let (interrupt, terminate) = {
+        use tokio::signal::unix::SignalKind;
+        (
+            tokio::signal::unix::signal(SignalKind::interrupt()),
+            tokio::signal::unix::signal(SignalKind::terminate()),
+        )
     };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {}
-        _ = terminate => {}
+    async move {
+        #[cfg(unix)]
+        {
+            let interrupt = async {
+                match interrupt {
+                    Ok(mut signal) => {
+                        signal.recv().await;
+                    }
+                    Err(_) => std::future::pending::<()>().await,
+                }
+            };
+            let terminate = async {
+                match terminate {
+                    Ok(mut signal) => {
+                        signal.recv().await;
+                    }
+                    Err(_) => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                _ = interrupt => {}
+                _ = terminate => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            // 没有 unix 信号模块的平台至少还认 Ctrl+C
+            let _ = tokio::signal::ctrl_c().await;
+        }
     }
 }
