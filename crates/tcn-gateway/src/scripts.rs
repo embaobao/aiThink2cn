@@ -1281,6 +1281,8 @@ mod tests {
         let buf: Arc<StdMutex<String>> = Arc::new(StdMutex::new(String::new()));
         let b = buf.clone();
         let sub = tracing_subscriber::fmt()
+            // CI runner 的环境让 fmt() 判定「支持颜色」,字段名被 ANSI 码拆开,断言就对不上
+            .with_ansi(false)
             .without_time()
             .with_target(false)
             .with_level(false)
