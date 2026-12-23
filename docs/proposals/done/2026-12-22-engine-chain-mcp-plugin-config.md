@@ -1,6 +1,6 @@
 # 提案：引擎链可见性、MCP 管理接口、插件配置说明
 
-> 状态：**待确认**，未开发。
+> 状态：**已落地**（2026-12-23）。第 1 项发在 [v0.2.1](https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.1)，第 2 项发在 [v0.2.2](https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.2)。四项待定全按建议。**与提案的两处出入**：版本号——MCP 那一项发的是 0.2.2 而不是 0.3.0，因为七份出厂清单是 `engine: "^0.2"`，0.x 的 `^` 锁 minor，升 0.3.0 会让用户已装的清单全变 incompatible（升 minor 前要先放宽清单范围）；`tcn_translate` 不带 `plugin` 发请求——带了网关就不再按 `User-Agent` 归类，归不到 `tcn-mcp`。落地时顺手修了一个不在提案里的 bug：app 首次启动不生成 `config.json5`，设置页整个存不了（见 0.2.2 的 CHANGELOG）。
 > 来源：2026-12-22 v0.2.0 发布后的三个问题 —— 「插件的配置为啥没有」「有显示翻译状态和模型等配置的服务吗」「支持 MCP 让 agent 直接管理配置可以吗」。
 > 范围：三项按优先级排列，每项独立成一个版本迭代、独立提交；本文只定做什么、为什么、做到什么程度。
 
