@@ -64,13 +64,22 @@ def main() -> int:
 	(bin_ / "pi").chmod(0o755)
 	# 假的 omp:语法照真的 omp 19.8.11 —— `omp install <路径>` 还在,顶层 `omp uninstall` 不是命令,只认 `omp plugin uninstall <name>`
 	omplog = SB / "omp.log"
+	# 报错文本用单引号包:双引号里嵌反引号在 dash(CI 的 /bin/sh)下是未闭合的命令替换,整个桩连语法都过不了
 	(bin_ / "omp").write_text(
 		f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {omplog}\n"
-		'[ "$1" = uninstall ] && { echo "`omp uninstall` is not a top-level command. Use `omp plugin uninstall <name>`" >&2; exit 1; }\n'
+		"[ \"$1\" = uninstall ] && { echo 'omp uninstall: not a top-level command, use omp plugin uninstall <name>' >&2; exit 1; }\n"
 		"exit 0\n"
 	)
 	(bin_ / "omp").chmod(0o755)
 	omp_name = json.loads((ROOT / "packages" / "omp-bilingual" / "package.json").read_text())["name"]
+	# 桩是 #!/bin/sh 脚本,CI 的 /bin/sh 是 dash:写完先用 dash 验一遍语法,免得本机(bash)绿、CI 红
+	DASH = shutil.which("dash")
+	if DASH:
+		for stub in ("omp", "pi"):
+			r = subprocess.run([DASH, "-n", str(bin_ / stub)], capture_output=True, text=True)
+			check(f"桩 {stub} 过 dash 语法检查", r.returncode == 0, r.stderr.strip())
+	else:
+		print("[SKIP] 桩的 dash 语法检查 (PATH 里没有 dash;CI 的 /bin/sh 是 dash)")
 	before = snapshot(REAL)
 	env = {**os.environ, "HOME": str(home), "DSH_HOME": str(home / ".dsh"), "CODEX_HOME": str(home / ".codex"), "CLAUDE_CONFIG_DIR": str(home / ".claude"), "PATH": f"{bin_}{os.pathsep}{os.environ.get('PATH', '')}"}
 	have = {c: shutil.which(c) is not None for c in ("claude", "dsh")}
