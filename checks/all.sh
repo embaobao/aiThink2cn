@@ -38,6 +38,7 @@ run install-wizard python3 checks/install-wizard.py  # 安装向导:装 → 幂�
 run hermes-plugin  python3 checks/hermes-plugin.py
 run omp-links      python3 checks/omp-links.py   # 需要 PATH 里有 bun(omp 的运行时);没有则跳过
 run orca-mockcdp   node checks/orca-mockcdp.js
+run docs           python3 checks/docs.py   # 文档事实:README / 安装指南 / SKILL 里的链接、宿主名、MCP 工具名、配置键与仓库一致
 if [[ "$(uname -s)" == "Darwin" ]] && { command -v swiftc >/dev/null 2>&1 || xcrun -f swiftc >/dev/null 2>&1; }; then
 	run tcn-app        python3 checks/tcn-app.py   # macOS 菜单栏应用:构建 tcn.app → 拉起 → 子进程归属 → 退出清理
 else

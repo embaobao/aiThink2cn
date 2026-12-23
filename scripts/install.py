@@ -83,7 +83,10 @@ def omp(uninstall: bool) -> None:
     need("omp")
     target = REPO / "packages" / "omp-bilingual"
     if uninstall:
-        apply("omp uninstall omp-bilingual", lambda: sh(["omp", "uninstall", "omp-bilingual"]))
+        # omp 按链接进来的 package.json 的 name 登记(不是目录名),卸载要用同一个名字;
+        # 顶层 `omp uninstall` 已经不是命令(19.8.11 起只认 `omp plugin uninstall <name>`)。
+        name = json.loads((target / "package.json").read_text())["name"]
+        apply(f"omp plugin uninstall {name}", lambda: sh(["omp", "plugin", "uninstall", name]))
         return
     apply(f"omp install {target.relative_to(REPO)}(link 形态:写 ~/.omp/plugins/,改源码即生效)", lambda: sh(["omp", "install", str(target)]))
     print("      之后直接运行 omp,不需要带参数。正文渲染器开关是 omp 的设置项 extensionRenderers.assistantText")

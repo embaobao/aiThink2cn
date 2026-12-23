@@ -57,6 +57,7 @@ jobs:
           python checks/claude-hook.py
           python checks/hermes-plugin.py
           python checks/install-wizard.py
+          python checks/docs.py
 
   node:
     name: node ${{ matrix.node-version }}

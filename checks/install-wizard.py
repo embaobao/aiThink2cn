@@ -62,10 +62,19 @@ def main() -> int:
 	pilog = SB / "pi.log"
 	(bin_ / "pi").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {pilog}\n")
 	(bin_ / "pi").chmod(0o755)
+	# 假的 omp:语法照真的 omp 19.8.11 —— `omp install <路径>` 还在,顶层 `omp uninstall` 不是命令,只认 `omp plugin uninstall <name>`
+	omplog = SB / "omp.log"
+	(bin_ / "omp").write_text(
+		f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {omplog}\n"
+		'[ "$1" = uninstall ] && { echo "`omp uninstall` is not a top-level command. Use `omp plugin uninstall <name>`" >&2; exit 1; }\n'
+		"exit 0\n"
+	)
+	(bin_ / "omp").chmod(0o755)
+	omp_name = json.loads((ROOT / "packages" / "omp-bilingual" / "package.json").read_text())["name"]
 	before = snapshot(REAL)
 	env = {**os.environ, "HOME": str(home), "DSH_HOME": str(home / ".dsh"), "CODEX_HOME": str(home / ".codex"), "CLAUDE_CONFIG_DIR": str(home / ".claude"), "PATH": f"{bin_}{os.pathsep}{os.environ.get('PATH', '')}"}
 	have = {c: shutil.which(c) is not None for c in ("claude", "dsh")}
-	hosts = ["codex", "pi"] + (["dsh"] if have["dsh"] else []) + (["claude"] if have["claude"] else [])
+	hosts = ["codex", "pi", "omp"] + (["dsh"] if have["dsh"] else []) + (["claude"] if have["claude"] else [])
 	if not have["dsh"]:
 		print("[SKIP] dsh (no dsh command)")
 	if not have["claude"]:
@@ -87,6 +96,7 @@ def main() -> int:
 	check("Codex:两个文件都复制了", (home / ".codex" / "bsc-bilingual" / "stop_hook.py").exists() and (home / ".codex" / "bsc-bilingual" / "_bsc_kit.py").exists())
 	check("Codex:登记了 1 条 Stop 钩子", len(json.loads(hooks.read_text())["hooks"]["Stop"]) == 1)
 	check("pi:调的是 pi install <适配器目录的绝对路径>", pilog.exists() and f"install {ROOT / 'packages' / 'omp-bilingual'}" in pilog.read_text(), pilog.read_text() if pilog.exists() else "(没调)")
+	check("omp:调的是 omp install <适配器目录的绝对路径>", omplog.exists() and f"install {ROOT / 'packages' / 'omp-bilingual'}" in omplog.read_text(), omplog.read_text() if omplog.exists() else "(没调)")
 	if have["dsh"]:
 		check("dsh:激活条目 1 条,别人的条目还在", patch.read_text().count("tcn-dsh-bilingual") == 1 and "someone-elses-plugin" in patch.read_text())
 		check("dsh:改之前备份了", (patch.parent / "cordis.patch.yml.bsc-bak").exists())
@@ -111,6 +121,8 @@ def main() -> int:
 	check("卸载 exit 0", r.returncode == 0, r.stdout[-300:] + r.stderr[-200:])
 	check("Codex:目录删了", not (home / ".codex" / "bsc-bilingual").exists())
 	check("pi:卸载调的是 pi remove <同一个目录>", f"remove {ROOT / 'packages' / 'omp-bilingual'}" in pilog.read_text(), pilog.read_text())
+	check(f"omp:卸载调的是 omp plugin uninstall {omp_name}(package.json 里的 name)", f"plugin uninstall {omp_name}" in omplog.read_text(), omplog.read_text())
+	check("omp:没调已经不是命令的顶层 omp uninstall", not any(line.startswith("uninstall ") for line in omplog.read_text().splitlines()), omplog.read_text())
 	check("Codex:登记项删了", len(json.loads(hooks.read_text())["hooks"]["Stop"]) == 0, hooks.read_text())
 	if have["dsh"]:
 		check("dsh:激活条目删了,别人的条目还在", "tcn-dsh-bilingual" not in patch.read_text() and "someone-elses-plugin" in patch.read_text(), patch.read_text())
