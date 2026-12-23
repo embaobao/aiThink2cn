@@ -12,13 +12,14 @@ It never changes the prompt, parameters, or tool definitions sent to the model. 
   ▏ [译] 详情请参见 https://github.com/embaobao/aiThink2cn/pull/7 ，       ← omp (text, link is clickable)
 ```
 
-## Seven hosts, one translation gateway
+## Eight hosts, one translation gateway
 
-Six adapter directories cover seven hosts. Every one of them talks to the same translation gateway (`tcn-gateway`) — and to nothing else — to fetch its configuration and request translations.
+Six adapter directories cover eight hosts. Every one of them talks to the same translation gateway (`tcn-gateway`) — and to nothing else — to fetch its configuration and request translations.
 
 | Host | How it plugs in | Runtime | Adapter |
 |---|---|---|---|
 | omp | native plugin (`pi.extensions` in `package.json`, single file `index.ts`) | omp's built-in Bun | [`packages/omp-bilingual`](packages/omp-bilingual/README.md) |
+| pi | the same plugin, `pi install ./packages/omp-bilingual`; a translation card after each reply | Node ≥22 | [`packages/omp-bilingual`](packages/omp-bilingual/README.md) |
 | Hermes Agent | native plugin, one translation card after the reply | Python 3 (standard library) | [`packages/hermes-bilingual`](packages/hermes-bilingual/README.md) |
 | Codex | `Stop` hook, `↳ Hook · …` after the turn | Python 3 (standard library) | [`packages/codex-bilingual`](packages/codex-bilingual/README.md) |
 | Claude Code | host plugin mechanism, `Stop` hook writes plain text to stdout | Python 3 (standard library) | [`packages/claude-bilingual`](packages/claude-bilingual/README.md) |
@@ -157,21 +158,26 @@ The gateway ships an MCP server that wraps the management API into 9 tools. Moun
 | Tool | What it does |
 |---|---|
 | `tcn_status` | Version, uptime, plugin counts, engine chain (which model each tier is configured with, ok / failed / median latency over the last 100), latest record |
-| `tcn_config_get` | The whole config (secrets masked) with every key's description and range; or a single key |
-| `tcn_config_set` | Set one key, takes effect immediately and is written back to `config.json5`. Unknown keys and wrong types are refused with what is expected; secrets are write-only |
+| `tcn_config_get` | The whole config (secrets masked) with every key's description and range; `key` for one key; `group` for one group (`"policy"` is the translation policy) — far shorter than the whole config |
+| `tcn_config_set` | Takes effect immediately and is written back to `config.json5`. One key: `key` + `value`; several at once: `set: { "policy.min_words": 3, "policy.min_chars": 8 }` — all or nothing. Unknown keys and wrong types are refused with what is expected; secrets are write-only |
 | `tcn_plugins` / `tcn_plugin_toggle` | List plugins, enable / disable |
 | `tcn_scripts` / `tcn_script_set` | List scripts, toggle / set options / reload |
 | `tcn_records_search` | Search translated source / target text / rids |
 | `tcn_translate` | Translate a sample; returns the translation, which tier did it, latency and every attempt — to verify a change actually took effect |
 
+MCP is served by the gateway itself at one address, independent of where anything is installed:
+
 ```bash
-# omp
-o2ctl mcp mount tcn -- /path/to/tcn-gateway mcp
-# Claude Code / Codex or any MCP client: this is the command, transport is stdio
-tcn-gateway mcp
+pi mcp add tcn --url http://127.0.0.1:18080/mcp                  # pi
+claude mcp add --transport http tcn http://127.0.0.1:18080/mcp   # Claude Code
+o2ctl mcp mount tcn --url http://127.0.0.1:18080/mcp             # omp
 ```
 
-The gateway address comes from `TCN_GATEWAY_URL` (default `http://127.0.0.1:18080`); with the gateway down every tool returns a clear error instead of crashing. With `tcn.app` the binary is `tcn.app/Contents/MacOS/tcn-gateway`. It manages config, plugins, scripts and records only — **it never touches anything sent to a model**.
+Other clients take the same address (`{"type":"http","url":"http://127.0.0.1:18080/mcp"}`); Settings › "MCP 与应用" lists one line per client to copy. Clients that can only spawn a process use the stdio form, `tcn-gateway mcp` (gateway address from `TCN_GATEWAY_URL`, default `http://127.0.0.1:18080`).
+
+It runs inside the gateway process — no subprocess, no extra port; tools call the management API over loopback in about 3 ms each. Only loopback `Host`s and local `Origin`s are accepted (DNS rebinding, web pages driving an agent's tools). It manages config, plugins, scripts and records only — **it never touches anything sent to a model**.
+
+**No typing model names by hand**: Settings detects a local Ollama or magpie; one click fills the address and key into the own-model or fallback tier, and the model is picked from a dropdown fetched from the gateway's `/models` (loopback addresses only; for remote APIs type the model name).
 
 ## Records and search
 

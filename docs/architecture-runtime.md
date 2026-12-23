@@ -121,8 +121,9 @@ tcn = **一个翻译核心(Rust 单二进制 `tcn-gateway`)+ 七个插件(每个
 | 插件 | 放哪 | 怎么登记 | 需要用户本人做的 |
 |---|---|---|---|
 | omp | `packages/omp-bilingual`(link 形式,写 `~/.omp/plugins/`) | `omp install <目录>` | — |
+| pi | 同一份 `packages/omp-bilingual`(本机路径) | `pi install <目录>`(登记到 `~/.pi/agent/settings.json` 的 `packages`) | — |
 | codex | `~/.codex/bsc-bilingual/` 两个文件(`stop_hook.py`、`_bsc_kit.py`) | 并进 `~/.codex/hooks.json` 的 `Stop`(只增不删) | 在 Codex 里 `/hooks` 信任这个钩子 |
-| claude | `packages/claude-bilingual` | `claude plugin marketplace add <目录>` + `claude plugin install bilingual-sidecar-claude@bilingual-sidecar` | — |
+| claude | `packages/claude-bilingual` | `claude plugin marketplace add <目录>` + `claude plugin install tcn@tcn` | — |
 | hermes | `~/.hermes/plugins/hermes-bilingual/` | `hermes plugins enable hermes-bilingual` | 交互终端里授予 `conversation.cards` |
 | dsh | `packages/dsh-bilingual`(link 形式) | `dsh plugin --profile <p> add <目录>` + 激活条目追加到 `~/.dsh/profiles/<p>/cordis.patch.yml` | — |
 | orca | (无文件) | daemon 轮询 CDP 端口 | `open -a "Orca" --args --remote-debugging-port=9222` |

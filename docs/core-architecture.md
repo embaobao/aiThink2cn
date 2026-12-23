@@ -63,6 +63,10 @@ flowchart TB
 | `/scripts` | GET | 网关脚本列表（§4.3）：每个脚本的启停 / 钩子 / 参数 / 最近一次错误，加目录与限额 |
 | `/scripts/{name}` | PATCH | `{ "enabled"?: bool, "options"?: object }`，立即生效并落盘 `middleware.state.json`；不认识 → 404；参数不是对象 → 400 |
 | `/scripts/{name}/reload` | POST | 立刻重读脚本文件（文件改动本来 1 秒内自动生效） |
+| `/mcp` | POST / GET / DELETE | MCP（Streamable HTTP，§1.6）：客户端只要一个地址 |
+| `/engines/discover` | GET | 探测本机的 Ollama / magpie 并列出各自的模型（§1.7） |
+| `/engines/models` | GET | `?url=` 列一个本机 base_url 的模型（§1.7） |
+| `/app` | PATCH | `{ "launchAtLogin": bool }` → 202，由 tcn.app 在心跳里应用（§1.8） |
 | `/records` | GET | `plugin` 按插件过滤（`plugin=scripts` = curl / SDK 直接调接口的请求，§4.3）；`limit` 默认 50、上限 500；`with_text=1` 每条附上原文 / 译文（从缓存库取）；`by_client` 按客户端库计数 |
 | `/records/search` | GET | `q`（必填，空 → 400）在 rid / 插件 / 引擎以及缓存库的原文 / 译文里检索；`limit` 默认 20、上限 500 |
 | `/records/text/{key}` | GET | 按缓存键取 `{ src, zh }`；不在缓存 → 404 |
@@ -149,21 +153,41 @@ POST /translate/batch
 
 ### 1.6 MCP（agent 管配置）
 
-`tcn-gateway mcp` 是一个 stdio 传输的 MCP 服务器：不新开端口、不常驻，agent 工具拉起它，它退出即结束。**只是 §1.1 管理 API 的薄封装**——每个工具对应一个端点，管理逻辑都在端点里，MCP 层不加；网关不在时每个工具返回 `is_error` 带原因。
+MCP 服务直接挂在网关上：**`POST /mcp`（Streamable HTTP）**，客户端只要一个地址，和网关装在哪无关——`pi mcp add tcn --url http://127.0.0.1:18080/mcp`。给只会起子进程的客户端另留 stdio 形态：子命令 `tcn-gateway mcp`。两种传输同一套工具（`mcp.rs`）。
+
+**只是 §1.1 管理 API 的薄封装**：每个工具对应一个端点，管理逻辑都在端点里，MCP 层不加；网关不在时每个工具返回 `is_error` 带原因。
 
 | 工具 | 对应 | 封装层做的事 |
 |---|---|---|
 | `tcn_status` | `GET /status` | 原样 |
-| `tcn_config_get` | `GET /config` | 给 `key` 时只回这一个键：说明、类型、取值范围、当前值；密钥回 `***` |
-| `tcn_config_set` | `PATCH /config` | 先按**编进二进制的注册表**校验（键不在表里 → 列出可用键；类型 / 范围 / 选项不对 → 说清要什么），再打端点；回显网关保存后的值，密钥回 `***` |
+| `tcn_config_get` | `GET /config` | `key` 只回这一个键；`group` 只回一个分组的每个键（说明、取值范围、当前值，如 `policy`）；都不给回整份。密钥回 `***` |
+| `tcn_config_set` | `PATCH /config` | 单键 `key` + `value`，或多键 `set {键: 值}`（要么全生效要么一个都不改，由端点保证）。先按**编进二进制的注册表**逐个校验（键不在表里 → 列出可用键；类型 / 范围 / 选项不对 → 说清要什么），再打端点；回显网关保存后的值，密钥回 `***` |
 | `tcn_plugins` / `tcn_plugin_toggle` | `GET /plugins`、`PATCH /plugins/{name}` | 原样 |
 | `tcn_scripts` / `tcn_script_set` | `GET /scripts`、`PATCH /scripts/{name}`、`POST /scripts/{name}/reload` | `enabled` / `options` / `reload` 至少给一个 |
 | `tcn_records_search` | `GET /records/search` | `limit` 默认 20、上限 200 |
 | `tcn_translate` | `POST /translate` | **不带 `plugin`**：没归到适配器的请求按 `User-Agent` 归类，记录里 `client` 是 `tcn-mcp`（和 curl 分开计） |
 
-stdout 是协议通道，任何日志只能去 stderr。网关地址读 `TCN_GATEWAY_URL`（`BSC_GATEWAY_URL` 次之，默认 `http://127.0.0.1:18080`）。不鉴权：网关只监听回环，stdio 只有拉起它的进程能说话——与 HTTP 管理 API 同一信任边界。
+服务端说明（`instructions`）里写了 agent 的常用顺序和「快速配翻译策略」：`tcn_config_get {group: "policy"}` → `tcn_config_set {set: {…}}` → `tcn_translate` 验证。
+
+**运行方式（性能）**：服务在网关进程内，不起子进程、不多开端口；工具经回环调自己的管理端点，共用一个带 keep-alive 的 `reqwest::Client`（无会话模式下每个请求新建工具实例，客户端绝不跟着建）、回环不走代理；简单的一问一答用 JSON 应答不起 SSE（`json_response`）。实测 `tcn_status` 每次 p50 约 3 ms（debug 构建，`tests/mcp.rs` 打印基线）。
+
+**安全**：这个端口浏览器页面也够得着，所以按 MCP 规范做两道校验（rmcp 自带）：`Host` 只认回环（防 DNS 重绑定）；带 `Origin` 的请求只认本机源（`http://localhost:*`、`http://127.0.0.1:*`、`http://[::1]:*`）——MCP 客户端不发 `Origin`，浏览器才发。不鉴权：网关只监听回环，与 HTTP 管理 API 同一信任边界。
+
+stdio 形态：stdout 是协议通道，日志只能去 stderr；网关地址读 `TCN_GATEWAY_URL`（`BSC_GATEWAY_URL` 次之，默认 `http://127.0.0.1:18080`）。`/status` 的 `mcp` 给设置页显示：`url`、`tools`、`stdio`（当前可执行文件的绝对路径 + ` mcp`）。
 
 零污染：这些工具管的是配置、插件、脚本和记录；`tcn_translate` 是试译，结果只回给调用方，不进任何对话历史。
+
+### 1.7 本地网关检测（设置页「翻译引擎」用）
+
+- `GET /engines/discover`：并发探测已知的本地 OpenAI 兼容网关（`http.rs` 的 `LOCAL_GATEWAYS`：Ollama `http://127.0.0.1:11434/v1`、magpie `http://127.0.0.1:3425/v1`），各回 `up` / `error`（`not_running` / `needs_key` / `no_models` / `timeout`）、`ms`、`models`、选它时要填的 `api_key`。每个探测最多 2.5 s。
+- `GET /engines/models?url=&key=translator|fallback`：列一个 base_url 的模型（`GET {base}/models` 取 `data[].id`）。**只认回环地址**（不让网关替页面去探别的机器）；只有 `url` 和某一档配置的 `base_url` 是同一个地方时才带那一档的密钥——密钥不发给别处。
+
+### 1.8 tcn.app 的状态桥（「开机启动」）
+
+登录项只有 `tcn.app` 能改（`SMAppService` 要在 app 进程里调）。网关和 app 之间靠数据目录（配置文件旁边）里的两个文件说话，不开端口：
+
+- `app.json`：app 写。`gatewayPid` 是它带起来的网关——等于本进程，`/status` 的 `app.managed` 才是 `true`；`launchAtLogin` 是登录项的真实状态；`supported` 为 `false` 表示这台机器不支持。
+- `app.request`：`PATCH /app { "launchAtLogin": bool }` 写 `{ id, launchAtLogin }` 并回 202；app 在心跳（2 s）里读到就调 `SMAppService`、改写 `app.json`、删掉请求文件。页面轮询 `/status` 看状态翻过来。不是 app 带的网关 → 409。
 
 ## 2. 路由
 

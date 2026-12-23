@@ -12,13 +12,14 @@
   ▏ [译] 详情请参见 https://github.com/embaobao/aiThink2cn/pull/7 ，       ← omp(正文,链接可点)
 ```
 
-## 七个宿主,一个翻译网关
+## 八个宿主,一个翻译网关
 
-六个适配器目录覆盖七个宿主。它们都只向同一个翻译网关(`tcn-gateway`)要配置、调翻译接口。
+六个适配器目录覆盖八个宿主。它们都只向同一个翻译网关(`tcn-gateway`)要配置、调翻译接口。
 
 | 宿主 | 机制 | 运行时 | 适配器 |
 |---|---|---|---|
 | omp | 原生插件(`package.json` 的 `pi.extensions`,单文件 `index.ts`) | omp 内置 Bun | [`packages/omp-bilingual`](packages/omp-bilingual/README.md) |
+| pi | 同一份插件,`pi install ./packages/omp-bilingual`;回答后一张译文卡 | Node ≥22 | [`packages/omp-bilingual`](packages/omp-bilingual/README.md) |
 | Hermes Agent | 原生插件,回答后一张译文卡 | Python 3(标准库) | [`packages/hermes-bilingual`](packages/hermes-bilingual/README.md) |
 | Codex | `Stop` 钩子,回合结束后 `↳ Hook · 译文` | Python 3(标准库) | [`packages/codex-bilingual`](packages/codex-bilingual/README.md) |
 | Claude Code | 走宿主的插件机制,`Stop` 钩子把纯文本写 stdout | Python 3(标准库) | [`packages/claude-bilingual`](packages/claude-bilingual/README.md) |
@@ -157,21 +158,26 @@ WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy
 | 工具 | 做什么 |
 |---|---|
 | `tcn_status` | 版本、运行时长、插件计数、引擎链(每档配了什么模型、最近 100 条的 ok / 失败 / 中位耗时)、最近一条 |
-| `tcn_config_get` | 整份配置(密钥打码)+ 每个键的说明和取值范围;或只看一个键 |
-| `tcn_config_set` | 逐键改,立即生效并写回 `config.json5`。键不在注册表、类型不对会被拒并说清要什么;密钥可写不可读 |
+| `tcn_config_get` | 整份配置(密钥打码)+ 每个键的说明和取值范围;`key` 只看一个键;`group` 只看一个分组(`"policy"` 就是翻译策略),比整份短得多 |
+| `tcn_config_set` | 改配置,立即生效并写回 `config.json5`。单个键 `key` + `value`;多个键一次改 `set: { "policy.min_words": 3, "policy.min_chars": 8 }`,要么全生效要么一个都不改。键不在注册表、类型不对会被拒并说清要什么;密钥可写不可读 |
 | `tcn_plugins` / `tcn_plugin_toggle` | 列插件、启停 |
 | `tcn_scripts` / `tcn_script_set` | 列脚本、启停 / 改参数 / 重载 |
 | `tcn_records_search` | 在译过的原文 / 译文 / rid 里检索 |
 | `tcn_translate` | 试译一段,返回译文、哪档译的、耗时、每档的尝试——用来验证刚改的配置真的生效 |
 
+MCP 直接挂在网关上,是一个地址,和装在哪、源码在哪无关:
+
 ```bash
-# omp
-o2ctl mcp mount tcn -- /path/to/tcn-gateway mcp
-# Claude Code / Codex 等任何认 MCP 的客户端:命令就是这个,传输是 stdio
-tcn-gateway mcp
+pi mcp add tcn --url http://127.0.0.1:18080/mcp                  # pi
+claude mcp add --transport http tcn http://127.0.0.1:18080/mcp   # Claude Code
+o2ctl mcp mount tcn --url http://127.0.0.1:18080/mcp             # omp
 ```
 
-网关地址读 `TCN_GATEWAY_URL`(默认 `http://127.0.0.1:18080`);网关不在时每个工具返回明确的错误,不崩。用 `tcn.app` 的话二进制在 `tcn.app/Contents/MacOS/tcn-gateway`。它管的只是配置、插件、脚本和记录——**不碰任何发往模型的内容**。
+别的客户端填同一个地址(`{"type":"http","url":"http://127.0.0.1:18080/mcp"}`);设置页的「MCP 与应用」里每种客户端一行,复制就行。只会起子进程的客户端用 stdio 形态:`tcn-gateway mcp`(网关地址读 `TCN_GATEWAY_URL`,默认 `http://127.0.0.1:18080`)。
+
+它跑在网关进程里,不起子进程、不多开端口;工具经回环调用管理端点,每次约 3 ms。只认本机的 `Host` 和 `Origin`(防 DNS 重绑定、防网页驱动 agent 的工具)。它管的只是配置、插件、脚本和记录——**不碰任何发往模型的内容**。
+
+**翻译引擎不用手填**:设置页会检测本机的 Ollama 和 magpie,点一下把地址、密钥填进「自有模型」或「回退模型」,模型从下拉框里选(自动从网关的 `/models` 拉取;只认本机地址,远程的 API 自己填模型名)。
 
 ## 记录与检索
 

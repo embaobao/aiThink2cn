@@ -4,6 +4,27 @@
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-23
+
+### 新增
+
+- **MCP 变成一个地址**:网关自己挂 MCP(Streamable HTTP,`POST /mcp`),客户端不再需要知道网关装在哪——`pi mcp add tcn --url http://127.0.0.1:18080/mcp`、`claude mcp add --transport http tcn http://127.0.0.1:18080/mcp`、`o2ctl mcp mount tcn --url http://127.0.0.1:18080/mcp`。跑在网关进程里,不起子进程、不多开端口;工具经回环 keep-alive 调管理端点,实测每次约 3 ms。只认本机的 `Host` 和 `Origin`(防 DNS 重绑定、防网页驱动 agent 的工具)。stdio 形态 `tcn-gateway mcp` 保留给只会起子进程的客户端。
+- **agent 快速配翻译策略**:`tcn_config_get { group: "policy" }` 只回该改的几个键和当前值;`tcn_config_set { set: {键: 值, …} }` 一次改多个键(要么全生效要么一个都不改);服务端说明里写了顺序(看策略分组 → 批量改 → 试译验证)。
+- **设置页「MCP 与应用」**:MCP 状态(运行中、工具数)、地址,以及每种客户端一行接法(pi / Claude Code / omp / Cursor 等 / 只会起子进程的 stdio 命令——带当前可执行文件的绝对路径),一键复制。
+- **设置页「翻译引擎」不用手填**:自动检测本机的 Ollama 和 magpie,点「自有」或「回退」把地址、密钥、第一个模型填进那一档;模型从下拉框里选(自动从网关的 `/models` 拉取)。只认本机地址,密钥只在地址和配置里那一档完全一致时才发。新端点 `GET /engines/discover`、`GET /engines/models`。
+- **设置页「开机启动」**:登录项的真实状态,改了由 tcn.app 在心跳里应用(`PATCH /app` + `app.json` / `app.request` 两个文件的状态桥,不开端口)。菜单栏里的同一个开关还在。
+- **pi 插件**:`tcn-omp-bilingual` 同一份代码现在也是 pi 的插件,`pi install ./packages/omp-bilingual`。pi 没有流式渲染器,译文是回答结束后挂在下面的一张卡(正文 `▏ 译`、思考 `│ 译`),只进界面不进模型上下文。新清单 `plugins/pi`,`checks/pi-demo.sh` 是它的端到端检查。安装向导多一个宿主 `pi`。
+
+### 变更
+
+- **适配器包名统一成 `tcn-` + 目录名**:`tcn-omp-bilingual`(原 `bsc-omp-bilingual`)、`tcn-dsh-bilingual`(原 `bsc-dsh-bilingual`)、`tcn-orca-injector`(原 `orca-injector`);Claude 的插件和 marketplace 都叫 `tcn`(`claude plugin install tcn@tcn`,原 `bilingual-sidecar-claude@bilingual-sidecar`)。**从旧名升级要先把旧的卸掉**:`claude plugin uninstall bilingual-sidecar-claude@bilingual-sidecar && claude plugin marketplace remove bilingual-sidecar`、`dsh plugin --profile <p> remove bsc-dsh-bilingual`,然后重跑 `python3 scripts/install.py --yes …`。环境变量名没动(`BSC_*` 照旧可用),omp / pi 插件新增 `TCN_GATEWAY_URL` 优先。
+- `tcn_config_set` 的返回从 `{ key, value, engine_rebuilt }` 变为 `{ applied: {键: 值}, engine_rebuilt }`;`key` / `value` 现在可选(和 `set` 至少给一个)。
+- 出厂清单从七份变八份(加 `pi`),omp / pi 清单版本 0.3.0。
+
+### 文档
+
+- `docs/proposals/2026-12-23-cross-platform.md`:跨平台(Linux / Windows)的可行性与成本评估——网关、界面、MCP、全部适配器已经是跨平台的,只有 `tcn.app` 是 macOS 专属;建议先发「网关 + 插件」的无应用档(约 2 天),tray 应用另起一版用 Tauri 做(约 1 周)。
+
 ## [0.2.2] - 2026-12-23
 
 > 版本号说明:本次新增 MCP 服务器,按语义化本该是 0.3.0;但七份出厂清单写的是 `engine: "^0.2"`,0.x 阶段的 `^` 锁 minor,网关升到 0.3.0 会让用户已装的全部适配器变 incompatible。升 minor 之前要先把清单范围放宽并给用户一条迁移路径。
@@ -146,7 +167,8 @@
 - 统一日志:同构 JSON 行 + 请求 ID 贯穿宿主与内核;`./logs.sh tail | errors | omp | rid <id>`。
 - 零污染:译文只进界面,不进对话历史(端到端检查专门断言)。
 
-[Unreleased]: https://github.com/embaobao/aiThink2cn/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/embaobao/aiThink2cn/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.3
 [0.2.2]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.2
 [0.2.1]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.1
 [0.2.0]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.0

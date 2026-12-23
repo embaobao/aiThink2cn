@@ -1,4 +1,4 @@
-//! 仓库自带的七份插件清单(`plugins/<name>/tcn-plugin.json5`):出厂适配器靠它们登记进注册表。
+//! 仓库自带的八份插件清单(`plugins/<name>/tcn-plugin.json5`):出厂适配器靠它们登记进注册表。
 //! 这里对着仓库的真实目录扫一遍 —— 任何一份和网关版本 / 协议 / 适配器自己的版本号对不上都算红。
 
 use std::fs;
@@ -30,9 +30,10 @@ fn every_builtin_plugin_is_registered_and_ready() {
             "hermes",
             "omp",
             "orca",
+            "pi",
             "workbuddy"
         ],
-        "出厂七条线路一条不少,目录名就是插件名"
+        "出厂八条线路一条不少,目录名就是插件名"
     );
     let gateway = tcn_gateway::semver::parse(env!("CARGO_PKG_VERSION")).expect("gateway version");
     for p in reg.plugins() {
@@ -60,6 +61,8 @@ fn manifests_match_the_adapters_they_describe() {
             .as_str()
     };
     assert_eq!(mode("omp"), "stream");
+    // pi 和 omp 共用一份适配器,但 pi 里是每条消息结束后批量译(pi 没有流式渲染器可挂)
+    assert_eq!(mode("pi"), "batch");
     for name in ["codex", "claude", "hermes", "dsh"] {
         assert_eq!(mode(name), "batch", "{name}");
     }
@@ -88,6 +91,11 @@ fn manifests_match_the_adapters_they_describe() {
     assert_eq!(
         manifest_version("omp"),
         pkg_version("packages/omp-bilingual/package.json")
+    );
+    assert_eq!(
+        manifest_version("pi"),
+        pkg_version("packages/omp-bilingual/package.json"),
+        "pi 清单的版本跟着同一份适配器"
     );
     assert_eq!(
         manifest_version("dsh"),
