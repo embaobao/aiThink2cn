@@ -1,0 +1,21 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "tcn-demo": {
+      "baseUrl": "http://127.0.0.1:19097/v1",
+      "apiKey": "demo",
+      "api": "openai-completions",
+      "models": [
+        {
+          "id": "mock",
+          "name": "tcn Demo (mock)",
+          "reasoning": true,
+          "input": ["text"],
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+          "contextWindow": 200000,
+          "maxTokens": 4096
+        }
+      ]
+    }
+  }
+}

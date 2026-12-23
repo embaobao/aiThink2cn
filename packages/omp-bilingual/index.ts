@@ -1,24 +1,27 @@
 /**
- * tcn · omp 插件
+ * tcn · omp / pi 插件
  *
- * 在助手正文与思考块下方显示中文译文。纯显示:会话、/export、模型上下文都保持原文
- * (omp 对这两个渲染器的契约)。译文来自共享内核:POST {translateUrl} {text} → {zh, cached}。
+ * 在助手正文与思考块下方显示中文译文。纯显示:会话、/export、模型上下文都保持原文。
+ * 译文来自共享内核(POST /translate、/translate/batch)。一份代码两个宿主,按宿主的能力分支:
+ * - omp(有 registerAssistantTextRenderer):译文内联在每段正文 / 思考块下方,边流边译。
+ * - pi(1.11+):每条助手消息结束后批量译,把译文做成一张卡挂在消息下面(pi.appendEntry,只进界面)。
+ *   pi 的 Markdown transformer 按(文本,宽度)缓存渲染结果,流式结束后才回来的最后一段永远等不到重画,所以不走它。
  *
- * 安装(标准插件,link 形态,改源码即生效):omp install packages/omp-bilingual
- * 配置:只认翻译网关 —— 环境变量 BSC_GATEWAY_URL(默认 http://127.0.0.1:18080);
+ * 安装(link 形态,改源码即生效):omp install packages/omp-bilingual  /  pi install ./packages/omp-bilingual
+ * 配置:只认翻译网关 —— 环境变量 TCN_GATEWAY_URL(默认 http://127.0.0.1:18080;旧名 BSC_GATEWAY_URL 仍兼容);
  *       判定规则(段长 / 汉字 / 超时)启动时向网关 GET /config 取,本插件不再各自定义。
- *       正文渲染器开关是 omp 自己的设置项 extensionRenderers.assistantText(Tools → Extensions)。
- * 日志:走 omp 官方通道 pi.logger,消息统一带 "bsc." 前缀(落 ~/.omp/logs/omp.<日期>.<pid>.log)。
+ *       omp 的正文渲染器开关是它自己的设置项 extensionRenderers.assistantText(Tools → Extensions)。
+ * 日志:omp 走官方通道 pi.logger(落 ~/.omp/logs/);pi 没有这个通道,设了 TCN_DEBUG=1 才写到 stderr。
  */
-import { lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 
-/** 网关地址:适配器唯一需要从外部知道的东西(旧名 BSC_TRANSLATE_URL 仍兼容)。 */
-const GATEWAY_URL = (process.env.BSC_GATEWAY_URL ?? process.env.BSC_TRANSLATE_URL?.replace(/\/translate\/?$/, "") ?? "http://127.0.0.1:18080").replace(/\/$/, "");
+/** 网关地址:适配器唯一需要从外部知道的东西(TCN_GATEWAY_URL 优先;旧名 BSC_GATEWAY_URL / BSC_TRANSLATE_URL 仍兼容)。 */
+const GATEWAY_URL = (process.env.TCN_GATEWAY_URL ?? process.env.BSC_GATEWAY_URL ?? process.env.BSC_TRANSLATE_URL?.replace(/\/translate\/?$/, "") ?? "http://127.0.0.1:18080").replace(/\/$/, "");
 const TAIL_DEBOUNCE_MS = 1000; // 思考块没有「结束」信号:文本停稳这么久才译最后一段(omp 宿主特有)
-/** 请求 ID:每段原文一个,内核日志、omp 日志、失败原因靠它对上(前缀区分正文/思考)。 */
+/** 请求 ID:每段原文一个,内核日志、宿主日志、失败原因靠它对上。前缀 = 插件名,网关靠它归到 omp / pi 这条线路。 */
 let seq = 0;
-const rid = (kind: "text" | "think") => `omp-${kind}-${++seq}`;
+let host: "omp" | "pi" = "omp";
+const rid = (kind: "text" | "think") => `${host}-${kind}-${++seq}`;
 
 /** 来自网关 /config:翻译策略 + 显示效果。网关缺席时用这份保守默认值,插件照样能工作(内核侧的判定才是权威)。 */
 type Policy = { minChars: number; minWords: number; hanRun: number; wordRun: number; requestTimeoutMs: number };
@@ -113,6 +116,12 @@ const done = new Map<string, string>();
 const jobs = new Map<string, Promise<string | null>>();
 let ctx: { ui: { rerenderMessage: (timestamp: unknown) => void }; setTimeout: (fn: () => void, ms: number) => unknown } | null = null;
 let log: ExtensionAPI["logger"] | undefined; // session_start 之前就能用:扩展加载时就赋值
+/** pi 没有 pi.logger:设了 TCN_DEBUG=1 才把同样的事件写到 stderr(stderr 不进协议通道也不进界面)。 */
+const stderrLog: ExtensionAPI["logger"] = {
+	info: (msg: string, data?: object) => void console.error(JSON.stringify({ msg, ...data })),
+	warn: (msg: string, data?: object) => void console.error(JSON.stringify({ level: "warn", msg, ...data })),
+	error: (msg: string, data?: object) => void console.error(JSON.stringify({ level: "error", msg, ...data })),
+};
 /** 带上下文的日志:统一前缀 bsc.,请求 ID 放进结构化字段,便于在 omp 日志里过滤。 */
 const L = {
 	info: (id: string, msg: string, data?: object) => log?.info(`bsc.${msg}`, { rid: id, ...data }),
@@ -240,15 +249,113 @@ function wrap(line: string, width: number): string[] {
 	return rows;
 }
 
-export default function bscBilingual(pi: ExtensionAPI): void {
-	log = pi.logger;
-	// 正文渲染器默认关(Tools → Extensions → Extension Reply Renderers):用户没显式配过就在内存里打开,不落盘
-	const gate = lookup("extensionRenderers.assistantText");
-	const gateWasConfigured = gate?.isConfigured(pi.pi.settings) ?? true;
-	if (gate && !gateWasConfigured) gate.override(pi.pi.settings, true);
-	L.info("init", "loaded", { gateway: GATEWAY_URL, textRenderer: gateWasConfigured ? "user-setting" : "auto-enabled", logFile: pi.logger.currentLogFile?.() });
-	void refreshConfig("startup"); // 不 await:配置没到之前用默认值,到了再换
+/** pi 独有、omp 的类型里没有的几样。只声明用到的,够就好。 */
+type PiApi = {
+	on: (event: "message_end", handler: (event: { message?: AssistantLike }, ctx: { mode?: string }) => Promise<void>) => void;
+	registerEntryRenderer: (customType: string, renderer: (entry: { data?: unknown }, options: unknown, theme: { fg: (color: string, text: string) => string }) => { render: (width: number) => string[] }) => void;
+	appendEntry: (customType: string, data?: unknown) => void;
+};
+type AssistantLike = { role?: string; content?: Array<{ type?: string; text?: unknown; thinking?: unknown }> };
+/** 译文卡里的一项:一段正文或一段思考的译文。 */
+type CardItem = { kind: "text" | "think"; zh: string };
+const CARD = "tcn-translation";
 
+/** pi:每条助手消息结束后批量译,译文卡挂在消息下面(只进界面,不进模型上下文)。 */
+function piCard(pi: ExtensionAPI): void {
+	const p = pi as unknown as PiApi;
+	p.registerEntryRenderer(CARD, (entry, _options, theme) => ({
+		render: (width: number) =>
+			((entry.data as { items?: CardItem[] } | undefined)?.items ?? []).flatMap((it) => {
+				const mark = theme.fg("accent", it.kind === "think" ? "│ 译" : "▏ 译");
+				// 先按显示宽度折行再加标记:标记里可能有序列码,不能让折行去数它
+				const rows = wrap(it.zh.replace(/\n+/g, " "), Math.max(20, width - 5));
+				return rows.map((row, i) => (i === 0 ? `${mark} ${row}` : `    ${row}`));
+			}),
+	}));
+	// 处理器必须立刻返回:message_end 是在助手消息落盘之前派发的,在里面 await 翻译会让回答的落盘等上几秒,
+	// 卡片还会排到回答前面(实测:条目的父节点成了用户消息)。翻译放到后台,做完再挂。
+	p.on("message_end", (event, ctx) => void piTranslate(p, event, ctx));
+}
+
+/** pi:翻译一条已结束的助手消息,把译文卡挂在它下面。 */
+async function piTranslate(p: PiApi, event: { message?: AssistantLike }, ctx: { mode?: string } | undefined): Promise<void> {
+	{
+		if (display.mode === "off") return;
+		// 没有 TUI(print / json / rpc)就不挂卡;改不了原消息的显示,所以 pi 里只有双语这一种模式
+		if (ctx?.mode && ctx.mode !== "tui") return;
+		const msg = event.message;
+		if (!msg || msg.role !== "assistant") return;
+		const batch = `${host}-${++seq}`;
+		const plan: Array<{ kind: "text" | "think"; text: string; rid: string }> = [];
+		for (const block of msg.content ?? []) {
+			const isThink = block.type === "thinking";
+			if (block.type !== "text" && !isThink) continue;
+			if (isThink && !display.translateThinking) continue;
+			const src = String(isThink ? block.thinking : block.text ?? "");
+			for (const para of splitParas(src)) {
+				if ((para.code && !display.translateCode) || skip(para.text)) continue;
+				plan.push({ kind: isThink ? "think" : "text", text: para.text, rid: `${batch}.${plan.length + 1}` });
+			}
+		}
+		if (!plan.length) return;
+		const started = Date.now();
+		L.info(batch, "translate.batch", { items: plan.length, url: `${GATEWAY_URL}/translate/batch` });
+		let items: Array<{ zh?: unknown }> = [];
+		try {
+			const r = await fetch(`${GATEWAY_URL}/translate/batch`, {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ texts: plan.map((x) => x.text), rids: plan.map((x) => x.rid) }),
+				signal: AbortSignal.timeout(policy.requestTimeoutMs),
+			});
+			if (!r.ok) L.warn(batch, "translate.http_error", { status: r.status });
+			items = r.ok ? ((await r.json()) as { items?: Array<{ zh?: unknown }> }).items ?? [] : [];
+		} catch (e: unknown) {
+			L.error(batch, "translate.failed", { ms: Date.now() - started, error: String(e instanceof Error ? e.message : e) });
+			return;
+		}
+		const card: CardItem[] = [];
+		plan.forEach((x, i) => {
+			const zh = items[i]?.zh;
+			if (typeof zh !== "string" || !zh) {
+				L.warn(x.rid, "translate.empty", { kind: x.kind });
+				return;
+			}
+			L.info(x.rid, "translate.ok", { kind: x.kind, ms: Date.now() - started });
+			card.push({ kind: x.kind, zh: clip(linkify(zh).text) });
+		});
+		if (!card.length) return; // 一段都没译出来就不挂空卡
+		p.appendEntry(CARD, { items: card });
+		L.info(batch, "card.appended", { shown: card.length, of: plan.length, ms: Date.now() - started });
+	}
+}
+
+export default function bscBilingual(pi: ExtensionAPI): void {
+	// 宿主按能力认:有正文渲染器的是 omp,没有的是 pi
+	host = typeof pi.registerAssistantTextRenderer === "function" ? "omp" : "pi";
+	// omp 走官方日志通道;pi 没有就默认静默,TCN_DEBUG=1 才写 stderr
+	log = pi.logger ?? (process.env.TCN_DEBUG ? stderrLog : undefined);
+	if (host === "pi") {
+		L.info("init", "loaded", { host, gateway: GATEWAY_URL });
+		void refreshConfig("startup");
+		pi.on("turn_start", () => void refreshConfig("turn_start"));
+		piCard(pi);
+		return;
+	}
+	// 正文渲染器默认关(Tools → Extensions → Extension Reply Renderers):用户没显式配过就在内存里打开,不落盘。
+	// 这个模块是 omp 独有的,只能按需动态 import:pi 加载本插件时解析不到它。
+	void (async () => {
+		try {
+			const { lookup } = await import("@oh-my-pi/pi-coding-agent/config/registry");
+			const gate = lookup("extensionRenderers.assistantText");
+			const gateWasConfigured = gate?.isConfigured(pi.pi.settings) ?? true;
+			if (gate && !gateWasConfigured) gate.override(pi.pi.settings, true);
+			L.info("init", "loaded", { gateway: GATEWAY_URL, textRenderer: gateWasConfigured ? "user-setting" : "auto-enabled", logFile: pi.logger.currentLogFile?.() });
+		} catch (e) {
+			L.warn("init", "renderer_gate_failed", { error: String(e instanceof Error ? e.message : e) });
+		}
+	})();
+	void refreshConfig("startup"); // 不 await:配置没到之前用默认值,到了再换
 	pi.on("session_start", (_event, handlerCtx) => {
 		ctx = handlerCtx;
 		L.info("session", "session_start", { model: handlerCtx.model ? `${handlerCtx.model.provider}/${handlerCtx.model.id}` : undefined });

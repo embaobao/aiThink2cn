@@ -1,5 +1,5 @@
 {
-  "name": "bsc-dsh-bilingual",
+  "name": "tcn-dsh-bilingual",
   "version": "0.1.0",
   "private": true,
   "description": "tcn dsh-bilingual for DeepSeek Harness: Chinese translation cards under assistant replies (display only).",

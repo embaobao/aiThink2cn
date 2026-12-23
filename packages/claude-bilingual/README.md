@@ -4,7 +4,7 @@ tcn 的 Claude Code 插件:回答结束后,把最终回答译成中文,以一块
 
 插件只登记一个 `Stop` 钩子。Claude Code 自己的盘点(`claude plugin details`)把它标成 **harness-only — no model context cost**:译文只进界面,**不进模型上下文**。译文来自 tcn 的翻译网关(`tcn-gateway`,默认 `http://127.0.0.1:18080`)。钩子每回合新起一个进程,每次都向网关要配置,所以网关那边配置一变,下一回合就生效(在管理界面设置页改的立即生效;手改 `config.json5` 要重启网关)。
 
-插件名是 `bilingual-sidecar-claude` 而不是目录名 `claude-bilingual`:宿主校验器把 `claude-` 开头的名字判为 Anthropic 官方保留,第三方插件不能用。
+插件名是 `tcn` 而不是目录名 `claude-bilingual`:宿主校验器把 `claude-` 开头的名字判为 Anthropic 官方保留,第三方插件不能用。
 
 ## 安装
 
@@ -20,7 +20,7 @@ tcn 的 Claude Code 插件:回答结束后,把最终回答译成中文,以一块
 
 ```bash
 claude plugin marketplace add <仓库>/packages/claude-bilingual
-claude plugin install bilingual-sidecar-claude@bilingual-sidecar
+claude plugin install tcn@tcn
 ```
 
 按路径添加的 marketplace 是**原地读取**的:以后 `git pull` 更新了 `stop_hook.py`,不用重装。
@@ -34,8 +34,8 @@ claude --plugin-dir <仓库>/packages/claude-bilingual
 卸载:
 
 ```bash
-claude plugin uninstall bilingual-sidecar-claude@bilingual-sidecar
-claude plugin marketplace remove bilingual-sidecar
+claude plugin uninstall tcn@tcn
+claude plugin marketplace remove tcn
 ```
 
 ### 哪些验证过
@@ -43,8 +43,8 @@ claude plugin marketplace remove bilingual-sidecar
 在 Claude Code 2.1.348 上、隔离的配置目录里(不调用模型)验证过:
 
 - `claude plugin validate packages/claude-bilingual`:`Validation passed with warnings`(警告只有插件名那条,见上)。
-- 长期安装:`marketplace add` → `install` 成功;`claude plugin list` 显示 `✔ enabled`;`claude plugin details bilingual-sidecar-claude` 列出 `Hooks (1) Stop`。卸载的两条命令也跑通。
-- 会话加载:`claude --plugin-dir packages/claude-bilingual plugin list` 显示 `bilingual-sidecar-claude@inline ✔ loaded`。
+- 长期安装:`marketplace add` → `install` 成功;`claude plugin list` 显示 `✔ enabled`;`claude plugin details tcn` 列出 `Hooks (1) Stop`。卸载的两条命令也跑通。
+- 会话加载:`claude --plugin-dir packages/claude-bilingual plugin list` 显示 `tcn@inline ✔ loaded`。
 - 钩子本身的契约:`checks/claude-hook.py`(假网关,离线)。
 
 **没验证的**:真实会话里 `Stop` 事件触发钩子、译文显示在 transcript 里的实际观感——这要模型参与,端到端检查待补。

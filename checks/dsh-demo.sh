@@ -35,7 +35,7 @@ for _ in $(seq 1 30); do curl -sf -m 1 "http://127.0.0.1:$FAKE/v1/models" >/dev/
 check "假模型上游就绪" 'curl -sf -m 2 "http://127.0.0.1:'"$FAKE"'/v1/models" | grep -q mock'
 
 # 用户自己的 dsh profile:本检查全程只写隔离的 DSH_HOME。装没装过本插件不是这里的事 —— 装过的人(也就是真实用户)
-# 跑这条检查时,旧断言「profile 里没有 bsc-dsh-bilingual」恒失败。比的是本次运行前后这两个文件一字不差。
+# 跑这条检查时,旧断言「profile 里没有 tcn-dsh-bilingual」恒失败。比的是本次运行前后这两个文件一字不差。
 USER_PROFILE="$HOME/.dsh/profiles/web"
 profile_sum() { { cat "$USER_PROFILE/package.json" "$USER_PROFILE/cordis.patch.yml" 2>/dev/null || true; } | shasum; }
 USER_PROFILE_BEFORE="$(profile_sum)"
@@ -58,7 +58,7 @@ EOF
 fi
 # 幂等:profile 的 dependencies 里已经有本插件就不重装。用 jq 看 dependencies,不用 grep ——
 # grep 在"文件里提到名字但依赖为空"时也会通过(pnpm 失败后 package.json 可能被改了一半)。
-if ! jq -e '.dependencies["bsc-dsh-bilingual"]' "$H/profiles/demo/package.json" >/dev/null 2>&1; then
+if ! jq -e '.dependencies["tcn-dsh-bilingual"]' "$H/profiles/demo/package.json" >/dev/null 2>&1; then
   # 残留的 node_modules 可能是用另一个 pnpm store 装的,pnpm 会拒绝(ERR_PNPM_UNEXPECTED_STORE):删掉重装。
   # 这是隔离沙箱里的目录,不是用户的东西。
   # 不强删:挪到 .work 的垃圾堆里(万一判断错了还能找回来)
@@ -70,7 +70,7 @@ if ! jq -e '.dependencies["bsc-dsh-bilingual"]' "$H/profiles/demo/package.json" 
     exit 2
   fi
 fi
-check "插件已装进隔离 profile(link)" 'jq -e ".dependencies[\"bsc-dsh-bilingual\"]" "$H/profiles/demo/package.json" >/dev/null'
+check "插件已装进隔离 profile(link)" 'jq -e ".dependencies[\"tcn-dsh-bilingual\"]" "$H/profiles/demo/package.json" >/dev/null'
 cat > "$H/profiles/demo/cordis.patch.yml" <<EOF
 - id: ui-settings-general
   name: "@deepseek-ai/dsh-client-ui-settings-general"
@@ -83,7 +83,7 @@ cat > "$H/profiles/demo/cordis.patch.yml" <<EOF
     model: bsc-fake/model
 - insert:
     - id: bsc-bilingual
-      name: bsc-dsh-bilingual
+      name: tcn-dsh-bilingual
 EOF
 cat > "$OUT/overlay.yml" <<EOF
 - id: llm-pi-ai

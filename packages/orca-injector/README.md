@@ -1,4 +1,4 @@
-# orca-injector · CDP 注入器(Orca / WorkBuddy)
+# tcn-orca-injector · CDP 注入器(Orca / WorkBuddy)
 
 把中文译文直接显示在宿主自己的聊天界面里。`daemon.js` 逐个轮询各宿主的 CDP 端点,把页面脚本 `inject.js` 注入聊天页并保活;`inject.js` 按 daemon 下发的宿主名选 DOM 锚点,向翻译网关 `tcn-gateway`(默认 `http://127.0.0.1:18080`)要配置、调 `/translate`。翻译策略、显示设置和 daemon 自己的运行参数都不在这里配:全部由网关 `GET /config` 下发。
 

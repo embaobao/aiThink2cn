@@ -1,5 +1,5 @@
 {
-  "name": "bilingual-sidecar-claude",
+  "name": "tcn",
   "version": "0.1.0",
   "description": "tcn:回答结束后把 Claude 的最终回答译成中文,显示在该轮回复之后(Stop 钩子)",
   "author": {

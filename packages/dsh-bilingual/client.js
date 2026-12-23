@@ -71,7 +71,7 @@ U.DEFAULTS = {
 window.__BSC_DSH_TEST__ = U;
 
 window.__ModuleLoader__.load({
-  id: "bsc-dsh-bilingual",
+  id: "tcn-dsh-bilingual",
   factory(require) {
     const React = require("react");
     const h = React.createElement;

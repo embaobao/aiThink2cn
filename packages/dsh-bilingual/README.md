@@ -29,7 +29,7 @@ dsh plugin --profile <name> add /path/to/aiThink2cn/packages/dsh-bilingual
 #   (~/.dsh/profiles/<name>/cordis.patch.yml,追加在最外层数组的末尾)
 - insert:
     - id: bsc-bilingual
-      name: bsc-dsh-bilingual
+      name: tcn-dsh-bilingual
 
 # 3. 告诉插件网关在哪(浏览器里没有环境变量,地址由 dsh 进程带进页面)
 export BSC_GATEWAY_URL=http://127.0.0.1:18080   # 默认值就是它;网关换了端口才需要(旧名 BSC_TRANSLATE_URL 仍兼容)
@@ -38,7 +38,7 @@ dsh <name>
 
 也可以用安装向导:`python3 scripts/install.py dsh`(默认只打印计划,加 `--yes` 才动手)。
 
-卸载:从 profile 的 `cordis.patch.yml` 里删掉那条 `insert`,再 `dsh plugin --profile <name> remove bsc-dsh-bilingual`。
+卸载:从 profile 的 `cordis.patch.yml` 里删掉那条 `insert`,再 `dsh plugin --profile <name> remove tcn-dsh-bilingual`。
 
 ## 配置
 

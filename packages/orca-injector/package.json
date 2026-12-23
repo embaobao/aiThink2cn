@@ -1,5 +1,5 @@
 {
-  "name": "orca-injector",
+  "name": "tcn-orca-injector",
   "version": "0.1.0",
   "private": true,
   "description": "tcn orca-injector:通过 CDP 向 Orca / WorkBuddy 页面注入双语翻译 UI 并保活",

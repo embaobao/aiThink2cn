@@ -89,6 +89,17 @@ def omp(uninstall: bool) -> None:
     print("      之后直接运行 omp,不需要带参数。正文渲染器开关是 omp 的设置项 extensionRenderers.assistantText")
 
 
+def pi(uninstall: bool) -> None:
+    """pi 装的是同一份 omp-bilingual(pi-package 清单):回答后一张译文卡。登记在 ~/.pi/agent/settings.json 的 packages。"""
+    need("pi")
+    target = REPO / "packages" / "omp-bilingual"
+    if uninstall:
+        apply("pi remove omp-bilingual", lambda: sh(["pi", "remove", str(target)]))
+        return
+    apply(f"pi install {target.relative_to(REPO)}(登记到 ~/.pi/agent/settings.json 的 packages;本机路径,改源码即生效)", lambda: sh(["pi", "install", str(target)]))
+    print("      之后直接运行 pi。译文是每条回答下面的一张卡(只进界面,不进模型上下文)。")
+
+
 def hermes(uninstall: bool) -> None:
     need("hermes")
     src = REPO / "packages" / "hermes-bilingual"
@@ -154,10 +165,10 @@ def codex(uninstall: bool) -> None:
 def claude(uninstall: bool) -> None:
     need("claude")
     target = REPO / "packages" / "claude-bilingual"
-    pid = "bilingual-sidecar-claude@bilingual-sidecar"
+    pid = "tcn@tcn"
     if uninstall:
         apply(f"claude plugin uninstall {pid}", lambda: sh(["claude", "plugin", "uninstall", pid]))
-        apply("claude plugin marketplace remove bilingual-sidecar", lambda: sh(["claude", "plugin", "marketplace", "remove", "bilingual-sidecar"]))
+        apply("claude plugin marketplace remove tcn", lambda: sh(["claude", "plugin", "marketplace", "remove", "tcn"]))
         return
     apply(f"claude plugin marketplace add {target.relative_to(REPO)}(本地目录作为一个 marketplace)", lambda: sh(["claude", "plugin", "marketplace", "add", str(target)]))
     apply(f"claude plugin install {pid}", lambda: sh(["claude", "plugin", "install", pid]))
@@ -172,10 +183,10 @@ def dsh(uninstall: bool) -> None:
         raise Stop(f"{dsh_home}/profiles 下没有 profile。先用 dsh web 或 dsh tui 启动一次,它会生成 profile")
     name = os.environ.get("BSC_DSH_PROFILE") or ("web" if "web" in profiles else profiles[0])
     patch = dsh_home / "profiles" / name / "cordis.patch.yml"
-    insert = "- insert:\n    - id: bsc-bilingual\n      name: bsc-dsh-bilingual\n"
+    insert = "- insert:\n    - id: bsc-bilingual\n      name: tcn-dsh-bilingual\n"
     if uninstall:
-        apply(f"dsh plugin --profile {name} remove bsc-dsh-bilingual", lambda: sh(["dsh", "plugin", "--profile", name, "remove", "bsc-dsh-bilingual"]))
-        if patch.exists() and "bsc-dsh-bilingual" in patch.read_text(encoding="utf-8"):
+        apply(f"dsh plugin --profile {name} remove tcn-dsh-bilingual", lambda: sh(["dsh", "plugin", "--profile", name, "remove", "tcn-dsh-bilingual"]))
+        if patch.exists() and "tcn-dsh-bilingual" in patch.read_text(encoding="utf-8"):
 
             def strip() -> None:
                 backup(patch)
@@ -185,7 +196,7 @@ def dsh(uninstall: bool) -> None:
                     if skip:
                         skip -= 1
                         continue
-                    if l.strip() == "- insert:" and i + 2 < len(lines) and "bsc-dsh-bilingual" in lines[i + 2]:
+                    if l.strip() == "- insert:" and i + 2 < len(lines) and "tcn-dsh-bilingual" in lines[i + 2]:
                         skip = 2
                         continue
                     out.append(l)
@@ -197,7 +208,7 @@ def dsh(uninstall: bool) -> None:
 
     def activate() -> None:
         txt = patch.read_text(encoding="utf-8") if patch.exists() else ""
-        if "bsc-dsh-bilingual" in txt:
+        if "tcn-dsh-bilingual" in txt:
             print("      (已激活,不重复加)")
             return
         backup(patch)
@@ -213,7 +224,7 @@ def cdp_host(label: str, launch: str) -> None:
     print(f"      {launch}")
 
 
-HOSTS: dict[str, Callable[..., Any]] = {"omp": omp, "hermes": hermes, "codex": codex, "claude": claude, "dsh": dsh}
+HOSTS: dict[str, Callable[..., Any]] = {"omp": omp, "pi": pi, "hermes": hermes, "codex": codex, "claude": claude, "dsh": dsh}
 CDP_HOSTS = {"orca": ('open -a "Orca" --args --remote-debugging-port=9222',), "workbuddy": ("WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy",)}
 
 

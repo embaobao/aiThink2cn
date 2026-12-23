@@ -1,0 +1,3 @@
+// 出厂适配器 omp-bilingual 在 pi 里的登记清单(和 omp 共用一份代码)。name = 本目录名 = 适配器发出请求的 rid 前缀(pi-1.1 …):
+// 网关靠它把请求归到这条线路,关掉本插件时也按它拒绝。
+{ name: "pi", version: "0.3.0", host: "pi", engine: "^0.2", protocol: 1, translate: { mode: "batch" } }

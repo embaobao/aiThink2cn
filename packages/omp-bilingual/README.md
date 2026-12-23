@@ -1,4 +1,4 @@
-# bsc-omp-bilingual · omp 插件
+# tcn-omp-bilingual · omp 插件
 
 在 omp 的助手正文与思考块下方显示中文译文。**纯显示**:会话记录、`/export`、发给模型的上下文都保持原文——这是 omp 对这两个渲染器接口的契约。
 
@@ -17,13 +17,22 @@ omp install packages/omp-bilingual
 omp
 ```
 
+**pi** 装的是同一份代码(包清单本来就是 `pi-package`):
+
+```bash
+pi install ./packages/omp-bilingual   # 登记到 ~/.pi/agent/settings.json 的 packages;本机路径,改源码即生效
+pi
+```
+
+包名 `tcn-omp-bilingual`。两个宿主按能力分支,不用配置:omp 有流式渲染器,译文内联在每段下面;pi 没有,回答结束后挂一张译文卡。
+
 依赖 omp 的设置项 `extensionRenderers.assistantText`(正文渲染器)。你**没有显式配过**时,插件会在内存里把它打开(不落盘);你显式关过就以你为准(Tools → Extensions)。
 
 ## 配置
 
 | 要改什么 | 在哪里改 | 默认 |
 |---|---|---|
-| 网关地址 | 环境变量 `BSC_GATEWAY_URL`(旧名 `BSC_TRANSLATE_URL` 仍兼容) | `http://127.0.0.1:18080` |
+| 网关地址 | 环境变量 `TCN_GATEWAY_URL`(旧名 `BSC_GATEWAY_URL`、`BSC_TRANSLATE_URL` 仍兼容) | `http://127.0.0.1:18080` |
 | 显示模式 / 样式 / 是否译代码与思考 / 译文上限 | 仓库根 `config.json5` 的 `display` 段 | 见下表 |
 | 哪些链接可跳转 | 仓库根 `config.json5` 的 `links.providers` | 只有 `jump`(页面注入器用的);omp 的三项默认都没开 |
 | 该不该译的阈值 | 仓库根 `config.json5` 的 `policy` 段 | 见文件里的注释 |
@@ -45,6 +54,16 @@ omp
 | `translate_code` | `false` / `true` | 译代码块里独立的注释行(`#` / `//` / `--`);代码行与行尾注释逐字原样,没有注释的代码块不译。开启后代码块只显示一次(译文版) |
 | `translate_thinking` | `true` / `false` | 思考内容是否译(`│ 译 …`) |
 | `max_chars` | 数字 | 单条译文的显示上限,超出截断加 `…` |
+
+**pi 里的差别**(`translate: { mode: "batch" }`,清单在 `plugins/pi/`):
+
+| 配置项 | pi 里的效果 |
+|---|---|
+| `mode` | `"off"` 不译;其余都是双语——译文是回答下面的一张卡(正文 `▏ 译 …`、思考 `│ 译 …`),原消息不动。**`zh_only` 在 pi 里不生效**(改不了原消息的显示) |
+| `style` | 不区分,固定为上面那种卡片 |
+| `translate_code` / `translate_thinking` / `max_chars` / 快速跳转 | 与 omp 相同 |
+
+译文卡是 `pi.appendEntry` 的自定义条目:**只进界面,不进模型上下文**——发给模型的历史和落盘的会话里都没有译文(`checks/pi-demo.sh` 两头都断言)。为什么不在 pi 里边流边译:pi 的 Markdown transformer 按(文本,宽度)缓存渲染结果,流式结束后才回来的最后一段永远等不到重画。
 
 ### 快速跳转(来自 `config.json5` 的 `links.providers`)
 
@@ -82,3 +101,4 @@ rg 'bsc\.' ~/.omp/logs --glob 'omp.*.log'
 - `translate_code: true` 只译代码块里**独立**的注释行;行尾注释(`code()  # note`)算代码,不译。
 - 网关没在运行时插件不会报错,只是不显示译文(日志里一条 `config.load_failed`)。
 - omp 的渲染器接口以本机 omp 版本为准(开发时是 19.8)。
+- pi:译文卡在回答结束后 1–3 秒出现(批量译完才挂);pi 没有日志通道,设 `TCN_DEBUG=1` 才把事件写到 stderr。

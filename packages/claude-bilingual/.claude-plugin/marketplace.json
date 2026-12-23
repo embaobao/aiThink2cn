@@ -1,5 +1,5 @@
 {
-  "name": "bilingual-sidecar",
+  "name": "tcn",
   "owner": {
     "name": "embaobao",
     "url": "https://github.com/embaobao/aiThink2cn"
@@ -7,7 +7,7 @@
   "description": "tcn 的本地 marketplace:Claude Code 适配器",
   "plugins": [
     {
-      "name": "bilingual-sidecar-claude",
+      "name": "tcn",
       "source": "."
     }
   ]

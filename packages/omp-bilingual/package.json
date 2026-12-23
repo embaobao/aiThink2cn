@@ -1,6 +1,6 @@
 {
-  "name": "bsc-omp-bilingual",
-  "version": "0.2.0",
+  "name": "tcn-omp-bilingual",
+  "version": "0.3.0",
   "description": "tcn omp-bilingual: display-only Chinese translations under assistant text and thinking blocks in omp",
   "license": "MIT",
   "type": "module",
