@@ -364,6 +364,11 @@ h1.sec .sp { flex: 1; }
 .num.scr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 10px 16px 11px; }
 .num.scr .v { margin: 0; font-size: 18px; }
 .num.scr .lib { flex-basis: 100%; font: 11.5px var(--code); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 视图标题上方的一句说明:回答「为什么这里没有 X」这类问题,不抢标题 */
+.hint { margin: -2px 0 8px; font-size: 12px; color: var(--muted); }
+/* 概览的引擎链:复用 .pl 线路行;没配的档整行淡下去,全都没配时用警告色提醒 */
+.chain .pl.off .n { color: var(--muted); font-weight: 400; }
+.chain.none .pl .n { color: var(--amber); }
 /* 记录行:脚本请求的那一格(「脚本」+ 库的名字),状态格后面跟经过的脚本 */
 .rec .cl { display: flex; align-items: center; gap: 5px; }
 .rec .cl > i { font-style: normal; min-width: 0; overflow: hidden; text-overflow: ellipsis; }

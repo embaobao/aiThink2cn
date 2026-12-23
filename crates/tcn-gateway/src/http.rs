@@ -1375,6 +1375,17 @@ fn parse_limit(raw: Option<&str>, default: usize, max: usize) -> Result<usize, S
     }
 }
 
+/// 当前配置的引擎链(不含密钥):每档配了什么模型、在哪,没配的档 `configured: false`。
+/// 概览页把它和 `engines` 的统计并排画;MCP 的 `tcn_status` 也原样给 agent 看。
+fn chain_json(t: &crate::config::Translator) -> Value {
+    let configured = |base_url: &str| !base_url.trim().is_empty();
+    json!([
+        { "engine": "openai",   "configured": configured(&t.base_url),         "model": t.model,         "base_url": t.base_url },
+        { "engine": "fallback", "configured": configured(&t.fallback.base_url), "model": t.fallback.model, "base_url": t.fallback.base_url },
+        { "engine": "free",     "configured": t.free,                           "model": "",               "base_url": "" },
+    ])
+}
+
 /// 记录转 JSON。`client` / `scripts` 老记录没有,补上契约里的空值(`null` / `[]`),界面不用判字段在不在。
 fn record_json(r: &Record) -> Value {
     let mut v = serde_json::to_value(r).unwrap_or(Value::Null);
@@ -1568,6 +1579,8 @@ async fn status(State(state): State<AppState>) -> Response {
             let total = s.total;
             // 「脚本」类:同一个最近 100 条窗口里按客户端库记的请求
             let recent: Vec<Record> = r.recent(100).unwrap_or_default();
+            // 引擎链:同一个窗口里每一档的 ok / 失败 / 中位耗时
+            let engines = crate::records::engine_stats_of(&recent);
             let script_requests: Vec<Value> = crate::records::by_client_of(&recent)
                 .into_iter()
                 .map(|(name, requests)| json!({ "name": name, "requests": requests }))
@@ -1594,13 +1607,17 @@ async fn status(State(state): State<AppState>) -> Response {
                         "requests": script_requests.iter().map(|c| c["requests"].as_u64().unwrap_or(0)).sum::<u64>(),
                         "libraries": script_requests,
                     },
+                    "engines": engines,
+                    "chain": chain_json(&cfg.translator),
                 }),
                 last,
             )
         }
         None => (
             json!({ "total": 0, "translated": 0, "skipped": 0, "missed": 0, "cached": 0, "hit_rate": 0.0, "p50_ms": Value::Null, "p95_ms": Value::Null,
-                    "script_requests": { "requests": 0, "libraries": [] } }),
+                    "script_requests": { "requests": 0, "libraries": [] },
+                    "engines": crate::records::engine_stats_of(&[]),
+                    "chain": chain_json(&cfg.translator) }),
             Value::Null,
         ),
     };

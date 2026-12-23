@@ -139,7 +139,42 @@ async function loadStatus() {
   }
   // 读数卡:最近一条
   renderLast(s.last);
+  // 引擎链:配了什么模型 + 最近 100 条里每一档的表现。数据来自 /status,不用等 /config
+  renderEngineChain(ov.chain || [], ov.engines || []);
 }
+
+const TIER_NAMES = { openai: "自有模型", fallback: "回退模型", free: "免登录" };
+const hostOf = (url) => { try { return new URL(url).host; } catch { return url; } };
+
+function renderEngineChain(chain, engines) {
+  const box = $("#ov-chain");
+  box.replaceChildren();
+  const any = chain.some((t) => t.configured);
+  box.classList.toggle("none", chain.length > 0 && !any);
+  $("#ov-chain-sub").textContent = any ? "最近 100 条" : "没有可用的引擎";
+  for (const t of chain) {
+    const stat = engines.find((e) => e.engine === t.engine) || { ok: 0, failed: 0, p50_ms: null };
+    const name = TIER_NAMES[t.engine] || t.engine;
+    // 右侧:配了的档写「模型 @ 主机」,再跟统计;没配的只写「未配置」
+    const detail = !t.configured ? (t.engine === "free" ? "已关闭" : "未配置")
+      : [t.engine === "free" ? "Edge → Google" : `${t.model || "model"} @ ${hostOf(t.base_url)}`,
+         stat.ok + stat.failed > 0 ? `${stat.ok} ok · ${stat.failed} 失败` + (stat.p50_ms != null ? ` · ${fmtMs(stat.p50_ms)}` : "") : "还没有记录"].join("  ·  ");
+    box.append(el("div", { class: `pl ${t.configured ? "" : "off"}` },
+      el("span", { class: t.configured ? "st" : "st off" }),
+      el("span", { class: "n", text: name }),
+      el("span", { class: "m", text: detail })));
+  }
+}
+// 分组导航条:点文字是 label 的那个分组(设置页的分组按 registry 长出来,顺序固定)
+function showGroup(label) {
+  const a = $$("#g-nav a").find((x) => x.textContent === label);
+  if (a) a.click();
+}
+$("#ov-chain-set").addEventListener("click", async () => {
+  nav("settings");
+  await loadConfig();
+  showGroup("翻译引擎");
+});
 
 function renderLast(rec) {
   const live = $("#g-live");

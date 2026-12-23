@@ -102,11 +102,21 @@ async function main() {
     check("不兼容的插件说明了原因", /upgrade tcn/.test(await ev("document.querySelector('#p-lines .why')?.textContent || ''")));
     check("核心节点汇总", /2 ready/.test(await ev("document.querySelector('#p-core').textContent")));
     check("侧栏角标:插件 3", (await ev("document.querySelector('#b-plugins').textContent")) === "3");
+    // 引擎链:配置里只有免登录开着 → 自有 / 回退两行「未配置」且是 off,免登录一行有 ok 统计(首屏试译就是它译的)
+    const chainRows = await ev("[...document.querySelectorAll('#ov-chain .pl')].map(p=>({n:p.querySelector('.n').textContent, m:p.querySelector('.m').textContent, off:p.classList.contains('off'), dot:p.querySelector('.st').className}))");
+    check("引擎链:三档按序", chainRows.map((r) => r.n).join(",") === "自有模型,回退模型,免登录", JSON.stringify(chainRows.map((r) => r.n)));
+    check("引擎链:没配的档淡显 + 「未配置」", chainRows[0].off && chainRows[1].off && chainRows[0].m === "未配置" && chainRows[1].m === "未配置", JSON.stringify([chainRows[0], chainRows[1]]));
+    check("引擎链:免登录有 Edge → Google + ok 统计", !chainRows[2].off && /Edge → Google/.test(chainRows[2].m) && /[1-9]\d* ok · 0 失败/.test(chainRows[2].m), chainRows[2].m);
+    check("引擎链:状态点与配置一致", chainRows[0].dot === "st off" && chainRows[2].dot === "st", JSON.stringify(chainRows.map((r) => r.dot)));
+    check("引擎链:页面文本里没有密钥", !/api_key|sk-/.test(await ev("document.querySelector('#view-overview').textContent")));
+    const chainSub = await ev("document.querySelector('#ov-chain-sub').textContent");
+    check("引擎链副标题是统计窗口", chainSub === "最近 100 条", chainSub);
     let e0 = errsNow();
 
     console.log("== 插件页 ==");
     await click('.sidebar button.nav-s[data-view="plugins"]');
     check("视图切换", await ev("!document.querySelector('#view-plugins').hidden"));
+    check("插件页:一句说明「插件不单独配置」", /插件不单独配置/.test(await ev("document.querySelector('#view-plugins .hint')?.textContent || ''")) && /设置/.test(await ev("document.querySelector('#view-plugins .hint')?.textContent || ''")));
     const plReady = await waitFor("document.querySelectorAll('#pl-list .pl').length === 3 && [...document.querySelectorAll('#pl-list .pl .m')].some(m=>m.textContent.includes('protocol'))", 10000);
     const plText = await ev("[...document.querySelectorAll('#pl-list .pl')].map(p=>p.textContent).join(' ')");
     check("三个插件,每个带 host / 版本 / engine", !!plReady && plText.includes("codex") && plText.includes("protocol"), plText.slice(0, 120));
@@ -269,6 +279,12 @@ async function main() {
     const fieldCount = await ev("document.querySelectorAll('#g-body .field').length");
     check("每个配置项一个 field", fieldCount >= 30, `got ${fieldCount}`);
     check("分组导航", (await ev("document.querySelectorAll('.gnav a').length")) >= 5);
+    check("设置页:一句说明「对所有宿主生效」", /所有宿主生效/.test(await ev("document.querySelector('#view-settings .hint')?.textContent || ''")));
+    // 概览的「设置 →」要落到「翻译引擎」组:回概览点它,断言那个组是 on、且显示的是 translator 的键
+    await click('.sidebar button.nav-s[data-view="overview"]');
+    await click("#ov-chain-set");
+    const landed = await waitFor("!document.querySelector('#view-settings').hidden && document.querySelector('section.group.on')?.dataset.g === 'translator'", 8000);
+    check("概览「设置 →」跳到「翻译引擎」组", !!landed, String(await ev("document.querySelector('section.group.on')?.dataset.g")));
     check("控件类型齐全", ["toggle", "select", "number"].every((t) => t) && (await ev("document.querySelectorAll('#g-body .tgl').length")) >= 4 && (await ev("document.querySelectorAll('#g-body select').length")) >= 2 && (await ev("document.querySelectorAll('#g-body input[type=number]').length")) >= 8);
     check("密钥是密码框、值为空", (await ev("(() => { const i=[...document.querySelectorAll('#g-body input')].find(i=>i.type==='password'); return !!i && i.value==='' })()")));
     // 改一个布尔:translate_code

@@ -72,6 +72,8 @@
         <div class="num"><div class="k">P50 耗时</div><div class="v" id="n-p50">—</div><div class="spark" id="s-p50"></div></div>
       </div>
       <div class="num scr" id="ov-scripts" hidden><div class="k">脚本请求</div><div class="v" id="ov-scr-n">0</div><div class="lib" id="ov-scr-lib"></div></div>
+      <h1 class="sec">引擎链 <span class="mono" id="ov-chain-sub"></span><span class="sp"></span><button type="button" class="sc-link" id="ov-chain-set" title="翻译引擎的模型与地址在设置里改">设置 →</button></h1>
+      <div class="lines chain" id="ov-chain"></div>
     </div>
     <div>
       <h1>插件 <span class="mono" id="p-sub"></span><span id="p-sc"></span></h1>
@@ -83,6 +85,7 @@
 
 <!-- 插件:完整注册表 -->
 <main class="view" id="view-plugins" hidden>
+  <p class="hint">插件不单独配置：显示方式、翻译策略、链接跳转都在「设置」里，改了对所有宿主生效。</p>
   <h1>插件 <span class="mono" id="pl-sub"></span></h1>
   <div id="pl-list"></div>
   <h1 class="sec">脚本 <span class="pill" id="sc-count">0</span><span class="pill warn" id="sc-errors" hidden></span><span class="sp"></span><button type="button" class="text" id="sc-help-btn" aria-expanded="false" aria-controls="sc-help">怎么写脚本</button></h1>
@@ -140,6 +143,7 @@ export function onResponse(zh, ctx) {         // 译后：拿到译文之后（�
 
 <!-- 设置:按 registry 自动长出来 -->
 <main class="view" id="view-settings" hidden>
+  <p class="hint">这里的显示配置对 omp、Hermes、dsh 等所有宿主生效；每个宿主支持哪几项见它 README 的能力表。</p>
   <h1>设置 <span>改了即保存;带 <code>***</code> 的是密钥,不会显示</span><span class="save mono" id="save-msg"></span></h1>
   <div class="groups">
     <nav class="gnav" id="g-nav" aria-label="配置分组"></nav>

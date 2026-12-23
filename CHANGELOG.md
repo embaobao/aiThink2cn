@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-23
+
+### 新增
+
+- **概览页「引擎链」**:三个数下面多一块,三档各一行(自有模型 / 回退模型 / 免登录)——配了什么模型、在哪(只显示主机名),以及最近 100 条里这一档的 `ok · 失败 · 中位耗时`;没配的档淡显「未配置」,一档都没配时整块用警告色提示「没有可用的引擎」。右端「设置 →」直达「翻译引擎」组。数据来自 `GET /status` 新增的 `overview.chain`(当前配置,不含密钥)与 `overview.engines`(每档统计)。
+- **「插件」页与「设置」页各加一句说明**:插件不单独配置,显示 / 策略 / 链接跳转都在「设置」里改,对所有宿主生效——之前这两处没说,像是插件没有配置。
+
 ## [0.2.0] - 2026-12-22
 
 翻译网关从 Python 迁到 Rust:网关、翻译核心与管理界面合并成一个二进制 `tcn-gateway`(`crates/tcn-gateway`),Python 网关及其配置、检查、工具全部移除。宿主适配器不变,仍只通过 HTTP 调网关。
@@ -126,6 +133,7 @@
 - 统一日志:同构 JSON 行 + 请求 ID 贯穿宿主与内核;`./logs.sh tail | errors | omp | rid <id>`。
 - 零污染:译文只进界面,不进对话历史(端到端检查专门断言)。
 
-[Unreleased]: https://github.com/embaobao/aiThink2cn/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/embaobao/aiThink2cn/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.1
 [0.2.0]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.0
 [0.1.0]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.1.0

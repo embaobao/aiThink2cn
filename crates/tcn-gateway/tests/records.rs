@@ -496,3 +496,63 @@ fn p95_is_never_below_p50() {
     );
     assert_eq!(s2.p95_ms, 735);
 }
+
+#[test]
+fn engine_stats_count_each_tier_over_attempts() {
+    use tcn_gateway::records::{Outcome, engine_stats_of};
+    let a = |engine: &str, ms: u64, result: &str| Attempt {
+        engine: engine.into(),
+        ms,
+        result: result.into(),
+    };
+    // 降级链:自有模型超时 → 回退被守卫拒 → 免登录成功。每一档各计一次
+    let mut chain = rec("r1", "omp", "free");
+    chain.attempts = vec![
+        a("openai", 4000, "timeout"),
+        a("fallback", 300, "rejected:no_han"),
+        a("free", 2100, "ok"),
+    ];
+    // 命中缓存:没有 attempts,哪档都不计
+    let mut cached = rec("r2", "omp", "cache");
+    cached.cached = true;
+    // 自有模型直接成功(快)
+    let mut fast = rec("r3", "omp", "openai");
+    fast.attempts = vec![a("openai", 900, "ok")];
+    // 全败:免登录也错,照样计一次失败
+    let mut miss = rec("r4", "omp", "");
+    miss.outcome = Outcome::Miss("error:boom".into());
+    miss.attempts = vec![a("free", 1200, "error:boom")];
+
+    let s = engine_stats_of(&[chain.clone(), cached, fast, miss]);
+    let names: Vec<&str> = s.iter().map(|e| e.engine.as_str()).collect();
+    assert_eq!(names, ["openai", "fallback", "free"], "固定三档顺序");
+    assert_eq!(
+        (s[0].ok, s[0].failed, s[0].p50_ms),
+        (1, 1, Some(900)),
+        "中位耗时只算成功那几次"
+    );
+    assert_eq!(
+        (s[1].ok, s[1].failed, s[1].p50_ms),
+        (0, 1, None),
+        "没成功过就没有耗时"
+    );
+    assert_eq!((s[2].ok, s[2].failed, s[2].p50_ms), (1, 1, Some(2100)));
+
+    // 偶数个成功样本取中间两个的平均
+    let mut another = rec("r5", "omp", "free");
+    another.attempts = vec![a("free", 1100, "ok")];
+    assert_eq!(
+        engine_stats_of(&[chain, another])[2].p50_ms,
+        Some(1600),
+        "(2100 + 1100) / 2"
+    );
+
+    // 空窗口:三档都在,全零
+    let empty = engine_stats_of(&[]);
+    assert_eq!(empty.len(), 3);
+    assert!(
+        empty
+            .iter()
+            .all(|e| e.ok == 0 && e.failed == 0 && e.p50_ms.is_none())
+    );
+}

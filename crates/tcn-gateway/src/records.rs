@@ -131,6 +131,56 @@ pub struct Attempt {
     pub result: String,
 }
 
+/// 引擎链里一档在最近 N 条里的表现(`/status` 概览的「引擎链」用)。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineStat {
+    pub engine: String,
+    pub ok: usize,
+    /// 超时、上游错误、守卫拒绝合计。
+    pub failed: usize,
+    /// 成功那几次的中位耗时。没成功过为 None。
+    pub p50_ms: Option<u64>,
+}
+
+pub const ENGINE_TIERS: [&str; 3] = ["openai", "fallback", "free"];
+
+/// 按记录里的 `attempts` 聚合每一档:引擎链按序降级,一条记录里同一档最多出现一次,所以直接数。
+/// 固定三档顺序,没试过的档也列出(计数为 0),界面不用补行。命中缓存的记录没有 attempts,哪档都不计。
+pub fn engine_stats_of(recs: &[Record]) -> Vec<EngineStat> {
+    let mut out: Vec<EngineStat> = ENGINE_TIERS
+        .iter()
+        .map(|engine| EngineStat {
+            engine: (*engine).to_owned(),
+            ok: 0,
+            failed: 0,
+            p50_ms: None,
+        })
+        .collect();
+    let mut ok_ms: [Vec<u64>; 3] = Default::default();
+    for r in recs {
+        for a in &r.attempts {
+            let Some(i) = ENGINE_TIERS.iter().position(|t| *t == a.engine) else {
+                continue;
+            };
+            if a.result == "ok" {
+                out[i].ok += 1;
+                ok_ms[i].push(a.ms);
+            } else {
+                out[i].failed += 1;
+            }
+        }
+    }
+    for (i, m) in ok_ms.iter_mut().enumerate() {
+        m.sort_unstable();
+        out[i].p50_ms = match m.len() {
+            0 => None,
+            n if n % 2 == 0 => Some((m[n / 2 - 1] + m[n / 2]) / 2),
+            n => Some(m[n / 2]),
+        };
+    }
+    out
+}
+
 /// JSONL 记录器。写路径短、同步;锁只在单进程内串行化追加与轮转。
 pub struct Recorder {
     dir: PathBuf,
