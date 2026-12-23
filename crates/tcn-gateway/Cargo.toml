@@ -30,8 +30,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 fancy-regex = "0.21"
 json5 = "0.4"
 rquickjs = { version = "0.15", default-features = false, features = ["loader", "futures", "parallel"] }
+# MCP 服务器:`tcn-gateway mcp` 子命令(stdio)。只做管理 API 的薄封装,不加逻辑。
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io", "macros"] }
+schemars = "1"
 
 [dev-dependencies]
+# tests/mcp.rs:用 SDK 的 stdio client 真连 `tcn-gateway mcp`
+rmcp = { version = "3.17", default-features = false, features = ["client", "transport-child-process"] }
 http-body-util = "0.1"
 proptest = "1"
 tower = { version = "0.5", features = ["util"] }

@@ -10,6 +10,7 @@ pub mod guard;
 pub mod http;
 pub mod manifest;
 pub mod mask;
+pub mod mcp;
 pub mod plugins;
 pub mod policy;
 pub mod records;

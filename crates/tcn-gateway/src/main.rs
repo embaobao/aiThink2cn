@@ -32,8 +32,20 @@ async fn main() -> ExitCode {
         };
         return write_defaults_cli(Path::new(path));
     }
+    // MCP 服务器(stdio):agent 工具拉起它,它把管理 API 包成工具。stdout 是协议通道,不打印任何东西
+    if args.first().map(|a| a == "mcp").unwrap_or(false) {
+        return match tcn_gateway::mcp::run().await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("tcn-gateway mcp: {e}");
+                ExitCode::from(1)
+            }
+        };
+    }
     if let Some(unknown) = args.first() {
-        eprintln!("tcn-gateway: unknown argument {unknown:?}");
+        eprintln!(
+            "tcn-gateway: unknown argument {unknown:?}(可用:--check、--write-defaults <路径>、mcp)"
+        );
         return ExitCode::from(2);
     }
 

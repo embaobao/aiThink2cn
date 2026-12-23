@@ -150,6 +150,29 @@ WORKBUDDY_REMOTE_DEBUGGING_PORT=9333 open -a WorkBuddy
 - 两种情况适配器都不用重装:它们每次要用配置时带 `If-None-Match` 向 `GET /config` 要,`version`(配置内容哈希)变了才拿新值;页面注入 daemon 每 5 秒心跳比对一次,变了就重注入页面。
 - 非法的枚举值退回默认,语法错误时网关启动失败并报出行号;`--check` 把这两类问题都报出来。
 
+## 让 agent 管配置(MCP)
+
+网关自带一个 MCP 服务器,把管理 API 包成 9 个工具。挂进 omp / Claude Code / Codex 之后,直接对 agent 说「把翻译模型换成 deepseek,key 是…」「停掉 omp 插件」「看看最近哪档引擎在失败」,它就能做——不读 README、不改文件,每步都有返回值可核:
+
+| 工具 | 做什么 |
+|---|---|
+| `tcn_status` | 版本、运行时长、插件计数、引擎链(每档配了什么模型、最近 100 条的 ok / 失败 / 中位耗时)、最近一条 |
+| `tcn_config_get` | 整份配置(密钥打码)+ 每个键的说明和取值范围;或只看一个键 |
+| `tcn_config_set` | 逐键改,立即生效并写回 `config.json5`。键不在注册表、类型不对会被拒并说清要什么;密钥可写不可读 |
+| `tcn_plugins` / `tcn_plugin_toggle` | 列插件、启停 |
+| `tcn_scripts` / `tcn_script_set` | 列脚本、启停 / 改参数 / 重载 |
+| `tcn_records_search` | 在译过的原文 / 译文 / rid 里检索 |
+| `tcn_translate` | 试译一段,返回译文、哪档译的、耗时、每档的尝试——用来验证刚改的配置真的生效 |
+
+```bash
+# omp
+o2ctl mcp mount tcn -- /path/to/tcn-gateway mcp
+# Claude Code / Codex 等任何认 MCP 的客户端:命令就是这个,传输是 stdio
+tcn-gateway mcp
+```
+
+网关地址读 `TCN_GATEWAY_URL`(默认 `http://127.0.0.1:18080`);网关不在时每个工具返回明确的错误,不崩。用 `tcn.app` 的话二进制在 `tcn.app/Contents/MacOS/tcn-gateway`。它管的只是配置、插件、脚本和记录——**不碰任何发往模型的内容**。
+
 ## 记录与检索
 
 每次翻译(译出 / 跳过 / 失败)追加一条记录到 `records/records.jsonl`(`records.dir` 可配)。记录只存元数据:时间、`rid`、插件、引擎、耗时、是否命中缓存、每一档的结局、跳过原因。**原文与译文在缓存库**(`data/translate-cache.db`),记录用 `cache_key` 指过去;跳过 / 失败的条目额外留原文前 120 个字符。

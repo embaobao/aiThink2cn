@@ -147,6 +147,24 @@ POST /translate/batch
 
 `PATCH /config`，请求体 `{ "set": { "<键>": <值> } }`，键用短名（`policy.min_chars`）。按注册表校验每个值（类型、范围、选项；`file-only` 的键拒改并说明去哪改），不认识的键 → 400；然后按行改写文件、写前解析、写盘、重载。响应同 `GET /config`，带新的 `ETag`。
 
+### 1.6 MCP（agent 管配置）
+
+`tcn-gateway mcp` 是一个 stdio 传输的 MCP 服务器：不新开端口、不常驻，agent 工具拉起它，它退出即结束。**只是 §1.1 管理 API 的薄封装**——每个工具对应一个端点，管理逻辑都在端点里，MCP 层不加；网关不在时每个工具返回 `is_error` 带原因。
+
+| 工具 | 对应 | 封装层做的事 |
+|---|---|---|
+| `tcn_status` | `GET /status` | 原样 |
+| `tcn_config_get` | `GET /config` | 给 `key` 时只回这一个键：说明、类型、取值范围、当前值；密钥回 `***` |
+| `tcn_config_set` | `PATCH /config` | 先按**编进二进制的注册表**校验（键不在表里 → 列出可用键；类型 / 范围 / 选项不对 → 说清要什么），再打端点；回显网关保存后的值，密钥回 `***` |
+| `tcn_plugins` / `tcn_plugin_toggle` | `GET /plugins`、`PATCH /plugins/{name}` | 原样 |
+| `tcn_scripts` / `tcn_script_set` | `GET /scripts`、`PATCH /scripts/{name}`、`POST /scripts/{name}/reload` | `enabled` / `options` / `reload` 至少给一个 |
+| `tcn_records_search` | `GET /records/search` | `limit` 默认 20、上限 200 |
+| `tcn_translate` | `POST /translate` | **不带 `plugin`**：没归到适配器的请求按 `User-Agent` 归类，记录里 `client` 是 `tcn-mcp`（和 curl 分开计） |
+
+stdout 是协议通道，任何日志只能去 stderr。网关地址读 `TCN_GATEWAY_URL`（`BSC_GATEWAY_URL` 次之，默认 `http://127.0.0.1:18080`）。不鉴权：网关只监听回环，stdio 只有拉起它的进程能说话——与 HTTP 管理 API 同一信任边界。
+
+零污染：这些工具管的是配置、插件、脚本和记录；`tcn_translate` 是试译，结果只回给调用方，不进任何对话历史。
+
 ## 2. 路由
 
 每段原文走这条流水线（`router.rs` 的 `Router::translate`），任何一步拦下就返回 `null` + 原因。背压在它之前，由 HTTP 层的 `admit` 做：

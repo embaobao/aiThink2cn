@@ -886,8 +886,9 @@ pub fn script_name(path: &Path) -> Option<String> {
 
 // ===== C:User-Agent → 客户端库 =====
 
-/// magpie `internal/usage/usage.go` 的 `libraries` 表(契约列出的子集)。
-pub const LIBRARIES: [&str; 30] = [
+/// magpie `internal/usage/usage.go` 的 `libraries` 表(契约列出的子集),加自己的 `tcn-mcp`
+/// (MCP 服务器的试译;和 curl 分开计,排障时能分清是 agent 还是人)。
+pub const LIBRARIES: [&str; 31] = [
     "curl",
     "wget",
     "httpie",
@@ -918,6 +919,7 @@ pub const LIBRARIES: [&str; 30] = [
     "anthropic",
     "ai-sdk",
     "google-genai-sdk",
+    "tcn-mcp",
 ];
 
 /// 把 `User-Agent` 归到一个 HTTP 库 / 运行时 / SDK:取第一个产品名(同 magpie `AgentOf`),
@@ -1325,6 +1327,11 @@ mod tests {
         assert_eq!(client_of(Some("curl/8.4.0")), "curl");
         assert_eq!(client_of(Some("python-httpx/0.27")), "python-httpx");
         assert_eq!(client_of(Some("OpenAI/Python 1.2")), "openai");
+        assert_eq!(
+            client_of(Some("tcn-mcp")),
+            "tcn-mcp",
+            "MCP 服务器的试译单独计"
+        );
         assert_eq!(client_of(Some("Mozilla/5.0 (Macintosh)")), "other");
         assert_eq!(client_of(Some("")), "other");
         assert_eq!(client_of(None), "unknown");

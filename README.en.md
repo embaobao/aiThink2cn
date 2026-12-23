@@ -150,6 +150,29 @@ The explanation of every key lives in the registry, `crates/tcn-gateway/src/regi
 - In both cases the adapters need no reinstall: each time they need configuration they call `GET /config` with `If-None-Match` and only pick up the new value when `version` (the hash of the config content) changes; the page-injection daemon compares it on every 5-second heartbeat and re-injects the page when it changed.
 - An unknown enum value falls back to the default; a syntax error makes the gateway fail to start and reports the line number; `--check` reports both kinds of problem.
 
+## Let an agent manage the config (MCP)
+
+The gateway ships an MCP server that wraps the management API into 9 tools. Mount it into omp / Claude Code / Codex and tell the agent "switch the translation model to deepseek, key is …", "disable the omp plugin" or "which engine tier has been failing lately" — it does so without reading a README or editing files, and every step returns something verifiable:
+
+| Tool | What it does |
+|---|---|
+| `tcn_status` | Version, uptime, plugin counts, engine chain (which model each tier is configured with, ok / failed / median latency over the last 100), latest record |
+| `tcn_config_get` | The whole config (secrets masked) with every key's description and range; or a single key |
+| `tcn_config_set` | Set one key, takes effect immediately and is written back to `config.json5`. Unknown keys and wrong types are refused with what is expected; secrets are write-only |
+| `tcn_plugins` / `tcn_plugin_toggle` | List plugins, enable / disable |
+| `tcn_scripts` / `tcn_script_set` | List scripts, toggle / set options / reload |
+| `tcn_records_search` | Search translated source / target text / rids |
+| `tcn_translate` | Translate a sample; returns the translation, which tier did it, latency and every attempt — to verify a change actually took effect |
+
+```bash
+# omp
+o2ctl mcp mount tcn -- /path/to/tcn-gateway mcp
+# Claude Code / Codex or any MCP client: this is the command, transport is stdio
+tcn-gateway mcp
+```
+
+The gateway address comes from `TCN_GATEWAY_URL` (default `http://127.0.0.1:18080`); with the gateway down every tool returns a clear error instead of crashing. With `tcn.app` the binary is `tcn.app/Contents/MacOS/tcn-gateway`. It manages config, plugins, scripts and records only — **it never touches anything sent to a model**.
+
 ## Records and search
 
 Every translation (translated / skipped / failed) appends a record to `records/records.jsonl` (`records.dir` is configurable). Records hold metadata only: time, `rid`, plugin, engine, duration, cache hit, each tier's outcome, skip reason. **Source and translation live in the cache** (`data/translate-cache.db`); the record points at them with its `cache_key`. Skipped / failed entries additionally keep the first 120 characters of the source.
