@@ -8,10 +8,12 @@
 - skills/tcn/SKILL.md 的 frontmatter
 """
 
+import os
 import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DOCS = ["README.md", "README.en.md", "docs/install.md", "skills/tcn/SKILL.md", "docs/release.md"]
@@ -81,11 +83,19 @@ for key in ["policy.min_words", "policy.min_chars", "translator.base_url", "tran
     check(f"注册表有 {key}", f'"/{key.replace(".", "/")}"' in reg)
 
 # 8. 安装向导不带 --yes 是 dry-run:退出 0,覆盖 8 个宿主,且不以「完成」收尾
-r = subprocess.run([sys.executable, "scripts/install.py"], cwd=ROOT, capture_output=True, text=True, timeout=60)
-check("scripts/install.py 不带 --yes 退出 0", r.returncode == 0, r.stderr[-300:])
-seen = set(re.findall(r"\b(omp|pi|hermes|codex|claude|dsh|orca|workbuddy)\b", r.stdout))
-check(f"  计划覆盖 8 个宿主 (实际 {len(seen)})", len(seen) == 8, seen)
-check("  不以「完成」收尾", "完成" not in r.stdout.splitlines()[-1] if r.stdout.strip() else False, r.stdout[-120:])
+def dry_run(env: dict) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "scripts/install.py"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=60)
+
+
+FRESH = {**os.environ, "HOME": tempfile.mkdtemp(prefix="tcn-docs-"), "PATH": "/usr/bin:/bin"}  # 没装任何宿主、没有 ~/.dsh
+for label, env in (("本机", None), ("全新机器", FRESH)):
+    r = dry_run(env if env else {**os.environ})
+    check(f"scripts/install.py 不带 --yes 退出 0 · {label}", r.returncode == 0, r.stdout[-300:] or r.stderr[-300:])
+    seen = set(re.findall(r"\b(omp|pi|hermes|codex|claude|dsh|orca|workbuddy)\b", r.stdout))
+    check(f"  计划覆盖 8 个宿主 (实际 {len(seen)}) · {label}", len(seen) == 8, seen)
+    # dry-run 什么都没做:不能说「没装成」,也不能以「完成」收尾
+    check(f"  不说「没装成」、不以「完成」收尾 · {label}", "没装成" not in r.stdout and "完成:" not in r.stdout, r.stdout[-160:])
+    check(f"  明说还没动文件 · {label}", "还没动任何文件" in r.stdout, r.stdout[-120:])
 
 # 9. 两个 README 结构对称(二级标题一一对应),且都保持在门面的体量
 zh = re.findall(r"^## (.+)$", read("README.md"), re.M)

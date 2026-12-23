@@ -187,8 +187,12 @@ def dsh(uninstall: bool) -> None:
     dsh_home = Path(os.environ.get("DSH_HOME") or (HOME / ".dsh"))  # 与 dsh 自己一致:先认 DSH_HOME
     profiles = sorted(p.name for p in (dsh_home / "profiles").iterdir() if p.is_dir()) if (dsh_home / "profiles").is_dir() else []
     if not profiles:
-        raise Stop(f"{dsh_home}/profiles 下没有 profile。先用 dsh web 或 dsh tui 启动一次,它会生成 profile")
-    name = os.environ.get("BSC_DSH_PROFILE") or ("web" if "web" in profiles else profiles[0])
+        # dry-run 只打印计划:还没有 profile 不影响「打算做什么」,说明一句、按默认名 web 往下打印
+        if DRY:
+            print(f"    (本机 {dsh_home}/profiles 下还没有 profile:真装之前先运行一次 dsh web 或 dsh tui,它会生成;下面按 profile web 计划)")
+        else:
+            raise Stop(f"{dsh_home}/profiles 下没有 profile。先用 dsh web 或 dsh tui 启动一次,它会生成 profile")
+    name = os.environ.get("BSC_DSH_PROFILE") or ("web" if "web" in profiles or not profiles else profiles[0])
     patch = dsh_home / "profiles" / name / "cordis.patch.yml"
     insert = "- insert:\n    - id: bsc-bilingual\n      name: tcn-dsh-bilingual\n"
     if uninstall:
