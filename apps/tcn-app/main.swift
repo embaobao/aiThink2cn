@@ -216,9 +216,43 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         terminate(procs)
     }
 
+    // ---- 给网关看的状态(app.json) ----
+    var lastAppState: String?
+
+    /// 设置页的「MCP 与应用」靠它:`gatewayPid` 是本 app 带起来的那个网关,网关拿它和自己的 pid 对上才算「受管」;
+    /// `launchAtLogin` 是登录项的真实状态。内容没变就不写(每 2 秒刷一次)。
+    func writeAppStateIfChanged() {
+        let gwPid = gatewayRunning ? Int(gateway?.processIdentifier ?? 0) : 0
+        let state: [String: Any] = [
+            "pid": Int(ProcessInfo.processInfo.processIdentifier),
+            "gatewayPid": gwPid,
+            "launchAtLogin": SMAppService.mainApp.status == .enabled,
+            "supported": true,
+            "app": bundle.infoDictionary?["CFBundleShortVersionString"] as? String ?? "",
+            "bundle": bundle.bundlePath,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8), text != lastAppState else { return }
+        do {
+            try data.write(to: home.appendingPathComponent("app.json"), options: .atomic)
+            lastAppState = text
+        } catch { logEvent("error app_state \(error)") }
+    }
+
     // ---- 健康探测与状态 ----
 
+    // 设置页的「开机启动」:网关写 app.request(见 http.rs 的 app_patch),这里应用掉 —— 只有本进程能调 SMAppService
+    func applyAppRequest() {
+        let url = home.appendingPathComponent("app.request")
+        guard let data = try? Data(contentsOf: url),
+              let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        defer { try? fm.removeItem(at: url); writeAppStateIfChanged() }
+        guard let want = req["launchAtLogin"] as? Bool else { logEvent("app.request.ignored \(req)"); return }
+        setLoginItem(want, from: "settings")
+    }
+
     func tick() {
+        applyAppRequest()
         var req = URLRequest(url: gatewayURL.appendingPathComponent("healthz"))
         req.timeoutInterval = 1
         URLSession.shared.dataTask(with: req) { _, resp, _ in
@@ -236,6 +270,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         restartItem.title = gatewayRunning ? "重启网关" : "启动网关"
         restartItem.isEnabled = gatewayRunning || !healthy
         loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        writeAppStateIfChanged()
         if healthy && needsReload {
             needsReload = false
             web?.load(URLRequest(url: gatewayURL.appendingPathComponent("ui")))
@@ -331,20 +366,24 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc func openLogs() { NSWorkspace.shared.activateFileViewerSelecting([home.appendingPathComponent("logs")]) }
     @objc func openHome() { NSWorkspace.shared.open(home) }
 
-    @objc func toggleLoginItem() {
+    @objc func toggleLoginItem() { setLoginItem(SMAppService.mainApp.status != .enabled, from: "menu") }
+
+    /// 登录项的真身:菜单里的开关和设置页的开关都走这里。
+    func setLoginItem(_ on: Bool, from source: String) {
         let service = SMAppService.mainApp
         do {
-            if service.status == .enabled {
-                try service.unregister()
-                logEvent("login_item.disabled")
-            } else {
+            if on {
                 try service.register()
-                logEvent("login_item.enabled")
+                logEvent("login_item.enabled from=\(source)")
+            } else {
+                try service.unregister()
+                logEvent("login_item.disabled from=\(source)")
             }
         } catch {
-            logEvent("error login_item \(error)")
+            logEvent("error login_item from=\(source) \(error)")
             alert("设置登录项失败:\(error)")
         }
+        writeAppStateIfChanged()
         if service.status == .requiresApproval {
             SMAppService.openSystemSettingsLoginItems()
             alert("需要在「系统设置 › 通用 › 登录项与扩展」里允许 tcn,登录时才会自动启动。")

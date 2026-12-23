@@ -141,6 +141,10 @@ async function loadStatus() {
   renderLast(s.last);
   // 引擎链:配了什么模型 + 最近 100 条里每一档的表现。数据来自 /status,不用等 /config
   renderEngineChain(ov.chain || [], ov.engines || []);
+  // 设置页的「MCP 与应用」分区也看 /status:开机启动的状态由 app 改,要跟着变
+  renderAppSection();
+  const ms = $("#mcp-status");
+  if (ms && s.mcp) ms.textContent = `运行中 · ${s.mcp.tools} 个工具`;
 }
 
 const TIER_NAMES = { openai: "自有模型", fallback: "回退模型", free: "免登录" };
@@ -512,13 +516,207 @@ function renderSettings() {
   let first = true;
   for (const [gid, glabel] of groups) {
     const a = el("a", { text: glabel, class: first ? "on" : "" });
-    a.addEventListener("click", () => { $$(".gnav a").forEach((x) => x.classList.remove("on")); a.classList.add("on"); $$("section.group", body).forEach((s) => s.classList.toggle("on", s.dataset.g === gid)); });
+    a.addEventListener("click", () => { $$(".gnav a").forEach((x) => x.classList.remove("on")); a.classList.add("on"); $$("section.group", body).forEach((s) => s.classList.toggle("on", s.dataset.label === glabel)); });
     navBox.append(a);
-    const sec = el("section", { class: `group ${first ? "on" : ""}`, "data-g": gid });
+    const sec = el("section", { class: `group ${first ? "on" : ""}`, "data-g": gid, "data-label": glabel });
+    // 翻译引擎:字段前面放本地网关的检测(Ollama / magpie),点一下填地址和密钥,模型在下面的下拉里选
+    if (gid === "translator") sec.append(localGatewayPicker());
     for (const entry of byGroup[gid] || []) sec.append(field(entry));
     body.append(sec);
     first = false;
   }
+  // 注册表之外的两样:MCP 服务(地址 + 各客户端的接法)和开机启动
+  navBox.append(groupNav("MCP 与应用"));
+  body.append(mcpAndAppSection());
+  renderAppSection();
+}
+
+// 分组导航里的一项;点了只显示它那一组
+function groupNav(label) {
+  const a = el("a", { text: label });
+  a.addEventListener("click", () => { $$(".gnav a").forEach((x) => x.classList.remove("on")); a.classList.add("on"); $$("section.group", $("#g-body")).forEach((s) => s.classList.toggle("on", s.dataset.label === label)); });
+  return a;
+}
+
+// ── 本地网关(设置 › 翻译引擎) ──────────────────────
+
+let gwBusy = false;
+function localGatewayPicker() {
+  const box = el("div", { class: "field" },
+    el("div", { class: "t" }, el("label", { text: "本地网关" }),
+      el("small", { text: "自动检测本机的 Ollama 和 magpie。点「自有」或「回退」把地址(和密钥)填进那一档,模型从下面的下拉框里选。" })),
+    el("div", { class: "c gw-chips", id: "gw-chips" }, el("span", { class: "models-note", text: "检测中…" })),
+  );
+  void discoverGateways();
+  return box;
+}
+
+async function discoverGateways() {
+  let found;
+  try { found = (await api("/engines/discover")).local || []; }
+  catch (e) {
+    // 调用它的时候这块还没挂到页面上,所以要等请求回来再找
+    $("#gw-chips")?.replaceChildren(el("span", { class: "models-note", text: `检测失败:${e.message}` }));
+    return;
+  }
+  const box = $("#gw-chips");
+  if (!box) return; // 用户已经离开设置页
+  box.replaceChildren(...found.map((g) => {
+    const chip = el("span", { class: `chip ${g.up ? "" : "off"}`, title: g.up ? `${g.base_url} · ${g.models.length} 个模型 · ${g.ms} ms` : `${g.base_url} · 没在运行` },
+      el("i", { class: g.up ? "st" : "st off" }),
+      el("b", { text: g.name }),
+      g.up ? el("em", { text: `${g.models.length} 个模型` }) : el("em", { text: "没检测到" }));
+    // 填进哪一档:自有模型 / 回退模型。地址、密钥(要的话)、第一个模型一起写,写完就能用;模型再从下拉里换
+    for (const [tier, label] of [["translator", "自有"], ["fallback", "回退"]]) {
+      const b = el("button", { type: "button", class: "sc-link", text: label, title: `把 ${g.name} 设为${label === "自有" ? "自有模型" : "回退模型"}`, disabled: !g.up || gwBusy });
+      b.addEventListener("click", () => applyGateway(g, tier));
+      chip.append(b);
+    }
+    return chip;
+  }));
+}
+
+async function applyGateway(g, tier) {
+  const prefix = tier === "fallback" ? "translator.fallback" : "translator";
+  gwBusy = true;
+  try {
+    const d = await api("/config", { method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ set: { [`${prefix}.base_url`]: g.base_url, [`${prefix}.api_key`]: g.api_key ?? "", [`${prefix}.model`]: g.models[0] ?? "" } }) });
+    state.config = d.config;
+    flash(`已把 ${g.name} 填进${tier === "fallback" ? "回退模型" : "自有模型"},模型可以在下面换`);
+  } catch (e) { flash(`没填上:${e.message}`, true); }
+  gwBusy = false;
+  modelCache.delete(tier === "fallback" ? "fallback" : "translator");
+  renderSettings();
+  await refreshAll(false);
+}
+
+// ── 模型下拉:填了本机网关的地址,就从它的 /models 拉模型名 ──────────
+
+const isLocalUrl = (url) => { try { const h = new URL(url).hostname.replace(/^\[|\]$/g, ""); return h === "localhost" || h === "::1" || /^127\./.test(h); } catch { return false; } };
+
+/** `tier` → { base_url, models }。地址变了就重新拉;没变用缓存(设置页每 5 秒会重画)。 */
+const modelCache = new Map();
+
+/** 给「模型名」这个输入框加下拉和刷新按钮。只认本机地址:远程的 API 自己填模型名。 */
+function enhanceModelField(node, tier) {
+  const c = node.querySelector(".c");
+  const inp = c.querySelector("input");
+  const listId = `dl-models-${tier}`;
+  inp.setAttribute("list", listId);
+  const dl = el("datalist", { id: listId });
+  const note = el("span", { class: "models-note" });
+  const btn = el("button", { type: "button", class: "sc-link", text: "↻ 拉模型", title: "从这一档的网关地址拉模型列表(只认本机地址)" });
+  btn.addEventListener("click", () => { modelCache.delete(tier); void loadModels(tier, c, dl, note, btn); });
+  c.append(dl, note, btn);
+  void loadModels(tier, c, dl, note, btn);
+}
+
+function tierBaseUrl(tier) {
+  const t = state.config?.translator || {};
+  return String(tier === "fallback" ? t.fallback?.base_url : t.base_url ?? "").trim();
+}
+
+async function loadModels(tier, c, dl, note, btn) {
+  const url = tierBaseUrl(tier);
+  const render = (r) => {
+    if (!c.isConnected) return;
+    dl.replaceChildren(...(r.models || []).map((m) => el("option", { value: m })));
+    note.textContent = r.error === "not_running" ? "网关没在运行" : r.error === "needs_key" ? "要先填密钥" : r.error === "no_models" ? "网关没给出模型" : r.error && r.error !== "not_local" ? String(r.error) : `${(r.models || []).length} 个模型`;
+    note.title = r.error === "not_local" ? "只认本机地址;远程的 API 直接填模型名" : "";
+  };
+  if (!url) { render({ models: [] }); note.textContent = ""; return; }
+  // 和网关同一规则:只拉本机地址,远程的 API 自己填模型名
+  if (!isLocalUrl(url)) { render({ models: [], error: "not_local" }); return; }
+  const hit = modelCache.get(tier);
+  if (hit && hit.url === url) { render(hit); return; }
+  btn.disabled = true;
+  try {
+    const r = await api(`/engines/models?url=${encodeURIComponent(url)}&key=${tier}`);
+    if (!c.isConnected) return;
+    modelCache.set(tier, { url, models: r.models, error: r.error });
+    render(r);
+  } catch (e) {
+    render({ models: [], error: e.message });
+  }
+  btn.disabled = false;
+}
+
+// ── MCP 与应用(注册表之外的分区) ──────────────────
+
+function mcpAndAppSection() {
+  const sec = el("section", { class: "group", "data-label": "MCP 与应用" });
+  // 开机启动
+  const launch = el("input", { type: "checkbox", "aria-label": "开机启动", disabled: true });
+  launch.id = "app-launch";
+  launch.addEventListener("change", () => setLaunchAtLogin(launch.checked));
+  sec.append(el("div", { class: "field" },
+    el("div", { class: "t" }, el("label", { text: "开机启动" }), el("small", { id: "app-hint", text: "" })),
+    el("div", { class: "c" }, el("label", { class: "tgl", title: "登录时自动启动 tcn.app" }, launch, el("i"))),
+  ));
+  // MCP:地址 + 各客户端一行接法,agent 用它管配置
+  const m = state.status?.mcp || {};
+  const url = m.url || "";
+  const exe = String(m.stdio || "").replace(/ mcp$/, "");
+  const rows = [
+    ["pi", `pi mcp add tcn --url ${url}`],
+    ["Claude Code", `claude mcp add --transport http tcn ${url}`],
+    ["omp", `o2ctl mcp mount tcn --url ${url}`],
+    ["Cursor 等", `{"mcpServers":{"tcn":{"type":"http","url":"${url}"}}}`],
+    ["只会起子进程的", `{"mcpServers":{"tcn":{"command":"${exe}","args":["mcp"]}}}`],
+  ];
+  sec.append(el("div", { class: "field stack" },
+    el("div", { class: "t" }, el("label", { text: "MCP 服务" }),
+      el("small", { id: "mcp-status", text: m.tools ? `运行中 · ${m.tools} 个工具` : "读取中…" }),
+      el("code", { text: "让 agent 直接管配置:看状态、读写配置、开关插件和脚本、试译。挑你用的客户端,复制那一行。" })),
+    el("div", { class: "c mcp-rows", id: "mcp-rows" },
+      el("div", { class: "mcp-row" }, el("span", { text: "地址" }), el("code", { class: "mono", text: url }),
+        copyButton(url)),
+      ...rows.map(([who, cmd]) => el("div", { class: "mcp-row" }, el("span", { text: who }), el("code", { class: "mono", text: cmd, title: cmd }), copyButton(cmd))),
+    ),
+  ));
+  return sec;
+}
+
+function copyButton(text) {
+  const b = el("button", { type: "button", class: "sc-link", text: "复制", title: "复制这一行" });
+  b.addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(text); flash("已复制"); }
+    catch { flash("复制失败:手动选中复制", true); }
+  });
+  return b;
+}
+
+let appBusy = false;
+/** 开机启动开关的状态来自 /status 的 app:受管(app 带的网关)才能改。 */
+function renderAppSection() {
+  const box = $("#app-launch");
+  if (!box || appBusy) return;
+  const app = state.status?.app || { managed: false, launchAtLogin: null };
+  box.disabled = !app.managed || app.supported === false;
+  box.checked = app.launchAtLogin === true;
+  $("#app-hint").textContent = !app.managed
+    ? "这个网关不是 tcn.app 带起来的。打开 tcn.app 后可以在这里设;菜单栏图标里也有同一个开关。"
+    : app.supported === false ? "这台机器的系统版本不支持登录项。" : "登录时自动启动 tcn.app(只在菜单栏出图标,不出窗口)。";
+}
+
+async function setLaunchAtLogin(want) {
+  appBusy = true;
+  $("#app-launch").disabled = true;
+  try {
+    await api("/app", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ launchAtLogin: want }) });
+    // 202 只是排上了:app 在心跳里应用,最多等 8 秒看状态翻过来
+    let ok = false;
+    for (let i = 0; i < 40 && !ok; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      const st = await api("/status");
+      ok = st.app?.launchAtLogin === want;
+    }
+    flash(ok ? (want ? "开机启动已开" : "开机启动已关") : "还没生效,稍后刷新看看", !ok);
+  } catch (e) { flash(`没改成:${e.message}`, true); }
+  appBusy = false;
+  await loadStatus();
+  renderAppSection();
 }
 
 function field(entry) {
@@ -565,10 +763,14 @@ function field(entry) {
     inp.addEventListener("change", () => { if (inp.value !== (cur ?? "")) set(inp.value); });
     c.append(inp);
   }
-  return el("div", { class: "field" },
+  const node = el("div", { class: "field" },
     el("div", { class: "t" }, el("label", { text: entry.label }), el("small", { text: entry.help }), el("code", { text: entry.key })),
     c,
   );
+  // 模型名:填了本机网关的地址就能下拉选
+  if (entry.key === "translator.model") enhanceModelField(node, "translator");
+  if (entry.key === "translator.fallback.model") enhanceModelField(node, "fallback");
+  return node;
 }
 
 let sTimer;

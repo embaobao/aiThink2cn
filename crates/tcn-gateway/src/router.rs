@@ -448,7 +448,7 @@ pub fn check_plugin(name: &str) -> Result<(), String> {
     }
 }
 
-/// 请求的插件归因。`plugin` 是可选的:协议 1 的七个宿主插件都不发它,只发 `rid`,
+/// 请求的插件归因。`plugin` 是可选的:协议 1 的八个宿主插件都不发它,只发 `rid`,
 /// 而 `rid` 的前缀就是自己的名字(`omp-text-3`、`hermes-text-1.2`)。
 ///
 /// 显式给了就用它(不合法整个拒掉,不清洗);没给就从 `rid` 推断,但只认 `is_known`

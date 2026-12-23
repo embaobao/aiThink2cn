@@ -288,9 +288,9 @@ async function main() {
     check("控件类型齐全", ["toggle", "select", "number"].every((t) => t) && (await ev("document.querySelectorAll('#g-body .tgl').length")) >= 4 && (await ev("document.querySelectorAll('#g-body select').length")) >= 2 && (await ev("document.querySelectorAll('#g-body input[type=number]').length")) >= 8);
     check("密钥是密码框、值为空", (await ev("(() => { const i=[...document.querySelectorAll('#g-body input')].find(i=>i.type==='password'); return !!i && i.value==='' })()")));
     // 改一个布尔:translate_code
-    const hasToggle = await ev("(() => { const f=[...document.querySelectorAll('#g-body .field')].find(f=>f.querySelector('code').textContent==='display.translate_code'); return !!f && !!f.querySelector('.tgl input'); })()");
+    const hasToggle = await ev("(() => { const f=[...document.querySelectorAll('#g-body .field')].find(f=>f.querySelector('code')?.textContent==='display.translate_code'); return !!f && !!f.querySelector('.tgl input'); })()");
     check("translate_code 是一个开关", !!hasToggle);
-    await ev("(() => { const f=[...document.querySelectorAll('#g-body .field')].find(f=>f.querySelector('code').textContent==='display.translate_code'); f.querySelector('.tgl input').click(); })()");
+    await ev("(() => { const f=[...document.querySelectorAll('#g-body .field')].find(f=>f.querySelector('code')?.textContent==='display.translate_code'); f.querySelector('.tgl input').click(); })()");
     // 保存是异步的:等到出现任何明确的反馈(「已保存」或「没保存:…」)为止
     const gotFeedback = await waitFor("/已保存|没保存/.test(document.querySelector('#save-msg').textContent)", 8000);
     const feedback = gotFeedback ? await ev("document.querySelector('#save-msg').textContent") : "(没有反馈)";
@@ -300,9 +300,56 @@ async function main() {
     check("原有注释没丢", cfgText.includes("// e2e"));
     check("改完 /config 的值确实变了", JSON.parse(await get(`http://127.0.0.1:${GW}/config`)).config.display.translate_code === true);
     // 改一个数字,越界 → 拒
-    await ev("(() => { const f=[...document.querySelectorAll('#g-body .field')].find(f=>f.querySelector('code').textContent==='policy.min_chars'); const i=f.querySelector('input[type=number]'); i.value='99999'; i.dispatchEvent(new Event('change')); })()");
+    await ev("(() => { const f=[...document.querySelectorAll('#g-body .field')].find(f=>f.querySelector('code')?.textContent==='policy.min_chars'); const i=f.querySelector('input[type=number]'); i.value='99999'; i.dispatchEvent(new Event('change')); })()");
     check("数字越界 → 明确拒绝", !!(await waitFor("document.querySelector('#save-msg').textContent.includes('超出范围')", 5000)));
 
+    console.log("== 设置页:本地网关 + 模型下拉 + MCP 与应用 ==");
+    // 一个假的 OpenAI 兼容网关:只会 /v1/models。记下收到的 Authorization,验证密钥只发给配置里的那个地址
+    const fakeAuth = [];
+    const fake = http.createServer((q, r) => { fakeAuth.push(q.headers.authorization || null); r.writeHead(200, { "content-type": "application/json" }); r.end(JSON.stringify({ data: [{ id: "fake-a" }, { id: "fake-b" }] })); });
+    await new Promise((r) => fake.listen(0, "127.0.0.1", r));
+    const fakeBase = `http://127.0.0.1:${fake.address().port}/v1`;
+    // 「MCP 与应用」的地址行在设置页画出来时就要有:它来自 /status
+    await click('.sidebar button.nav-s[data-view="settings"]');
+    const chips = await waitFor("document.querySelectorAll('#gw-chips .chip').length === 2", 20000);
+    const chipInfo = await ev("[...document.querySelectorAll('#gw-chips .chip')].map(c => ({ name: c.querySelector('b').textContent, off: c.classList.contains('off'), buttons: c.querySelectorAll('button').length }))");
+    check("本地网关:Ollama 和 magpie 两个芯片,各带「自有 / 回退」", !!chips && chipInfo.map((c) => c.name).join(",") === "Ollama,magpie" && chipInfo.every((c) => c.buttons === 2), JSON.stringify(chipInfo));
+    check("本地网关:没检测到的,按钮是灰的", await ev("[...document.querySelectorAll('#gw-chips .chip.off button')].every(b => b.disabled)"));
+    const modelField = JSON.parse(await ev("(() => { const f=[...document.querySelectorAll('#g-body .field')].find(f=>f.querySelector('code')?.textContent==='translator.model'); const i=f.querySelector('input'); return JSON.stringify({ list: i.getAttribute('list'), dl: !!f.querySelector('#dl-models-translator'), buttons: [...f.querySelectorAll('button')].map(b=>b.textContent), key: f.querySelector('code')?.textContent }) })()"));
+    check("模型名是带下拉的输入框,旁边有「拉模型」", modelField.list === "dl-models-translator" && modelField.dl && modelField.buttons.some((b) => b.includes("拉模型")), JSON.stringify(modelField));
+    // 点芯片走的同一段代码:地址、密钥、第一个模型一起填进去
+    await ev(`(async () => { await applyGateway({ name: "fake", base_url: ${JSON.stringify(fakeBase)}, api_key: "fake-key", models: ["fake-a", "fake-b"] }, "translator"); return true; })()`);
+    const own = JSON.parse(await get(`http://127.0.0.1:${GW}/config`)).config.translator;
+    check("点网关芯片:地址、第一个模型填进自有模型,密钥也填了(下发时打码)", own.base_url === fakeBase && own.model === "fake-a" && own.api_key === "***", JSON.stringify(own));
+    const listed = await waitFor("[...document.querySelectorAll('#dl-models-translator option')].map(o => o.value).join(',') === 'fake-a,fake-b'", 10000);
+    check("模型下拉:从这一档的地址拉到了模型", !!listed, String(await ev("document.querySelector('#dl-models-translator')?.innerHTML")));
+    check("模型下拉:带着这一档的密钥去拉", fakeAuth.includes("Bearer fake-key"), JSON.stringify(fakeAuth));
+    const noteText = String(await ev("[...document.querySelectorAll('#g-body .field')].find(f=>f.querySelector('code')?.textContent==='translator.model').querySelector('.models-note').textContent"));
+    check("模型下拉:写着几个模型", /2 个模型/.test(noteText), noteText);
+    // 回退档填同一个假网关但不填密钥:点它的「拉模型」,请求里不能带自有模型那一档的密钥
+    await ev(`(async () => { const r = await fetch('/config', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set: { 'translator.fallback.base_url': ${JSON.stringify(fakeBase)} } }) }); await loadConfig(); return r.ok; })()`);
+    const before = fakeAuth.length;
+    await ev("[...document.querySelectorAll('#g-body .field')].find(f=>f.querySelector('code')?.textContent==='translator.fallback.model').querySelector('button').click()");
+    const fbListed = await waitFor("[...document.querySelectorAll('#dl-models-fallback option')].map(o => o.value).join(',') === 'fake-a,fake-b'", 10000);
+    check("回退模型的下拉也拉到了", !!fbListed);
+    const seen = fakeAuth.slice(before);
+    check("回退模型没配密钥:请求里不带密钥", seen.length > 0 && seen.every((a) => a === null), JSON.stringify(seen));
+    // 还原:后面的断言还要用「没配自有模型」的配置
+    await ev("fetch('/config', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ set: { 'translator.base_url': '', 'translator.api_key': '', 'translator.model': '', 'translator.fallback.base_url': '' } }) }).then(r => r.ok)");
+    // MCP 与应用
+    await ev("[...document.querySelectorAll('.gnav a')].find(a => a.textContent === 'MCP 与应用').click()");
+    check("MCP 与应用:分区可切到", await ev("document.querySelector('section.group.on')?.dataset.label === 'MCP 与应用'"));
+    check("MCP:状态行写运行中和工具数", /运行中 · 9 个工具/.test(await ev("document.querySelector('#mcp-status').textContent")));
+    const mcpText = await ev("document.querySelector('#mcp-rows').textContent");
+    check("MCP:各客户端一行,都是网关自己的地址", [`pi mcp add tcn --url http://127.0.0.1:${GW}/mcp`, `claude mcp add --transport http tcn http://127.0.0.1:${GW}/mcp`, `o2ctl mcp mount tcn --url http://127.0.0.1:${GW}/mcp`].every((t) => mcpText.includes(t)), mcpText.slice(0, 240));
+    const stdioRow = await ev("[...document.querySelectorAll('#mcp-rows .mcp-row')].map(r => r.textContent).find(t => t.includes('\"command\"'))");
+    check("MCP:stdio 那行是当前可执行文件的绝对路径", /"command":"\/[^"]+tcn-gateway","args":\["mcp"\]/.test(stdioRow), String(stdioRow).slice(0, 160));
+    check("MCP:地址行和第一行都能复制(每行一个复制按钮)", (await ev("document.querySelectorAll('#mcp-rows .mcp-row')?.length")) === (await ev("document.querySelectorAll('#mcp-rows .mcp-row > button')?.length")));
+    // 页面自己连 /mcp:同源(本机源)放行
+    const mcpOk = await ev("fetch('/mcp', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'ui', version: '0' } } }) }).then(r => r.status)");
+    check("MCP:从页面就能连上 /mcp", mcpOk === 200, String(mcpOk));
+    check("开机启动:网关不是 app 带的,开关灰掉并说明", await ev("(() => { const b = document.querySelector('#app-launch'); return b.disabled && /不是 tcn.app/.test(document.querySelector('#app-hint').textContent) })()"));
+    fake.close();
     check("全程没有未捕获的 JS 异常", errors.length === 0, errors.slice(0, 3).join(" | "));
     const shot = await send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(path.join(OUT, "settings.png"), Buffer.from(shot.result.data, "base64"));

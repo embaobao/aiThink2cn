@@ -205,6 +205,44 @@ class Run:
         if not all("node" in sh(["ps", "-o", "command=", "-p", str(pid)]).stdout for pid in self.daemon_pids):
             return "daemon.js 的子进程不是 node"
 
+    def app_bridge(self) -> object:
+        """设置页的「开机启动」靠两个文件和 app 说话(http.rs 的 app_patch):状态是登录项的真实状态,改了要等 app 在心跳里应用。
+
+        会真的把 dist/tcn.app 登进 / 移出登录项,再改回原样 —— 系统要求用户批准的机器上会失败,那正是要知道的。
+        """
+        base = HEALTH.rsplit("/", 1)[0]
+        def app_status() -> dict:
+            with urllib.request.urlopen(f"{base}/status", timeout=3) as r:
+                return json.loads(r.read()).get("app") or {}
+        def patch(want: bool) -> int:
+            req = urllib.request.Request(f"{base}/app", method="PATCH", data=json.dumps({"launchAtLogin": want}).encode(), headers={"content-type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        app = app_status()
+        if app.get("managed") is not True:
+            return f"/status 的 app 不是受管:{app}"
+        on_disk = json.loads(self.home.joinpath("app.json").read_text())
+        if on_disk.get("gatewayPid") not in self.gw_pids:
+            return f"app.json 的 gatewayPid 不是 app 带的那个网关:{on_disk} vs {self.gw_pids}"
+        if not isinstance(on_disk.get("launchAtLogin"), bool):
+            return f"app.json 的 launchAtLogin 不是布尔:{on_disk}"
+        was = bool(on_disk["launchAtLogin"])
+        if app.get("launchAtLogin") is not was:
+            return f"/status 的 launchAtLogin 和 app.json 不一致:{app} vs {on_disk}"
+        code = patch(not was)
+        if code != 202:
+            return f"PATCH /app 应 202,得到 {code}"
+        if not wait_until(lambda: app_status().get("launchAtLogin") is (not was), 12):
+            return f"12 s 内登录项没变成 {not was}:{app_status()};app.log:{self.app_log_since(self.log_offset)[-300:]!r}"
+        if self.home.joinpath("app.request").exists():
+            return "app 应用完没有清掉 app.request"
+        if patch(was) != 202 or not wait_until(lambda: app_status().get("launchAtLogin") is was, 12):
+            return f"改回 {was} 没成功:{app_status()}"
+        return None
+
     def quit_app(self) -> object:
         assert self.app is not None
         self.app.send_signal(signal.SIGTERM)
@@ -328,6 +366,7 @@ def main() -> int:
         check("Info.plist 合法、LSUIElement 为 true、网关与 daemon 都在包里", run.bundle)
         check(f"拉起 tcn.app 后 {HEALTH} 在 30 s 内应答", run.launch)
         check("网关与 daemon.js 都是 app 的子进程", run.child_processes)
+        check("设置页的「开机启动」:状态是登录项的真实状态,改了经 app 生效,再改回去", run.app_bridge)
         check("SIGTERM 结束 app:10 s 内 app、网关、daemon 都退出,端口不再应答", run.quit_app)
         check("端口被占:单起的网关仍拥有端口,app 活着且 5 s 后没有自己的网关", run.port_taken)
         check("全新安装:没有 config.json5 时 app 自己生成,设置能保存", run.fresh_home_seeds_config)
