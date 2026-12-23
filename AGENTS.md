@@ -41,17 +41,18 @@ flowchart LR
 
 ## Key Directories
 
-- `crates/tcn-gateway/src/` — `main.rs`(二进制入口:`--check` / `--write-defaults` / 起服务)、`http.rs`(全部端点 + 管理界面静态资源)、`config.rs`(JSON5 配置、默认值 `defaults()`、校验 `validate()`)、`registry.rs`(配置项注册表:管理界面按它生成设置页,`--write-defaults` 按它写注释)、`policy.rs`(该不该译的判定,只在网关定义一次)、`mask.rs`(遮罩 / 还原 / 完整性审计)、`guard.rs`(模型输出的守卫)、`cache.rs`(SQLite 缓存,键含 `PIPELINE_VERSION`)、`router.rs`(路由、去重、背压、引擎链调度)、`engine/{mod,free,openai}.rs`(引擎链:自有模型 → 回退模型 → 免登录公共翻译)、`manifest.rs`(插件清单 `tcn-plugin.json5`:name / version / host / engine 版本范围 / protocol / translate 模式)、`plugins.rs`(扫描插件目录,状态 ready / incompatible / invalid / disabled)、`records.rs`(JSONL 记录)、`semver.rs`。纯函数模块(policy / mask / guard / semver / cache_key)不做 I/O。
-- `crates/tcn-gateway/tests/` — 集成测试(`cargo test --workspace` 跑):协议契约、配置、注册表、遮罩黄金样例、路由、引擎链(假上游)、管理端点、插件登记。
+- `crates/tcn-gateway/src/` — `main.rs`(二进制入口:`--check` / `--write-defaults` / `mcp` / 起服务)、`http.rs`(全部端点 + 管理界面静态资源)、`config.rs`(JSON5 配置、默认值 `defaults()`、校验 `validate()`)、`registry.rs`(配置项注册表:管理界面按它生成设置页,`--write-defaults` 按它写注释)、`policy.rs`(该不该译的判定,只在网关定义一次)、`mask.rs`(遮罩 / 还原 / 完整性审计)、`guard.rs`(模型输出的守卫)、`cache.rs`(SQLite 缓存,键含 `PIPELINE_VERSION`)、`router.rs`(路由、去重、背压、引擎链调度)、`engine/{mod,free,openai}.rs`(引擎链:自有模型 → 回退模型 → 免登录公共翻译)、`manifest.rs`(插件清单 `tcn-plugin.json5`:name / version / host / engine 版本范围 / protocol / translate 模式)、`plugins.rs`(扫描插件目录,状态 ready / incompatible / invalid / disabled)、`records.rs`(JSONL 记录)、`semver.rs`。纯函数模块(policy / mask / guard / semver / cache_key)不做 I/O。
+- `crates/tcn-gateway/tests/` — 集成测试(`cargo test --workspace` 跑):协议契约、配置、注册表、遮罩黄金样例、路由、引擎链(假上游)、管理端点、插件登记;`tests/mcp.rs` 用 SDK 的 stdio client 真连 `tcn-gateway mcp`。
 - `crates/tcn-gateway/ui/` — 管理界面 `index.html` / `ui.css` / `ui.js` / `nav.js`,外壳与动效移植自 yetone/magpie,规格见 `docs/ui-spec-magpie.md`。
-- `plugins/` — 出厂插件的七份清单(`omp` / `codex` / `claude` / `hermes` / `dsh` / `orca` / `workbuddy`,各一个目录、一份 `tcn-plugin.json5`)。网关默认就读这个目录,所以干净检出下插件页就是七条线路;`plugins.state.json` 是网关写的启停状态(不入库)。目录名 = 清单 `name` = 适配器发出请求的 `rid` 前缀,三者必须一致;改了适配器版本要同步清单(`tests/builtin_plugins.rs` 守着)。
+- `plugins/` — 出厂插件的七份清单(`omp` / `codex` / `claude` / `hermes` / `dsh` / `orca` / `workbuddy`,各一个目录、一份 `tcn-plugin.json5`)。网关默认就读这个目录,所以干净检出下插件页就是七条线路;`plugins.state.json` 是网关写的启停状态(不入库)。目录名 = 清单 `name` = 适配器发出请求的 `rid` 前缀,三者必须一致;改了适配器版本要同步清单(`tests/builtin_plugins.rs` 守着)。**升网关的 minor 要先放宽七份清单的 `engine` 范围**:它们都是 `^0.2`,0.x 阶段的 `^` 锁 minor,网关到 0.3.0 时用户已装的清单(种子逻辑「已有的不动」)全变 incompatible、七条线路一起断——所以 2026-12-23 加 MCP 也只发 0.2.2。
 - `packages/hermes-bilingual/_bsc_kit.py` = `packages/codex-bilingual/_bsc_kit.py` = `packages/claude-bilingual/_bsc_kit.py` — 回答结束型适配器**共用工具**(纯标准库:`fetch_config` / `split_paras` / `needs_translation` / `wants` / `translate_batch` / `clip`)。三个宿主都直接加载目录,所以各自带一份**逐字节相同**的拷贝;`checks/kit-sync.py` 挡漂移。**改了一份必须 cp 到另外两份**。网关请求用空 `ProxyHandler` 的 opener(不走代理:shell 设了 `http_proxy` 而没把 `127.0.0.1` 写进 `no_proxy` 时,译文会静默消失)。部署时两个文件要一起拷(`stop_hook.py` `import` 同目录的 `_bsc_kit`):少一个文件时钩子被自己的兜底静默接住,表现为「没有译文」而不是报错——`checks/codex-demo.sh` 有部署完整性守卫。
 - `packages/omp-bilingual/index.ts` — omp 插件(单文件 TS;`package.json` 的 `pi.extensions` 是 omp 认的入口字段);链接 provider 表 `LINK_PROVIDERS` 在这里,新增一种跳转 = 往表里加一项 + 在 `links.providers` 里列出。
 - `packages/orca-injector/daemon.js` + `inject.js` — CDP 守护与页面脚本(Orca + WorkBuddy)。daemon 把网关下发的配置经 `window.__BSCFG__`(含 `host`)塞进页面,心跳时带 ETag 问网关「配置变了没」,变了就重注入;`inject.js` 改了保存后自动重注入。WorkBuddy 的选择器只对照应用包里的类名验证过,未在真实运行的 WorkBuddy 上核实。
 - `scripts/install.py` — 安装向导(默认 dry-run,`--yes` 才写用户目录,`--uninstall` 卸载;改已有文件前备份 `.bsc-bak`;只增不删)。
-- `apps/tcn-app/main.swift` + `scripts/build_app.py` — macOS 菜单栏应用 `tcn.app`(Swift/AppKit 单文件壳:状态栏项、WKWebView 窗口装 `/ui`、网关与 daemon 作为子进程、`SMAppService` 登录项);`build_app.py` 组装 `dist/tcn.app` + DMG,数据目录 `~/Library/Application Support/tcn/`(`TCN_CONFIG` 指向别处时是它的父目录)。**生命周期镜像 magpie**:手动打开出窗口、登录项启动只出图标。`checks/tcn-app.py` 是它的检查(只在 macOS 跑,CI 上 SKIP)。
+- `apps/tcn-app/main.swift` + `scripts/build_app.py` — macOS 菜单栏应用 `tcn.app`(Swift/AppKit 单文件壳:状态栏项、WKWebView 窗口装 `/ui`、网关与 daemon 作为子进程、`SMAppService` 登录项);`build_app.py` 组装 `dist/tcn.app` + DMG,数据目录 `~/Library/Application Support/tcn/`(`TCN_CONFIG` 指向别处时是它的父目录)。**生命周期镜像 magpie**:手动打开出窗口、登录项启动只出图标。`checks/tcn-app.py` 是它的检查(只在 macOS 跑,CI 上 SKIP) **首次启动没有 `config.json5` 时先跑 `--write-defaults` 生成**:`PATCH /config` 是逐行改写文件,文件不存在一律 400 `config file not found`,设置页整个存不了(v0.2.0 / v0.2.1 都有这个 bug)。
 - `crates/tcn-gateway/src/scripts.rs` — 网关脚本:配置目录 `middleware/*.middleware.js` 一个文件一个脚本,QuickJS(`rquickjs`,**不要开 `macro` feature,本机编不过**)沙箱,译前 / 译后钩子,**fail open**,1 秒热加载;`client_of` 把 `User-Agent` 归到 HTTP 库(「脚本请求」)。限制必须在进 `ctx.with` 之前设(运行时锁在里面被持有,再调 `rt.set_*` 会死锁);一次钩子调用前后都要清中断标志(看门狗晚一步拉起的标志会污染下一次调用)。
-- `checks/` — 可重复自检(见 Testing);`checks/lib.sh` 是端到端检查共用的网关起停。
+- `crates/tcn-gateway/src/mcp.rs` — `tcn-gateway mcp`:stdio 的 MCP 服务器,把管理 API 包成 9 个工具给 agent 用(`rmcp` 3.17)。**只是 HTTP 的薄封装,管理逻辑不加在 MCP 层**;配置键校验用编进二进制的 `registry::entries()`(MCP 和网关是同一个文件,不用拉 `/config`)。三个坑:`ServerHandler` 的 impl 上必须加 `#[tool_handler]`,否则 `list_tools` 返回空而服务端 router 里明明有工具;`tool_router` 字段要 `#[allow(dead_code)]`(宏展开的读取 dead_code 分析看不见,SDK 自带例子同样处理);可选的 `bool` 参数要 `#[serde(default)]`,`#[schemars(default)]` 只管 schema 不管反序列化。`tcn_translate` **不带 `plugin`**:带了网关就不再按 `User-Agent` 归类,记录里归不到 `tcn-mcp`。stdout 是协议通道,日志只能去 stderr。
+- `checks/` — 可重复自检(见 Testing);`checks/lib.sh` 是端到端检查共用的网关起停;`checks/tcn-app.py` 是 macOS 应用的检查,别的 `tcn.app` 开着时明确拒绝运行(app 单实例,还占着 18080)。
 - `docs/` — `core-architecture.md`(协议与模块划分)、`architecture-runtime.md`、`quality-verification.md`、`ui-spec-magpie.md`;`docs/proposals/` 是待确认的开发提案(状态写在文首,落地后归档到 `proposals/done/`)。
 - 运行产物(gitignore):`config.json5`、`records/`(记录 JSONL)、`data/`(缓存库 `translate-cache.db`)、`logs/`(daemon 日志)、`target/`、`.work/`。
 
@@ -59,6 +60,7 @@ flowchart LR
 
 ```bash
 cargo build --release -p tcn-gateway   # → target/release/tcn-gateway(start.sh 首跑会自动构建)
+./target/release/tcn-gateway mcp        # MCP 服务器(stdio):把管理 API 包成 9 个工具给 agent 用;挂进 omp 用 o2ctl mcp mount tcn -- <这个命令>
 npm install                            # 根 node_modules(npm workspaces:orca-injector、omp-bilingual;daemon 要用 ws)
 ./start.sh                             # 网关 :18080 + 页面注入 daemon;Ctrl+C 优雅退出
 ./target/release/tcn-gateway           # 单起网关(TCN_CONFIG=<路径> 指定配置文件,默认 ./config.json5)

@@ -130,6 +130,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     func startGateway() {
         guard fm.isExecutableFile(atPath: gatewayBin.path) else { return }
+        // 首次启动没有 config.json5:网关能用内置默认值跑,但管理界面的「改了即保存」要逐行改写这个文件,
+        // 文件不存在就 400「config file not found」—— 所以先用 --write-defaults 生成带注释的完整默认配置
+        // (它不覆盖已有文件,幂等)。生成失败不拦启动,只记日志:网关照样能用默认值跑,只是设置页存不了。
+        if !fm.fileExists(atPath: config.path) {
+            let w = Process()
+            w.executableURL = gatewayBin
+            w.currentDirectoryURL = home
+            w.arguments = ["--write-defaults", config.path]
+            try? fm.createDirectory(at: config.deletingLastPathComponent(), withIntermediateDirectories: true)
+            do { try w.run(); w.waitUntilExit() } catch { logEvent("error config_seed \(error)") }
+            logEvent("config.seed exit=\(w.terminationStatus) exists=\(fm.fileExists(atPath: config.path))")
+        }
         let p = Process()
         p.executableURL = gatewayBin
         p.currentDirectoryURL = home

@@ -30,6 +30,9 @@ REPO = Path(__file__).resolve().parents[1]
 WORK = REPO / ".work" / "tcn-app"
 PORT = 18095
 HEALTH = f"http://127.0.0.1:{PORT}/healthz"
+# app 没有配置文件可读时用的默认端口(全新安装的第一次启动)
+DEFAULT_PORT = 18080
+DEFAULT_HEALTH = f"http://127.0.0.1:{DEFAULT_PORT}/healthz"
 REAL_CDP_PORTS = (9222, 9333)
 RESULTS: list[bool] = []
 
@@ -50,8 +53,12 @@ def listening(port: int) -> list[int]:
 
 
 def healthy() -> bool:
+    return healthy_at(HEALTH)
+
+
+def healthy_at(url: str) -> bool:
     try:
-        with urllib.request.urlopen(HEALTH, timeout=1) as resp:
+        with urllib.request.urlopen(url, timeout=1) as resp:
             return resp.status == 200
     except (urllib.error.URLError, OSError, ValueError):
         return False
@@ -241,6 +248,50 @@ class Run:
         if "gateway.exit code=" not in tail:
             return f"app.log 没记下自己网关的退出:{tail[-300:]!r}"
 
+    def fresh_home_seeds_config(self) -> object:
+        """全新安装:数据目录里没有 config.json5。app 要自己生成,否则设置页「改了即保存」一律 400。
+
+        没有配置文件就没有端口可读,app 只能用默认的 18080 —— 所以这条要求 18080 空着;
+        被占(开发机上常是装好的 tcn.app)就明确跳过,不当失败。
+        """
+        # 上一条(端口被占)结束时 app 是故意活着的:单实例,不先关掉新的会 app.duplicate
+        stop(self.app)
+        stop(self.standalone)
+        if self.config.exists():
+            self.config.unlink()
+        if listening(18080):
+            RESULTS.append(True)
+            print(f"  [SKIP] 全新安装自动生成配置(18080 被 pid {listening(18080)} 占着:装好的 tcn.app 在跑?)")
+            return None
+        offset = self.launch_app()
+        if not wait_until(lambda: healthy_at(DEFAULT_HEALTH), 30):
+            return f"30 s 内 {DEFAULT_HEALTH} 没应答;app.log:{self.app_log_since(offset)[-300:]!r}"
+        if not self.config.is_file():
+            return f"配置文件没生成:{self.config};app.log:{self.app_log_since(offset)[-300:]!r}"
+        text = self.config.read_text(encoding="utf-8")
+        if "//" not in text or text.count("\n") < 50:
+            return "生成的配置不是带注释的多行文件(--write-defaults 的形态)"
+        # 设置页「改了即保存」走的就是这条:之前文件不存在时它一律 400
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{DEFAULT_PORT}/config", method="PATCH",
+            data=json.dumps({"set": {"policy.min_words": 5}}).encode(),
+            headers={"content-type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                body = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return f"PATCH /config 失败 HTTP {e.code}:{e.read()[:200]!r}"
+        if body.get("config", {}).get("policy", {}).get("min_words") != 5:
+            return f"PATCH 返回的值不对:{body.get('config', {}).get('policy')!r}"
+        if "min_words: 5," not in self.config.read_text(encoding="utf-8"):
+            return "PATCH 没有写回配置文件"
+        assert self.app is not None
+        self.app.send_signal(signal.SIGTERM)
+        if not wait_until(lambda: self.app.poll() is not None, 10):
+            return "10 s 内 app 没退出"
+        return None
+
     def cleanup(self) -> None:
         stop(self.app)
         stop(self.standalone)
@@ -265,6 +316,12 @@ def main() -> int:
         if listening(port):
             print(f"REFUSING TO RUN: port {port} is in use (a real Orca / WorkBuddy debug port?). Stop it first.")
             return 3
+    # app 单实例:别的 tcn.app 开着时,检查拉起的那个一启动就把自己退出(app.duplicate),
+    # 后面全是不相干的失败;它还占着 18080(全新安装那条要用)。先看一眼,明确拒绝。
+    others = sh(["pgrep", "-f", "tcn.app/Contents/MacOS/tcn$"]).stdout.split()
+    if others:
+        print(f"REFUSING TO RUN: another tcn.app is running (pid {' '.join(others)}); it holds the single-instance lock and port 18080. Quit it from the menu bar first.")
+        return 3
     run = Run()
     try:
         run.build()
@@ -273,6 +330,7 @@ def main() -> int:
         check("网关与 daemon.js 都是 app 的子进程", run.child_processes)
         check("SIGTERM 结束 app:10 s 内 app、网关、daemon 都退出,端口不再应答", run.quit_app)
         check("端口被占:单起的网关仍拥有端口,app 活着且 5 s 后没有自己的网关", run.port_taken)
+        check("全新安装:没有 config.json5 时 app 自己生成,设置能保存", run.fresh_home_seeds_config)
     finally:
         run.cleanup()
     passed = sum(RESULTS)

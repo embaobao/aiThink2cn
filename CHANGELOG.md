@@ -4,6 +4,19 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-23
+
+> 版本号说明:本次新增 MCP 服务器,按语义化本该是 0.3.0;但七份出厂清单写的是 `engine: "^0.2"`,0.x 阶段的 `^` 锁 minor,网关升到 0.3.0 会让用户已装的全部适配器变 incompatible。升 minor 之前要先把清单范围放宽并给用户一条迁移路径。
+
+### 新增
+
+- **MCP 服务器:`tcn-gateway mcp`**(stdio)。把管理 API 包成 9 个工具给 agent 用——`tcn_status`(版本、插件计数、引擎链、最近一条)、`tcn_config_get` / `tcn_config_set`(逐键读改,立即生效并写回文件;键不在注册表、类型不对会被拒并说清要什么;**密钥可写不可读**)、`tcn_plugins` / `tcn_plugin_toggle`、`tcn_scripts` / `tcn_script_set`、`tcn_records_search`、`tcn_translate`(试译,验证改过的配置真的生效)。挂进 omp / Claude Code / Codex 之后直接对 agent 说「把翻译模型换成…」就行。只是 HTTP 的薄封装,网关不在时每个工具返回明确的错误;**不碰任何发往模型的内容**。依赖只加官方 Rust SDK `rmcp`。
+- MCP 的试译在记录里单独计为 `tcn-mcp`(`User-Agent`),和 curl 分开。
+
+### 修复
+
+- **`tcn.app` 首次启动没有 `config.json5` 时设置页整个存不了**(`PATCH /config` 回 400 `config file not found`)——v0.2.0 / v0.2.1 都有:app 的数据目录里不生成配置文件,网关靠内置默认值跑,但「改了即保存」要逐行改写那个文件。现在 app 首次启动先跑 `--write-defaults` 生成带注释的完整默认配置(不覆盖已有文件)。`checks/tcn-app.py` 多一条「全新安装」检查守着它;别的 `tcn.app` 开着时这个检查明确拒绝运行(单实例,还占着 18080),不再报一串不相干的失败。
+
 ## [0.2.1] - 2026-12-23
 
 ### 新增
@@ -133,7 +146,8 @@
 - 统一日志:同构 JSON 行 + 请求 ID 贯穿宿主与内核;`./logs.sh tail | errors | omp | rid <id>`。
 - 零污染:译文只进界面,不进对话历史(端到端检查专门断言)。
 
-[Unreleased]: https://github.com/embaobao/aiThink2cn/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/embaobao/aiThink2cn/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.2
 [0.2.1]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.1
 [0.2.0]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.2.0
 [0.1.0]: https://github.com/embaobao/aiThink2cn/releases/tag/v0.1.0
