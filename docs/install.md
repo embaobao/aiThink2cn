@@ -29,6 +29,7 @@ tcn 分两部分,分开装:
 ```bash
 git clone https://github.com/embaobao/aiThink2cn.git && cd aiThink2cn
 cargo build --release -p tcn-gateway   # 产物 target/release/tcn-gateway
+./target/release/tcn-gateway --version  # tcn-gateway <版本>
 ./start.sh                             # 网关 :18080 + 页面注入 daemon;Ctrl+C 退出
 ```
 

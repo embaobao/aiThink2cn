@@ -22,6 +22,26 @@ fn config_path() -> PathBuf {
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("tcn-gateway {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "tcn-gateway {} — tcn 翻译网关\n\n\
+             用法:tcn-gateway [选项]\n\n\
+             选项:\n  \
+               (无)                      起服务,监听 config.json5 里的 gateway.host:port(默认 127.0.0.1:18080)\n  \
+               --check                   只校验配置,不起服务\n  \
+               --write-defaults <路径>   生成每个键都带注释的默认配置(不覆盖已有文件)\n  \
+               mcp                       以 stdio 形态起 MCP 服务器(只会起子进程的客户端用;其余直接连 /mcp)\n  \
+               --version, -V             打印版本\n  \
+               --help, -h                打印这段\n\n\
+             环境变量:TCN_CONFIG=<配置文件路径>(默认 ./config.json5)、TCN_PLUGINS=<插件目录>(默认配置文件旁的 plugins/)",
+            env!("CARGO_PKG_VERSION")
+        );
+        return ExitCode::SUCCESS;
+    }
     if args.iter().any(|a| a == "--check") {
         return check_cli();
     }
@@ -44,7 +64,7 @@ async fn main() -> ExitCode {
     }
     if let Some(unknown) = args.first() {
         eprintln!(
-            "tcn-gateway: unknown argument {unknown:?}(可用:--check、--write-defaults <路径>、mcp)"
+            "tcn-gateway: unknown argument {unknown:?}(可用:--check、--write-defaults <路径>、mcp、--version、--help)"
         );
         return ExitCode::from(2);
     }

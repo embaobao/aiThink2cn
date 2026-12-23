@@ -43,7 +43,7 @@ func logEvent(_ event: String) {
     if let h = appendHandle(appLog), let data = (line + "\n").data(using: .utf8) { try? h.write(contentsOf: data) }
 }
 
-final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate {
     let bundle = Bundle.main
     lazy var gatewayBin = bundle.bundleURL.appendingPathComponent("Contents/MacOS/tcn-gateway")
     lazy var daemonJS = bundle.resourceURL?.appendingPathComponent("orca-injector/daemon.js")
@@ -51,6 +51,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var gatewayRunning = false, gatewayExit: Int32?, daemonRunning = false
     var healthy = false, needsReload = true
     var window: NSWindow?, web: WKWebView?
+    var pendingReveal = false  // 第一次打开:窗口已建、页面在加载,等 didFinish 再显示
     let trayOnly = Array(CommandLine.arguments.dropFirst()) == ["tray"]
     var decideWindowOnLaunch = false
     lazy var statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -325,15 +326,59 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate {
         w.center()
         let view = WKWebView(frame: w.contentView!.bounds)
         view.autoresizingMask = [.width, .height]
+        // 界面是网关的 /ui:加载成功、失败都记一行进 app.log。没有这两行的话,窗口白屏时无从判断是网关没应答
+        // 还是页面脚本自己挂了;Safari 的「开发」菜单能看到控制台(isInspectable)。
+        view.navigationDelegate = self
+        if #available(macOS 13.3, *) { view.isInspectable = true }
         w.contentView!.addSubview(view)
         window = w
         web = view
         view.load(URLRequest(url: gatewayURL.appendingPathComponent("ui")))
     }
 
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        logEvent("ui.loaded url=\(webView.url?.path ?? "?")")
+        // 加载完不等于画出来了:页面脚本若在启动时抛错,窗口照样是白的。把 DOM 的真实状态记下来,
+        // 并把之后没被接住的脚本错误也记进日志——白屏时靠这几行判断是网关、资源还是脚本的问题。
+        webView.evaluateJavaScript("document.body ? JSON.stringify({title: document.title, views: document.querySelectorAll('.view, main, section').length, text: (document.body.innerText || '').replace(/\\s+/g, ' ').slice(0, 160)}) : '{\"body\": null}'") { result, error in
+            logEvent("ui.dom \(error.map { "error=\($0.localizedDescription)" } ?? (result as? String ?? "?"))")
+        }
+        if pendingReveal {
+            pendingReveal = false
+            revealWindow()
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        logEvent("ui.failed phase=navigation error=\(error.localizedDescription)")
+        failReveal(error.localizedDescription)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        logEvent("ui.failed phase=provisional error=\(error.localizedDescription)")
+        failReveal(error.localizedDescription)
+    }
+
+    // 第一次打开就加载失败:不摆一个空窗口出来,把原因直接告诉用户
+    func failReveal(_ reason: String) {
+        guard pendingReveal else { return }
+        pendingReveal = false
+        alert("管理界面没能加载:\(reason)\n\n网关地址:\(gatewayURL.absoluteString)\n日志:数据目录下的 logs/app.log")
+    }
+
     func showWindow() {
         logEvent("window.show")
-        if window == nil { makeWindow() }
+        if window == nil {
+            // 第一次打开:先把窗口建好、开始加载,但等页面画出来再摆到前面。
+            // 先开窗再加载的话,头一秒用户看到的是一整块白屏。
+            makeWindow()
+            pendingReveal = true
+            return
+        }
+        revealWindow()
+    }
+
+    func revealWindow() {
         window?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

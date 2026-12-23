@@ -241,6 +241,59 @@ fn http_request(addr: &str, method: &str, path: &str, body: Option<&str>) -> (u1
 // ===== --check =====
 
 #[test]
+fn version_flag_prints_the_package_version() {
+    let dir = TempDir::new();
+    let cfg = dir.join("config.json5"); // 不存在也没关系:--version 不读配置
+    for flag in ["--version", "-V"] {
+        let out = run_cli(&[flag], &cfg);
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{flag}: stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            stdout.trim(),
+            format!("tcn-gateway {}", env!("CARGO_PKG_VERSION")),
+            "{flag}"
+        );
+    }
+}
+
+#[test]
+fn help_flag_lists_every_subcommand_and_env_var() {
+    let dir = TempDir::new();
+    let cfg = dir.join("config.json5");
+    for flag in ["--help", "-h"] {
+        let out = run_cli(&[flag], &cfg);
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{flag}: stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // 帮助是子命令的契约:新增子命令或环境变量时,这条会提醒把它写进帮助
+        for needle in [
+            "--check",
+            "--write-defaults",
+            "mcp",
+            "--version",
+            "--help",
+            "TCN_CONFIG",
+            "TCN_PLUGINS",
+            "18080",
+        ] {
+            assert!(
+                stdout.contains(needle),
+                "{flag}: help is missing {needle:?}\n{stdout}"
+            );
+        }
+    }
+}
+
+#[test]
 fn check_valid_config_prints_config_ok() {
     let dir = TempDir::new();
     let cfg = dir.join("config.json5");

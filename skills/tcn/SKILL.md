@@ -14,8 +14,8 @@ tcn 是一个本地的翻译网关 `tcn-gateway` 加各助手的适配器。适�
 每次都从这里开始,别假设装没装:
 
 ```bash
-curl -s -m 2 http://127.0.0.1:18080/healthz     # {"ok":true,"protocol":1,"version":"…"} = 网关在跑
-curl -s http://127.0.0.1:18080/status           # 版本、插件统计(ready 数)、引擎链、MCP 地址
+curl -s -m 2 http://127.0.0.1:18080/healthz     # {"ok":true,"protocol":1,"version":"…"} = 网关在跑,version 在顶层
+curl -s http://127.0.0.1:18080/status           # 插件统计(plugins.ready)、引擎链、MCP 地址;版本在 gateway.version,不在顶层
 ```
 
 挂了 tcn 的 MCP 工具就用 `tcn_status`,它回的是同一份。网关不在跑 → 先「安装」;在跑 → 直接「配置」或「排查」。
@@ -43,7 +43,9 @@ open /Applications/tcn.app
 
 ```bash
 git clone https://github.com/embaobao/aiThink2cn.git ~/.tcn/repo && cd ~/.tcn/repo
-cargo build --release -p tcn-gateway && ./start.sh     # 前台运行,Ctrl+C 退出
+cargo build --release -p tcn-gateway
+./target/release/tcn-gateway --version               # tcn-gateway <版本>;从源码装的以此为准
+./start.sh                                           # 前台运行,Ctrl+C 退出
 ```
 
 用户另有放仓库的位置就用他的。

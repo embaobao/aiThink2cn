@@ -169,8 +169,22 @@ class Run:
         self.config.write_text(text, encoding="utf-8")
 
     def launch_app(self) -> int:
-        """直接执行包内二进制(与 Finder 拉起的区别只是 ppid);返回 app.log 当前的字节数,之后的断言只读这之后新增的。"""
+        """直接执行包内二进制(与 Finder 拉起的区别只是 ppid);返回 app.log 的一个偏移,之后的断言只读这之后新增的。
+
+        偏移要在拉起**之前**取:app 一启动就写 app.start,后取的话它可能已经落在偏移之前,断言就永远等不到它。
+        还要落在最后一个换行之后(一个完整行的边界)——上一个 app 退出时 app.log 可能正写到半行,
+        那半行于是被算进「本次新增」;它只是多读一行别人的日志,不会漏掉新 app 自己的行。
+        """
         app_log = self.home / "logs/app.log"
+        offset = 0
+        if app_log.exists():
+            with open(app_log, "rb") as f:
+                size = f.seek(0, 2)
+                back = min(size, 4096)
+                f.seek(size - back)
+                tail = f.read()
+            last_nl = tail.rfind(b"\n")
+            offset = (size - back) + last_nl + 1 if last_nl >= 0 else 0
         fh = open(self.home / "app-stdout.log", "ab")
         try:
             self.app = subprocess.Popen(
@@ -179,11 +193,13 @@ class Run:
             )
         finally:
             fh.close()
-        return app_log.stat().st_size if app_log.exists() else 0
+        return offset
 
     def app_log_since(self, offset: int) -> str:
         p = self.home / "logs/app.log"
-        return p.read_text(encoding="utf-8", errors="replace")[offset:] if p.exists() else ""
+        # offset 是字节偏移(launch_app 用 seek 取的),所以要按字节切、再解码。
+        # read_text() 之后再切是按字符数:ui.dom 那行里有中文,两者会错位,切进去的位置就不对了。
+        return p.read_bytes()[offset:].decode("utf-8", errors="replace") if p.exists() else ""
 
     def launch(self) -> object:
         self.write_config()
@@ -204,6 +220,24 @@ class Run:
             return f"app({self.app.pid}) 名下没有跑 daemon.js 的 node 子进程;daemon.out.log:{(self.home / 'logs/daemon.out.log').read_text(errors='replace')[-300:] if (self.home / 'logs/daemon.out.log').exists() else '(无)'}"
         if not all("node" in sh(["ps", "-o", "command=", "-p", str(pid)]).stdout for pid in self.daemon_pids):
             return "daemon.js 的子进程不是 node"
+
+    def ui_renders(self) -> object:
+        """界面真的画出来了。app 在页面加载完后把 DOM 的状态记成一行 ui.dom;白屏时要么没有这行,要么 views 是 0。"""
+        if not wait_until(lambda: "ui.dom " in self.app_log_since(self.log_offset) or "ui.failed" in self.app_log_since(self.log_offset), 20):
+            return f"20 s 内 app.log 没有 ui.dom / ui.failed:{self.app_log_since(self.log_offset)[-300:]!r}"
+        tail = self.app_log_since(self.log_offset)
+        failed = [l for l in tail.splitlines() if "ui.failed" in l]
+        if failed:
+            return f"界面加载失败:{failed[-1]}"
+        line = next(l for l in reversed(tail.splitlines()) if "ui.dom " in l)
+        try:
+            dom = json.loads(line.split("ui.dom ", 1)[1])
+        except ValueError:
+            return f"ui.dom 不是 JSON:{line!r}"
+        text = dom.get("text") or ""
+        if dom.get("views", 0) < 2 or not all(word in text for word in ("概览", "设置")):
+            return f"页面没画出来(白屏):{dom}"
+        return None
 
     def app_bridge(self) -> object:
         """设置页的「开机启动」靠两个文件和 app 说话(http.rs 的 app_patch):状态是登录项的真实状态,改了要等 app 在心跳里应用。
@@ -366,6 +400,7 @@ def main() -> int:
         check("Info.plist 合法、LSUIElement 为 true、网关与 daemon 都在包里", run.bundle)
         check(f"拉起 tcn.app 后 {HEALTH} 在 30 s 内应答", run.launch)
         check("网关与 daemon.js 都是 app 的子进程", run.child_processes)
+        check("界面画出来了(不是白屏):app.log 有 ui.dom,页面里有视图和导航", run.ui_renders)
         check("设置页的「开机启动」:状态是登录项的真实状态,改了经 app 生效,再改回去", run.app_bridge)
         check("SIGTERM 结束 app:10 s 内 app、网关、daemon 都退出,端口不再应答", run.quit_app)
         check("端口被占:单起的网关仍拥有端口,app 活着且 5 s 后没有自己的网关", run.port_taken)
