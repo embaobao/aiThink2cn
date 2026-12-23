@@ -46,6 +46,10 @@ def sh(cmd: list[str], **kw: Any) -> str:
 
 
 def need(cmd: str) -> None:
+    # dry-run 只打印计划,本机装没装这个助手不影响计划的内容:命令不在就说明一句,不算失败
+    if DRY and not shutil.which(cmd):
+        print(f"    (本机找不到 {cmd}:真装的时候这一步会停在这里)")
+        return
     if not shutil.which(cmd):
         raise Stop(f"找不到命令 {cmd}:这个助手没装在本机,或者不在 PATH 里。")
 

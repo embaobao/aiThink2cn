@@ -14,6 +14,8 @@
 ### 修复
 
 - 安装向导的 omp 卸载:omp 19.8.11 起 `omp uninstall` 不再是顶层命令,改为 `omp plugin uninstall <name>`;卸载的名字按 `package.json` 的 `name` 取(`tcn-omp-bilingual`),不再按目录名。
+- 安装向导不带 `--yes`(只打印计划)时,本机没装某个助手不再算「没装成」、不再以退出码 1 结束:计划照样打印,只在那个宿主下提示一句「本机找不到 omp」。带 `--yes` 真装时命令缺失仍然失败。
+- 安装向导检查用的假 omp 桩在 dash 下语法不通(CI 的 `/bin/sh` 是 dash,本机是 bash),导致 CI 的 python 作业全红而本机绿;桩改为 dash 可解析的写法,并在写完后用 `dash -n` 自检。
 
 ## [0.2.3] - 2026-12-23
 
