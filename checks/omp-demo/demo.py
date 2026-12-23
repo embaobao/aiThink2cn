@@ -94,15 +94,17 @@ def main() -> int:
 		subprocess.run(["tmux", "kill-session", "-t", SESSION], capture_output=True)
 		subprocess.run(["tmux", "new-session", "-d", "-s", SESSION, "-x", "116", "-y", "64", "-c", str(OUT / "cwd"), wrapped], check=True)
 		# omp 的日志文件名带 PID(omp.<日期>.<pid>.log):记下本次 omp 的 PID,断言据此找这一次的日志,不读用户自己会话的。
-		# 不按命令行文本匹配(窗格里还有一层 zsh -c 包装,命令行同样含 omp 和模型名):从 tmux 窗格进程出发,
-		# 找可执行名恰为 omp 的子进程
+		# 不按命令行文本模糊匹配(窗格里还有一层 zsh -c 包装,命令行同样含 omp 和模型名):从 tmux 窗格进程出发,
+		# 找 argv 里有一项解析后恰为 omp 脚本的子进程。omp 19.8.11 起进程是 bun 跑脚本,comm 和 argv[0] 都是 bun,
+		# 按「可执行名 == omp」找不到了;zsh 包装层的 argv 里没有这个脚本,别的 bun 进程跑的是别的脚本。
 		def find_omp_pid() -> str:
+			omp_script = os.path.realpath(omp_bin)
 			pane = subprocess.run(["tmux", "display", "-p", "-t", SESSION, "#{pane_pid}"], capture_output=True, text=True).stdout.strip()
 			for _ in range(40):
 				kids = subprocess.run(["pgrep", "-P", pane], capture_output=True, text=True).stdout.split() if pane else []
 				for kid in kids:
-					comm = subprocess.run(["ps", "-o", "comm=", "-p", kid], capture_output=True, text=True).stdout.strip()
-					if os.path.basename(comm) == os.path.basename(omp_bin):
+					argv = subprocess.run(["ps", "-ww", "-o", "command=", "-p", kid], capture_output=True, text=True).stdout.split()
+					if any(os.path.realpath(a) == omp_script for a in argv if os.path.isabs(a) or "/" in a):
 						return kid
 				time.sleep(0.25)
 			return ""
