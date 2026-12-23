@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### 文档
+
+- **README 重写**:318 行 → 110 行,中英两个版本结构对称。只留是什么、三步上手、宿主表、MCP、文档索引;工作原理、端点、配置段、目录结构移出,它们在 `docs/` 与 `AGENTS.md` 里都有原处。页头加了仓库标识。
+- **安装指南** `docs/install.md`:网关与适配器分开装、每个宿主装完还要做什么、让 agent 挂 MCP、更新、卸载、常见问题。
+- **发布流程** `docs/release.md`:版本号、全量检查、打包、tag、发布后验证,以及当前的签名现状(ad-hoc,未公证)。
+- **agent 交付文件** `skills/tcn/SKILL.md`:先看现状 → 安装 → 配置 → 验证 → 排查,以及不要做的事。
+
+### 修复
+
+- 安装向导的 omp 卸载:omp 19.8.11 起 `omp uninstall` 不再是顶层命令,改为 `omp plugin uninstall <name>`;卸载的名字按 `package.json` 的 `name` 取(`tcn-omp-bilingual`),不再按目录名。
+
 ## [0.2.3] - 2026-12-23
 
 ### 新增

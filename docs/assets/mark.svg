@@ -1,0 +1,17 @@
+<!-- tcn 的标识(若山:山 + 月缺 + 月点)。几何与 apps/tcn-app/gen_icon.swift 同源:那里把 viewBox 0 -2 100 100
+     放进方块的 80%,即 x' = 1.024·x + 12.8、y' = 1.024·(y + 2) + 12.8;这里直接写成换算后的坐标。改一处要同步另一处。 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f4f4f6"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <mask id="bite" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+      <rect width="128" height="128" fill="#ffffff"/>
+      <circle cx="82.432" cy="45.568" r="13.312" fill="#000000"/>
+    </mask>
+  </defs>
+  <rect x="0.5" y="0.5" width="127" height="127" rx="28.2" fill="url(#tile)" stroke="#e3e3e8"/>
+  <path d="M64 37.376 94.72 88.576 33.28 88.576Z" fill="#1c1c21" mask="url(#bite)"/>
+  <circle cx="82.432" cy="45.568" r="6.144" fill="#4f46e5"/>
+</svg>
