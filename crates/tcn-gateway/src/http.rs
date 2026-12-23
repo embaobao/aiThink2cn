@@ -11,17 +11,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query, State},
+    extract::{Path as AxumPath, Query, Request, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{any, get, patch, post},
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -78,6 +79,9 @@ pub struct AppState {
     pub cache_path: Option<PathBuf>,
     pub engine_factory: Option<EngineFactory>,
     pub scripts: Arc<Scripts>,
+    /// 挂在 `/mcp` 的 MCP 服务(Streamable HTTP);工具经 `base_url` 回环调本进程的管理端点。
+    pub(crate) mcp: crate::mcp::HttpMcp,
+    pub mcp_url: String,
     started_at: Instant,
 }
 
@@ -124,6 +128,11 @@ pub fn app_with_options(
 ) -> Router {
     let queue_max = cfg.scheduler.queue_max.max(0) as usize;
     let scripts = opts.scripts.unwrap_or_default();
+    // 网关自己的地址:监听在 0.0.0.0 / :: 这类「任意」地址时,自己连自己也要走回环
+    let host = loopback_if_unspecified(&cfg.gateway.host).to_owned();
+    let port = cfg.gateway.port;
+    let mcp_url = format!("http://{host}:{port}/mcp");
+    let mcp = crate::mcp::http_service(format!("http://{host}:{port}"));
     let r = scripts.refresh();
     scripts.log_refresh(&r);
     let state = AppState {
@@ -140,6 +149,8 @@ pub fn app_with_options(
         records_unavailable: opts.records_unavailable,
         cache_path: opts.cache_path,
         engine_factory: opts.engine_factory,
+        mcp,
+        mcp_url,
         scripts,
         started_at: Instant::now(),
     };
@@ -165,6 +176,10 @@ pub fn app_with_options(
         .route("/records/search", get(records_search))
         .route("/translate", post(translate))
         .route("/translate/batch", post(translate_batch))
+        .route("/mcp", any(mcp_handler))
+        .route("/engines/discover", get(engines_discover))
+        .route("/engines/models", get(engines_models))
+        .route("/app", patch(app_patch))
         .with_state(state)
         .fallback(not_found);
     Router::new()
@@ -674,7 +689,7 @@ fn config_payload(cfg: &Config) -> Result<(String, Value), Response> {
             "config": masked,
             "registry": registry_json(),
             "version": version,
-            // 插件契约:七个宿主插件只读下面三个块(snake_case),不读 registry。
+            // 插件契约:八个宿主插件只读下面三个块(snake_case),不读 registry。
             "policy": cfg.policy,
             "display": cfg.display,
             "links": cfg.links,
@@ -1689,6 +1704,306 @@ async fn status(State(state): State<AppState>) -> Response {
         },
         "cache": { "entries": cache_entries },
         "records": { "count": records_count, "available": state.records.is_some() },
+        // MCP:地址给客户端配,stdio 命令给只会起子进程的客户端(当前这个可执行文件的绝对路径)
+        "mcp": {
+            "url": state.mcp_url,
+            "tools": crate::mcp::tool_count(),
+            "stdio": std::env::current_exe().ok().map(|p| format!("{} mcp", p.display())),
+        },
+        // tcn.app 在不在带这个网关(见 `app_state`):在,设置页才能改「开机启动」
+        "app": app_state(state.config_path.as_deref()),
     }))
     .into_response()
+}
+
+// ── MCP(Streamable HTTP) ───────────────────────────────
+
+/// MCP 的 HTTP 入口。Host / Origin 校验在 rmcp 的服务里(回环 + 本机源);这里只把它的应答体交给 axum:
+/// 它给的是 `BoxBody<Bytes, Infallible>`,axum 的 Body 能直接包。
+async fn mcp_handler(State(state): State<AppState>, req: Request) -> Response {
+    // 服务里只有 Arc,克隆是廉价的;Arc 本身不能可变借用,而 Service::call 要 &mut
+    let mut svc = (*state.mcp).clone();
+    let res = tower_service::Service::call(&mut svc, req)
+        .await
+        .unwrap_or_else(|e| match e {});
+    let (parts, body) = res.into_parts();
+    Response::from_parts(parts, axum::body::Body::new(body))
+}
+
+// ── 本地网关检测 + 列模型(设置页「翻译引擎」用) ────────────────
+
+/// 已知的本地 OpenAI 兼容网关:`GET {base}/models` 列模型,`{base}/chat/completions` 用模型。
+/// `(id, 显示名, base_url, 选它时一并填的 api_key;空串 = 不用填)`。
+const LOCAL_GATEWAYS: [(&str, &str, &str, &str); 2] = [
+    ("ollama", "Ollama", "http://127.0.0.1:11434/v1", ""),
+    // magpie 自己的 pi 扩展也是拿 `magpie` 当 key(它不校验,但客户端要有一个)
+    ("magpie", "magpie", "http://127.0.0.1:3425/v1", "magpie"),
+];
+
+/// 探测一个本地网关最多等多久:两个并发,页面上的「检测」按钮不该卡。
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2500);
+
+fn loopback_if_unspecified(host: &str) -> &str {
+    match host.trim() {
+        "" | "0.0.0.0" | "::" | "[::]" | "*" => "127.0.0.1",
+        h => h,
+    }
+}
+
+/// `http(s)://host[:port][/…]` 的 host 是不是回环。只认字面的回环地址和 `localhost`,不解析名字
+/// (`localhost` 以外的名字可能解析到别的机器)。
+fn is_loopback_url(url: &str) -> bool {
+    let Ok(uri) = url.parse::<axum::http::Uri>() else {
+        return false;
+    };
+    if !matches!(uri.scheme_str(), Some("http" | "https")) {
+        return false;
+    }
+    let host = uri
+        .host()
+        .unwrap_or("")
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    host == "localhost"
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// 两个 base_url 指的是不是同一个地方(忽略大小写的主机、末尾的斜杠和 `/chat/completions`)。
+fn same_base_url(a: &str, b: &str) -> bool {
+    let norm = |u: &str| {
+        let u = u.trim().trim_end_matches('/');
+        let u = u.strip_suffix("/chat/completions").unwrap_or(u);
+        let (scheme, rest) = u.split_once("://").unwrap_or(("", u));
+        format!("{scheme}://{}", rest.to_lowercase())
+    };
+    !a.trim().is_empty() && norm(a) == norm(b)
+}
+
+/// 一次 `GET {base}/models` 的结果。
+struct ModelListing {
+    status: Option<StatusCode>,
+    ms: u64,
+    models: Vec<String>,
+    error: Option<String>,
+}
+
+/// 列一个 OpenAI 兼容网关的模型。`api_key` 只在调用方确认「这个地址就是配置里那一档」时才传进来。
+/// 整次(连接 + 读应答)最多 `PROBE_TIMEOUT`。
+async fn list_models(base_url: &str, api_key: Option<String>) -> ModelListing {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/chat/completions").unwrap_or(base);
+    let url = format!("{base}/models");
+    let started = Instant::now();
+    let attempt = async {
+        let mut req = reqwest::Client::new().get(&url);
+        if let Some(k) = api_key.filter(|k| !k.is_empty()) {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
+        let res = req.send().await?;
+        let status = res.status();
+        let text = res.text().await?;
+        Ok::<_, reqwest::Error>((status, text))
+    };
+    let ms = started.elapsed().as_millis() as u64;
+    let (status, text) = match tokio::time::timeout(PROBE_TIMEOUT, attempt).await {
+        Err(_) => {
+            return ModelListing {
+                status: None,
+                ms,
+                models: vec![],
+                error: Some("timeout".into()),
+            };
+        }
+        Ok(Err(e)) if e.is_connect() => {
+            return ModelListing {
+                status: None,
+                ms,
+                models: vec![],
+                error: Some("not_running".into()),
+            };
+        }
+        Ok(Err(e)) => {
+            return ModelListing {
+                status: None,
+                ms,
+                models: vec![],
+                error: Some(e.to_string()),
+            };
+        }
+        Ok(Ok(pair)) => pair,
+    };
+    let models = serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|v| {
+            let ids = v["data"].as_array()?;
+            Some(
+                ids.iter()
+                    .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or_default();
+    if !status.is_success() {
+        return ModelListing {
+            status: Some(status),
+            ms,
+            models: vec![],
+            // 401 / 403:地址对、要密钥 —— 设置页据此提示去填 api_key
+            error: Some(
+                if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+                    "needs_key".into()
+                } else {
+                    format!("http {}", status.as_u16())
+                },
+            ),
+        };
+    }
+    if models.is_empty() {
+        return ModelListing {
+            status: Some(status),
+            ms,
+            models,
+            error: Some("no_models".into()),
+        };
+    }
+    ModelListing {
+        status: Some(status),
+        ms,
+        models,
+        error: None,
+    }
+}
+
+/// 探测一个已知本地网关。参数都是 `'static`(来自 `LOCAL_GATEWAYS`),好让两个探测真正并发。
+async fn probe_local(
+    id: &'static str,
+    name: &'static str,
+    base: &'static str,
+    key: &'static str,
+) -> Value {
+    let m = list_models(base, (!key.is_empty()).then(|| key.to_owned())).await;
+    json!({
+        "id": id, "name": name, "base_url": base,
+        "api_key": if key.is_empty() { Value::Null } else { json!(key) },
+        "up": m.error.is_none(), "ms": m.ms, "error": m.error, "models": m.models,
+    })
+}
+
+/// 探测已知的本地网关,顺带列出各自的模型:页面打开「翻译引擎」组时调一次,两个并发。
+async fn engines_discover() -> Response {
+    let [(id0, name0, base0, key0), (id1, name1, base1, key1)] = LOCAL_GATEWAYS;
+    let (a, b) = tokio::join!(
+        probe_local(id0, name0, base0, key0),
+        probe_local(id1, name1, base1, key1)
+    );
+    Json(json!({ "local": [a, b] })).into_response()
+}
+
+#[derive(Deserialize)]
+struct ModelsQuery {
+    url: String,
+    /// 哪一档的密钥可以带:`translator` / `fallback`。只在 `url` 和那一档配置的 `base_url` 是同一个地方时才带。
+    #[serde(default)]
+    key: Option<String>,
+}
+
+/// 列一个 base_url 的模型(设置页的模型下拉框)。只认回环地址:这是给「本地网关」用的,
+/// 不让网关替页面去探别的机器。
+async fn engines_models(State(state): State<AppState>, Query(q): Query<ModelsQuery>) -> Response {
+    let url = q.url.trim().trim_end_matches('/').to_owned();
+    if !is_loopback_url(&url) {
+        return bad(format!("只认本机地址(127.0.0.1 / localhost):{url}"));
+    }
+    let cfg = { state.pipeline.read().await.cfg.clone() };
+    let t = &cfg.translator;
+    let api_key = match q.key.as_deref() {
+        Some("translator") if same_base_url(&t.base_url, &url) => t.api_key.clone(),
+        Some("fallback") if same_base_url(&t.fallback.base_url, &url) => t.fallback.api_key.clone(),
+        _ => String::new(),
+    };
+    let m = list_models(&url, Some(api_key).filter(|k| !k.is_empty())).await;
+    Json(json!({
+        "url": url, "up": m.error.is_none(),
+        "status": m.status.map(|s| s.as_u16()), "ms": m.ms, "error": m.error, "models": m.models,
+    }))
+    .into_response()
+}
+
+// ── tcn.app 的状态桥(「开机启动」开关) ────────────────────
+
+/// tcn.app 写在数据目录(配置文件旁边)的状态文件;它和网关之间靠两个文件说话,不开端口:
+/// - `app.json`:app 写。`gatewayPid` 是它带起来的网关 —— 等于本进程,才说明「这个网关是 app 带的」。
+/// - `app.request`:网关写 `{ id, launchAtLogin }`,app 在心跳里读到就调 `SMAppService`、改写 `app.json`、删掉它。
+const APP_STATE_FILE: &str = "app.json";
+const APP_REQUEST_FILE: &str = "app.request";
+
+/// `(数据目录, app.json 的内容)`。配置文件都定不下来(用内置默认值)或 app 没写过 → None。
+fn app_state(config_path: Option<&Path>) -> Value {
+    let Some(dir) = config_path.and_then(Path::parent) else {
+        return json!({ "managed": false, "launchAtLogin": Value::Null });
+    };
+    let state = fs::read_to_string(dir.join(APP_STATE_FILE))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    match state {
+        Some(a) if a["gatewayPid"].as_u64() == Some(u64::from(std::process::id())) => json!({
+            "managed": true,
+            "launchAtLogin": a["launchAtLogin"].clone(),
+            "supported": a["supported"].as_bool().unwrap_or(true),
+        }),
+        _ => json!({ "managed": false, "launchAtLogin": Value::Null }),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AppPatchBody {
+    launch_at_login: Option<bool>,
+}
+
+/// 改「开机启动」:写一个请求文件,tcn.app 在心跳里应用(它才有 `SMAppService` 可调)。
+/// 请求带着递增的 id,应用完 app 会删掉文件;页面轮询 `/status` 的 `app.launchAtLogin` 看结果。
+async fn app_patch(State(state): State<AppState>, Json(body): Json<AppPatchBody>) -> Response {
+    let Some(dir) = state.config_path.as_deref().and_then(Path::parent) else {
+        return app_unmanaged();
+    };
+    let a = app_state(state.config_path.as_deref());
+    if a["managed"] != json!(true) {
+        return app_unmanaged();
+    }
+    if a["supported"] == json!(false) {
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "这台机器的系统版本不支持登录项" })),
+        )
+            .into_response();
+    }
+    let Some(want) = body.launch_at_login else {
+        return bad("要给 launchAtLogin: true / false");
+    };
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    let req = json!({ "id": NEXT_ID.fetch_add(1, Ordering::Relaxed), "launchAtLogin": want });
+    let tmp = dir.join(format!("{APP_REQUEST_FILE}.tmp"));
+    if let Err(e) =
+        fs::write(&tmp, req.to_string()).and_then(|_| fs::rename(&tmp, dir.join(APP_REQUEST_FILE)))
+    {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(
+                json!({ "error": format!("写不了 {}: {e}", dir.join(APP_REQUEST_FILE).display()) }),
+            ),
+        )
+            .into_response();
+    }
+    (StatusCode::ACCEPTED, Json(json!({ "requested": want }))).into_response()
+}
+
+fn app_unmanaged() -> Response {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({ "error": "这个网关不是 tcn.app 带起来的,改不了登录项:打开 tcn.app,或在系统设置 › 通用 › 登录项里加" })),
+    )
+        .into_response()
 }

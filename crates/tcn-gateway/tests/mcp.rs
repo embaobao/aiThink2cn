@@ -195,9 +195,18 @@ async fn all_nine_tools_are_listed_with_their_parameters() {
             .input_schema
             .clone()
     };
+    // config_set 三种给法(单键 / 批量 / 都给)都在参数里校验,schema 层面没有必填项
+    assert!(
+        schema("tcn_config_set").get("required").is_none(),
+        "{:?}",
+        schema("tcn_config_set")
+    );
     assert_eq!(
-        schema("tcn_config_set")["required"],
-        json!(["key", "value"])
+        schema("tcn_config_set")["properties"]
+            .as_object()
+            .map(|o| o.keys().cloned().collect::<Vec<_>>()),
+        Some(vec!["key".into(), "set".into(), "value".into()]),
+        "key / value / set 三个参数"
     );
     assert_eq!(schema("tcn_script_set")["required"], json!(["name"]));
     assert!(
@@ -228,6 +237,12 @@ async fn status_reports_chain_without_secrets() {
     assert_eq!(v["overview"]["engines"].as_array().map(Vec::len), Some(3));
     let raw = v.to_string();
     assert!(!raw.contains("api_key"), "status 不带 api_key 字段");
+    // MCP 自己的地址和工具数:设置页照这个显示
+    assert_eq!(v["mcp"]["url"], json!(format!("{base}/mcp")));
+    assert_eq!(v["mcp"]["tools"], json!(9));
+    let stdio = v["mcp"]["stdio"].as_str().expect("stdio command");
+    assert!(stdio.ends_with("tcn-gateway mcp"), "{stdio}");
+    assert!(stdio.starts_with('/'), "是绝对路径,客户端直接抄: {stdio}");
 }
 
 #[tokio::test]
@@ -287,8 +302,7 @@ async fn config_set_validates_then_writes_file_and_takes_effect() {
     )
     .await;
     assert!(!err, "{text}");
-    assert_eq!(v["key"], json!("policy.min_words"));
-    assert_eq!(v["value"], json!(7));
+    assert_eq!(v["applied"]["policy.min_words"], json!(7));
     assert_eq!(v["engine_rebuilt"], json!(false));
     let on_disk: Value =
         json5::from_str(&fs::read_to_string(dir.join("config.json5")).expect("config on disk"))
@@ -326,6 +340,79 @@ async fn config_set_validates_then_writes_file_and_takes_effect() {
     .await;
     assert!(!err, "{text}");
     assert_eq!(v["engine_rebuilt"], json!(true));
+
+    // 批量:一次改几个键,全部生效
+    let (err, v, text) = call(
+        &c,
+        "tcn_config_set",
+        Some(json!({ "set": { "policy.min_chars": 9, "policy.min_words": 4 } })),
+    )
+    .await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        v["applied"],
+        json!({ "policy.min_chars": 9, "policy.min_words": 4 })
+    );
+    assert_eq!(v["engine_rebuilt"], json!(false));
+    let on_disk: Value =
+        json5::from_str(&fs::read_to_string(dir.join("config.json5")).expect("config on disk"))
+            .expect("json5");
+    assert_eq!(on_disk["policy"]["min_chars"], json!(9));
+    assert_eq!(on_disk["policy"]["min_words"], json!(4));
+
+    // 批量里有一个不对:一个都不改(文件和之前一样)
+    let (err, _, text) = call(
+        &c,
+        "tcn_config_set",
+        Some(json!({ "set": { "policy.min_chars": 12, "policy.min_words": "x" } })),
+    )
+    .await;
+    assert!(err && text.contains("policy.min_words"), "{text}");
+    let on_disk: Value =
+        json5::from_str(&fs::read_to_string(dir.join("config.json5")).expect("config on disk"))
+            .expect("json5");
+    assert_eq!(on_disk["policy"]["min_chars"], json!(9), "批量失败不落盘");
+    assert_eq!(on_disk["policy"]["min_words"], json!(4));
+
+    // 只给 key 不给 value、什么都不给:都是参数错误,不打网关
+    assert!(
+        call(
+            &c,
+            "tcn_config_set",
+            Some(json!({ "key": "policy.min_chars" }))
+        )
+        .await
+        .0
+    );
+    assert!(call(&c, "tcn_config_set", Some(json!({}))).await.0);
+
+    // 按分组看:只回这个分组的键,带说明和当前值
+    let (err, v, text) = call(&c, "tcn_config_get", Some(json!({ "group": "policy" }))).await;
+    assert!(!err, "{text}");
+    assert_eq!(v["label"], json!("翻译策略"));
+    let entries = v["entries"].as_array().expect("entries");
+    assert!(entries.len() >= 4, "策略组不止一两个键: {entries:?}");
+    assert!(entries.iter().all(|e| e["group"] == "policy"));
+    let mw = entries
+        .iter()
+        .find(|e| e["key"] == "policy.min_words")
+        .expect("min_words listed");
+    assert_eq!(mw["value"], json!(4));
+    assert!(mw["help"].as_str().is_some_and(|h| !h.is_empty()));
+    let (err, _, text) = call(&c, "tcn_config_get", Some(json!({ "group": "nope" }))).await;
+    assert!(
+        err && text.contains("policy") && text.contains("translator"),
+        "{text}"
+    );
+    // key 优先于 group
+    let (err, v, _) = call(
+        &c,
+        "tcn_config_get",
+        Some(json!({ "key": "translator.model", "group": "policy" })),
+    )
+    .await;
+    assert!(!err);
+    assert_eq!(v["key"], json!("translator.model"));
 }
 
 #[tokio::test]
@@ -343,7 +430,7 @@ async fn secret_is_write_only() {
     )
     .await;
     assert!(!err, "{text}");
-    assert_eq!(v["value"], json!("***"));
+    assert_eq!(v["applied"]["translator.api_key"], json!("***"));
     assert!(!text.contains(KEY), "写密钥的回显不能带明文: {text}");
     // 读密钥:打码
     let (_, v, text) = call(
@@ -544,4 +631,442 @@ async fn gateway_down_is_a_clear_tool_error_not_a_crash() {
         text.contains("网关不在") && text.contains("TCN_GATEWAY_URL"),
         "要说清怎么办: {text}"
     );
+}
+
+// ── Streamable HTTP 传输:客户端只要一个地址,和网关装在哪无关 ───────────────
+
+use rmcp::transport::streamable_http_client::{
+    StreamableHttpClientTransport, StreamableHttpClientTransportConfig,
+};
+
+async fn connect_http(base: &str) -> Client {
+    let transport = StreamableHttpClientTransport::with_client(
+        reqwest::Client::new(),
+        StreamableHttpClientTransportConfig::with_uri(format!("{base}/mcp")),
+    );
+    ().serve(transport).await.expect("http mcp handshake")
+}
+
+#[tokio::test]
+async fn http_transport_serves_the_same_tools_as_stdio() {
+    let dir = TempDir::new();
+    let (_gw, base) = start_gateway(&dir.0);
+    let c = connect_http(&base).await;
+    let tools = c.list_all_tools().await.expect("list_tools");
+    let mut names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
+    names.sort();
+    assert_eq!(names.len(), 9, "{names:?}");
+    // 一条完整的 agent 流程全走 HTTP:看策略分组 → 批量改 → 试译 → 看现状
+    let (err, v, text) = call(&c, "tcn_config_get", Some(json!({ "group": "policy" }))).await;
+    assert!(!err, "{text}");
+    assert!(v["entries"].as_array().is_some_and(|e| !e.is_empty()));
+    let (err, v, text) = call(
+        &c,
+        "tcn_config_set",
+        Some(json!({ "set": { "policy.min_words": 3, "policy.min_chars": 8 } })),
+    )
+    .await;
+    assert!(!err, "{text}");
+    assert_eq!(v["applied"]["policy.min_words"], json!(3));
+    let (err, v, text) = call(
+        &c,
+        "tcn_translate",
+        Some(json!({ "text": "The build finished without errors." })),
+    )
+    .await;
+    assert!(!err, "{text}");
+    assert_eq!(
+        v["zh"],
+        Value::Null,
+        "没有可用引擎,这一段没译出来,但工具是通的"
+    );
+    let (err, v, text) = call(&c, "tcn_status", None).await;
+    assert!(!err, "{text}");
+    assert_eq!(v["gateway"]["version"], json!(env!("CARGO_PKG_VERSION")));
+}
+
+#[tokio::test]
+async fn http_transport_tool_call_latency() {
+    // 性能基线(打印,不卡死上限):MCP 服务挂在网关进程里,工具经回环 keep-alive 调自己的端点。
+    // 每次调用是一次 HTTP 往返 + 一次回环往返,毫秒级;要是退化成几十毫秒,说明连接没复用。
+    let dir = TempDir::new();
+    let (_gw, base) = start_gateway(&dir.0);
+    let c = connect_http(&base).await;
+    let mut samples = Vec::new();
+    for _ in 0..30 {
+        let t = Instant::now();
+        let (err, _, text) = call(&c, "tcn_status", None).await;
+        assert!(!err, "{text}");
+        samples.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p50 = samples[samples.len() / 2];
+    let p90 = samples[samples.len() * 9 / 10];
+    eprintln!("tcn_status over HTTP: p50 {p50:.2} ms, p90 {p90:.2} ms (n=30)");
+    assert!(
+        p50 < 50.0,
+        "中位耗时 {p50:.1} ms,高得不像回环:连接池没复用?"
+    );
+}
+
+#[tokio::test]
+async fn http_transport_rejects_foreign_origins() {
+    let dir = TempDir::new();
+    let (_gw, base) = start_gateway(&dir.0);
+    let init = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } }
+    });
+    let post = |origin: Option<&str>| {
+        let mut r = reqwest::Client::new()
+            .post(format!("{base}/mcp"))
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .json(&init);
+        if let Some(o) = origin {
+            r = r.header("origin", o);
+        }
+        r
+    };
+    // MCP 客户端不发 Origin:照常
+    assert_eq!(
+        post(None).send().await.expect("send").status().as_u16(),
+        200
+    );
+    // 浏览器页面发的 Origin:不是本机源就拒(DNS 重绑定 / 跨站驱动 agent 的工具)
+    for bad in [
+        "https://evil.example",
+        "http://127.0.0.1.evil.example:8080",
+        "null",
+    ] {
+        let code = post(Some(bad))
+            .send()
+            .await
+            .expect("send")
+            .status()
+            .as_u16();
+        assert_eq!(code, 403, "Origin {bad:?} 要被拒,得到 {code}");
+    }
+    // 本机的页面(比如跑在 localhost 上的别的工具)可以
+    assert_eq!(
+        post(Some("http://localhost:3000"))
+            .send()
+            .await
+            .expect("send")
+            .status()
+            .as_u16(),
+        200
+    );
+    assert_eq!(
+        post(Some("http://127.0.0.1:5173"))
+            .send()
+            .await
+            .expect("send")
+            .status()
+            .as_u16(),
+        200
+    );
+    // Host 校验:只认回环(防 DNS 重绑定)
+    let code = reqwest::Client::new()
+        .post(format!("{base}/mcp"))
+        .header("host", "rebind.attacker.example:18080")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .json(&init)
+        .send()
+        .await
+        .expect("send")
+        .status()
+        .as_u16();
+    assert_eq!(code, 403, "非回环的 Host 要被拒,得到 {code}");
+}
+
+// ── 本地网关检测 ──────────────────────────────────────────
+
+#[tokio::test]
+async fn discovery_lists_models_and_only_sends_the_key_to_its_own_url() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let server = MockServer::start().await;
+    for p in ["/v1/models", "/other/models"] {
+        Mock::given(method("GET"))
+            .and(path(p))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "data": [{ "id": "m-a" }, { "id": "m-b" }] })),
+            )
+            .mount(&server)
+            .await;
+    }
+    let dir = TempDir::new();
+    let (_gw, base) = start_gateway(&dir.0);
+    let client = reqwest::Client::new();
+    // 这台假网关收到的 /models 请求数:每一步只看这之后新进来的(wiremock 的 reset 连 mock 一起清,不能用)
+    async fn hits(server: &MockServer) -> usize {
+        server
+            .received_requests()
+            .await
+            .expect("requests recorded")
+            .iter()
+            .filter(|r| r.url.path().ends_with("/models"))
+            .count()
+    }
+    // 第 `since` 个之后收到的 /models 请求带的 Authorization(按顺序;None = 没带)
+    async fn auth_headers_since(server: &MockServer, since: usize) -> Vec<Option<String>> {
+        server
+            .received_requests()
+            .await
+            .expect("requests recorded")
+            .into_iter()
+            .filter(|r| r.url.path().ends_with("/models"))
+            .skip(since)
+            .map(|r| {
+                r.headers
+                    .get("authorization")
+                    .map(|v| v.to_str().unwrap_or("").to_owned())
+            })
+            .collect()
+    }
+
+    // 没配过的地址:不带任何密钥
+    let n0 = hits(&server).await;
+    let v: Value = client
+        .get(format!("{base}/engines/models?url={}/v1", server.uri()))
+        .send()
+        .await
+        .expect("send")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(v["up"], json!(true), "{v}");
+    assert_eq!(v["models"], json!(["m-a", "m-b"]));
+    assert_eq!(
+        auth_headers_since(&server, n0).await,
+        vec![None],
+        "没配过的地址不带密钥"
+    );
+
+    // 把这一档配成这个地址 + 密钥:同一个地址(末尾斜杠也算同一个)列模型时带上密钥
+    let r: Value = client
+        .patch(format!("{base}/config"))
+        .json(&json!({ "set": { "translator.base_url": format!("{}/v1/", server.uri()), "translator.api_key": "sk-test-synthetic-0002" } }))
+        .send()
+        .await
+        .expect("send")
+        .json()
+        .await
+        .expect("json");
+    assert!(r["error"].is_null(), "{r}");
+    let n1 = hits(&server).await;
+    let v: Value = client
+        .get(format!(
+            "{base}/engines/models?url={}/v1&key=translator",
+            server.uri()
+        ))
+        .send()
+        .await
+        .expect("send")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(v["models"], json!(["m-a", "m-b"]));
+    assert_eq!(
+        auth_headers_since(&server, n1).await,
+        vec![Some("Bearer sk-test-synthetic-0002".to_owned())],
+        "配了密钥的那一档,列自己的地址时带密钥"
+    );
+
+    // 同一台机器上的另一个路径:不是配置里的那个地址,密钥不发
+    let n2 = hits(&server).await;
+    let v: Value = client
+        .get(format!(
+            "{base}/engines/models?url={}/other&key=translator",
+            server.uri()
+        ))
+        .send()
+        .await
+        .expect("send")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(v["up"], json!(true));
+    assert_eq!(
+        auth_headers_since(&server, n2).await,
+        vec![None],
+        "别的地址不带密钥"
+    );
+
+    // 不是本机地址:直接拒,不出发
+    for u in [
+        "http://10.0.0.1:1/v1",
+        "http://example.com/v1",
+        "file:///etc/passwd",
+        "ftp://127.0.0.1/v1",
+    ] {
+        let r = client
+            .get(format!("{base}/engines/models?url={u}"))
+            .send()
+            .await
+            .expect("send");
+        assert_eq!(r.status().as_u16(), 400, "{u} 要被拒");
+    }
+    // 没在跑的地址:说清楚是没起,不是报错
+    let dead_port = free_port();
+    let v: Value = client
+        .get(format!(
+            "{base}/engines/models?url=http://127.0.0.1:{dead_port}/v1"
+        ))
+        .send()
+        .await
+        .expect("send")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(v["up"], json!(false));
+    assert_eq!(v["error"], json!("not_running"));
+}
+
+#[tokio::test]
+async fn discovery_reports_the_known_local_gateways() {
+    let dir = TempDir::new();
+    let (_gw, base) = start_gateway(&dir.0);
+    let v: Value = reqwest::get(format!("{base}/engines/discover"))
+        .await
+        .expect("send")
+        .json()
+        .await
+        .expect("json");
+    let local = v["local"].as_array().expect("local");
+    let by_id = |id: &str| {
+        local
+            .iter()
+            .find(|g| g["id"] == id)
+            .unwrap_or_else(|| panic!("{id} listed: {local:?}"))
+            .clone()
+    };
+    // 两个都列出来,在不在跑都列(页面要显示「没检测到」)
+    assert_eq!(
+        by_id("ollama")["base_url"],
+        json!("http://127.0.0.1:11434/v1")
+    );
+    assert_eq!(by_id("ollama")["api_key"], Value::Null, "Ollama 不要密钥");
+    assert_eq!(
+        by_id("magpie")["base_url"],
+        json!("http://127.0.0.1:3425/v1")
+    );
+    assert_eq!(by_id("magpie")["api_key"], json!("magpie"));
+    for g in local {
+        // up / error / models 三者一致:要么在跑且有模型,要么给了原因
+        if g["up"] == json!(true) {
+            assert!(
+                g["error"].is_null() && g["models"].as_array().is_some_and(|m| !m.is_empty()),
+                "{g}"
+            );
+        } else {
+            assert!(!g["error"].is_null() && g["models"] == json!([]), "{g}");
+        }
+    }
+}
+
+// ── tcn.app 的状态桥 ──────────────────────────────────────
+
+#[tokio::test]
+async fn app_bridge_reports_management_and_queues_login_item_changes() {
+    let dir = TempDir::new();
+    let (gw, base) = start_gateway(&dir.0);
+    let gateway_pid = gw.0.id();
+    let client = reqwest::Client::new();
+    let status = || async {
+        reqwest::get(format!("{base}/status"))
+            .await
+            .expect("send")
+            .json::<Value>()
+            .await
+            .expect("json")["app"]
+            .clone()
+    };
+
+    // 没有 app.json:这个网关不是 app 带的,改不了登录项
+    assert_eq!(
+        status().await,
+        json!({ "managed": false, "launchAtLogin": null })
+    );
+    let r = client
+        .patch(format!("{base}/app"))
+        .json(&json!({ "launchAtLogin": true }))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(r.status().as_u16(), 409);
+    assert!(!dir.join("app.request").exists(), "被拒的请求不落盘");
+
+    // app 写了状态,但 gatewayPid 不是本进程(别的网关):仍不算
+    fs::write(
+        dir.join("app.json"),
+        json!({ "gatewayPid": gateway_pid + 1, "launchAtLogin": true }).to_string(),
+    )
+    .expect("write");
+    assert_eq!(status().await["managed"], json!(false));
+
+    // 对上了:受管,设置页可以改
+    fs::write(
+        dir.join("app.json"),
+        json!({ "gatewayPid": gateway_pid, "launchAtLogin": false, "supported": true }).to_string(),
+    )
+    .expect("write");
+    assert_eq!(
+        status().await,
+        json!({ "managed": true, "launchAtLogin": false, "supported": true })
+    );
+    let r = client
+        .patch(format!("{base}/app"))
+        .json(&json!({ "launchAtLogin": true }))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(
+        r.status().as_u16(),
+        202,
+        "排队成功就是 202:真正生效要等 app 应用心跳"
+    );
+    let req: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("app.request")).expect("request file"))
+            .expect("json");
+    assert_eq!(req["launchAtLogin"], json!(true));
+    assert!(req["id"].as_u64().is_some(), "带 id,app 应用后回写: {req}");
+    // 状态在 app 改写 app.json 之前不变
+    assert_eq!(
+        status().await["launchAtLogin"],
+        json!(false),
+        "网关不替 app 认为已经改了"
+    );
+
+    // 系统不支持:说清楚
+    fs::write(
+        dir.join("app.json"),
+        json!({ "gatewayPid": gateway_pid, "launchAtLogin": false, "supported": false })
+            .to_string(),
+    )
+    .expect("write");
+    let r = client
+        .patch(format!("{base}/app"))
+        .json(&json!({ "launchAtLogin": true }))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(r.status().as_u16(), 409);
+
+    // 没说要改成什么
+    fs::write(
+        dir.join("app.json"),
+        json!({ "gatewayPid": gateway_pid, "launchAtLogin": false }).to_string(),
+    )
+    .expect("write");
+    let r = client
+        .patch(format!("{base}/app"))
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(r.status().as_u16(), 400);
 }

@@ -31,12 +31,14 @@ fancy-regex = "0.21"
 json5 = "0.4"
 rquickjs = { version = "0.15", default-features = false, features = ["loader", "futures", "parallel"] }
 # MCP 服务器:`tcn-gateway mcp` 子命令(stdio)。只做管理 API 的薄封装,不加逻辑。
-rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io", "macros"] }
+rmcp = { version = "3.17", default-features = false, features = ["server", "transport-io", "macros", "transport-streamable-http-server", "tower"] }
+# 把 rmcp 的 HTTP 服务接进 axum:调它的 Service 要这个 trait(tower 已在依赖树里)
+tower-service = "0.3"
 schemars = "1"
 
 [dev-dependencies]
 # tests/mcp.rs:用 SDK 的 stdio client 真连 `tcn-gateway mcp`
-rmcp = { version = "3.17", default-features = false, features = ["client", "transport-child-process"] }
+rmcp = { version = "3.17", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest", "reqwest"] }
 http-body-util = "0.1"
 proptest = "1"
 tower = { version = "0.5", features = ["util"] }

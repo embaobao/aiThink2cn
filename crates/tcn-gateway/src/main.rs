@@ -189,7 +189,8 @@ async fn serve() -> ExitCode {
     // 日志(JSON 行,stderr):脚本钩子的 ctx.log / script.error 和既有的 tracing::warn! 都靠它落盘;
     // 不装 subscriber 的话 tracing 的所有宏都是空操作。级别默认 info,RUST_LOG 可覆盖。
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        // rmcp 每建一个会话都打 INFO,agent 一多就刷屏:它只留 warn
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,rmcp=warn"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .json()
